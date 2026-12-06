@@ -1,0 +1,22 @@
+---
+description: Route EGM (Elephant-Goldfish Model) workflows for this repo.
+alwaysApply: false
+globs:
+  - docs/designs/**
+  - .dev/docs/**
+  - _agents/**
+---
+
+When the user asks for EGM workflows (`/egm-brainstorm`, `/egm-draft`,
+`/egm-review`, `/egm-bootstrap`, `/egm-lite`, `/egm-drift-report`, or
+spec-driven design):
+
+1. Resolve `EGM_ROOT` as `$HOME/.cursor/plugins/local/egm` unless the user
+   provides another absolute path. If that directory is missing, run
+   `./scripts/setup-egm.sh` (or ask them to) before continuing.
+2. Read `$EGM_ROOT/docs/cursor.md` and the matching `$EGM_ROOT/skills/*/SKILL.md`.
+3. Read `_agents/skills/algotrading_elephant/SKILL.md` for project context.
+4. Write scratch artifacts under `.dev/docs/`. Commit only approved designs to
+   `docs/designs/` and update `docs/designs/SITEMAP.md`.
+5. For Goldfish reviews, dispatch fresh read-only subagents; do not simulate
+   reviewers in the parent thread.
