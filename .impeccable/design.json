@@ -1,0 +1,302 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-06T18:25:41Z",
+  "title": "Design System: AlgoTrader Board",
+  "extensions": {
+    "colorMeta": {
+      "board-void": {
+        "role": "neutral",
+        "displayName": "Board Void",
+        "canonical": "#0D0D0D",
+        "tonalRamp": ["#0D0D0D", "#141414", "#1A1A1A", "#2A2A2A", "#3A3A3A", "#6E6E66", "#9A9A90", "#F5F5F0"]
+      },
+      "board-face": {
+        "role": "neutral",
+        "displayName": "Board Face",
+        "canonical": "#141414",
+        "tonalRamp": ["#0A0A0A", "#0D0D0D", "#141414", "#1A1A1A", "#2A2A2A", "#3A3A3A", "#9A9A90", "#C2C2B8"]
+      },
+      "board-raised": {
+        "role": "neutral",
+        "displayName": "Board Raised",
+        "canonical": "#1A1A1A",
+        "tonalRamp": ["#0D0D0D", "#141414", "#1A1A1A", "#222222", "#2A2A2A", "#3A3A3A", "#9A9A90", "#C2C2B8"]
+      },
+      "board-rule": {
+        "role": "neutral",
+        "displayName": "Hairline Rule",
+        "canonical": "#2A2A2A",
+        "tonalRamp": ["#141414", "#1A1A1A", "#222222", "#2A2A2A", "#3A3A3A", "#4A4A4A", "#6E6E66", "#9A9A90"]
+      },
+      "board-rule-strong": {
+        "role": "neutral",
+        "displayName": "Strong Rule",
+        "canonical": "#3A3A3A",
+        "tonalRamp": ["#1A1A1A", "#2A2A2A", "#323232", "#3A3A3A", "#4A4A4A", "#6E6E66", "#9A9A90", "#C2C2B8"]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Flap Ink",
+        "canonical": "#F5F5F0",
+        "tonalRamp": ["#3A3A3A", "#6E6E66", "#9A9A90", "#C2C2B8", "#D8D8D0", "#E8E8E0", "#F0F0EA", "#F5F5F0"]
+      },
+      "ink-dim": {
+        "role": "neutral",
+        "displayName": "Dim Ink",
+        "canonical": "#C2C2B8",
+        "tonalRamp": ["#3A3A3A", "#6E6E66", "#8A8A80", "#9A9A90", "#AEAEA4", "#C2C2B8", "#D8D8D0", "#F5F5F0"]
+      },
+      "ink-mute": {
+        "role": "neutral",
+        "displayName": "Mute Ink",
+        "canonical": "#9A9A90",
+        "tonalRamp": ["#2A2A2A", "#3A3A3A", "#6E6E66", "#7E7E74", "#8A8A80", "#9A9A90", "#C2C2B8", "#F5F5F0"]
+      },
+      "lamp-amber": {
+        "role": "primary",
+        "displayName": "Delay Amber",
+        "canonical": "#F5A623",
+        "tonalRamp": ["#3D2808", "#6B4510", "#9A6418", "#C4841C", "#E09420", "#F5A623", "#F7BC5A", "#FBE3B0"]
+      },
+      "lamp-amber-dim": {
+        "role": "primary",
+        "displayName": "Amber Wash",
+        "canonical": "rgba(245, 166, 35, 0.14)",
+        "tonalRamp": ["rgba(245,166,35,0.06)", "rgba(245,166,35,0.10)", "rgba(245,166,35,0.14)", "rgba(245,166,35,0.22)", "rgba(245,166,35,0.35)", "rgba(245,166,35,0.5)", "rgba(245,166,35,0.7)", "#F5A623"]
+      },
+      "lamp-green": {
+        "role": "secondary",
+        "displayName": "On-Time Green",
+        "canonical": "#2ECC71",
+        "tonalRamp": ["#0B3D22", "#156B3C", "#1E9955", "#26B865", "#2ECC71", "#5CD994", "#8EE6B5", "#C8F5DC"]
+      },
+      "lamp-green-dim": {
+        "role": "secondary",
+        "displayName": "Green Wash",
+        "canonical": "rgba(46, 204, 113, 0.14)",
+        "tonalRamp": ["rgba(46,204,113,0.06)", "rgba(46,204,113,0.10)", "rgba(46,204,113,0.14)", "rgba(46,204,113,0.22)", "rgba(46,204,113,0.35)", "rgba(46,204,113,0.5)", "rgba(46,204,113,0.7)", "#2ECC71"]
+      },
+      "lamp-red": {
+        "role": "secondary",
+        "displayName": "Cancel Red",
+        "canonical": "#E23B3B",
+        "tonalRamp": ["#4A1010", "#7A1A1A", "#A82828", "#C93333", "#E23B3B", "#EA6A6A", "#F19A9A", "#F8D0D0"]
+      },
+      "lamp-red-dim": {
+        "role": "secondary",
+        "displayName": "Red Wash",
+        "canonical": "rgba(226, 59, 59, 0.14)",
+        "tonalRamp": ["rgba(226,59,59,0.06)", "rgba(226,59,59,0.10)", "rgba(226,59,59,0.14)", "rgba(226,59,59,0.22)", "rgba(226,59,59,0.35)", "rgba(226,59,59,0.5)", "rgba(226,59,59,0.7)", "#E23B3B"]
+      },
+      "flap-cell": {
+        "role": "neutral",
+        "displayName": "Flap Cell",
+        "canonical": "#111111",
+        "tonalRamp": ["#0A0A0A", "#0D0D0D", "#111111", "#161616", "#1C1C1C", "#2A2A2A", "#3A3A3A", "#9A9A90"]
+      },
+      "flap-edge": {
+        "role": "neutral",
+        "displayName": "Flap Edge",
+        "canonical": "#0A0A0A",
+        "tonalRamp": ["#050505", "#0A0A0A", "#0D0D0D", "#111111", "#161616", "#1C1C1C", "#2A2A2A", "#3A3A3A"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Sticky board header product name — Condensed uppercase."
+      },
+      "headline": {
+        "displayName": "Headline / KPI Cascade",
+        "purpose": "Cascading KPI numerals and chart-page titles."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Section heads, chart/blotter titles, primary CTA label."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Form labels and helper copy in Barlow UI."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Rail section captions, metric labels, table headers, badges."
+      },
+      "mono": {
+        "displayName": "Data Mono",
+        "purpose": "Prices, blotter cells, numeric inputs, feed status values."
+      }
+    },
+    "shadows": [
+      {
+        "name": "flap-inset",
+        "value": "inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.45)",
+        "purpose": "Split-flap digit bevel only — not used on plates."
+      },
+      {
+        "name": "lamp-ring-green",
+        "value": "0 0 0 3px rgba(46, 204, 113, 0.14)",
+        "purpose": "Status-dot on-time bezel."
+      },
+      {
+        "name": "lamp-ring-amber",
+        "value": "0 0 0 3px rgba(245, 166, 35, 0.14)",
+        "purpose": "Status-dot delay/running bezel."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Default easing for border, color, and filter transitions."
+      },
+      {
+        "name": "t-fast",
+        "value": "120ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Hover, focus border, and plate background shifts."
+      },
+      {
+        "name": "t-med",
+        "value": "240ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Medium state transitions."
+      },
+      {
+        "name": "flap-cascade",
+        "value": "560ms–780ms scramble-to-settle",
+        "purpose": "KPI split-flap cascade duration when a backtest lands."
+      },
+      {
+        "name": "spinner",
+        "value": "0.7s–0.85s linear infinite rotate",
+        "purpose": "Primary button loader and results overlay ring."
+      }
+    ],
+    "breakpoints": [
+      { "name": "kpi-compact", "value": "1200px" },
+      { "name": "stack-rail", "value": "900px" },
+      { "name": "chart-stack", "value": "800px" },
+      { "name": "mobile", "value": "600px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Amber full-width rail CTA — Run Backtest / Upload Data.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">Run Backtest</button>",
+      "css": ".ds-btn-primary { width: 100%; padding: 0.75rem 1rem; background: var(--lamp-amber, #F5A623); border: none; border-radius: 2px; color: var(--board-void, #0D0D0D); font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-size: 1rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; transition: filter 120ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-btn-primary:hover { filter: brightness(1.08); } .ds-btn-primary:active { transform: translateY(1px); } .ds-btn-primary:focus-visible { outline: 2px solid var(--lamp-amber, #F5A623); outline-offset: 2px; } .ds-btn-primary:disabled { opacity: 0.45; cursor: not-allowed; filter: none; transform: none; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Ghost outlined Condensed action — Detailed Graph and similar.",
+      "html": "<a class=\"ds-btn-secondary\" href=\"#\">Detailed Graph</a>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.45rem 0.75rem; background: transparent; border: 1px solid var(--board-rule-strong, #3A3A3A); border-radius: 2px; color: var(--ink-dim, #C2C2B8); font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-size: 0.8rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; text-decoration: none; cursor: pointer; transition: border-color 120ms cubic-bezier(0.16, 1, 0.3, 1), color 120ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-btn-secondary:hover { border-color: var(--lamp-amber, #F5A623); color: var(--ink, #F5F5F0); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--lamp-amber, #F5A623); outline-offset: 2px; }"
+    },
+    {
+      "name": "Board Input",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Void-well mono field with amber focus border.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-field-label\">Initial Capital (₹)</span><input class=\"ds-input\" type=\"text\" value=\"100000\" /></label>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 0.3rem; font-family: \"Barlow\", system-ui, sans-serif; } .ds-field-label { font-size: 0.78rem; font-weight: 500; color: var(--ink-dim, #C2C2B8); } .ds-input { width: 100%; padding: 0.5rem 0.65rem; background: var(--board-void, #0D0D0D); border: 1px solid var(--board-rule-strong, #3A3A3A); border-radius: 2px; color: var(--ink, #F5F5F0); font-size: 0.85rem; font-family: \"JetBrains Mono\", ui-monospace, monospace; font-variant-numeric: tabular-nums; caret-color: var(--lamp-amber, #F5A623); transition: border-color 120ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-input:hover { border-color: #4a4a4a; } .ds-input:focus { outline: none; border-color: var(--lamp-amber, #F5A623); } .ds-input:focus-visible { outline: 2px solid var(--lamp-amber, #F5A623); outline-offset: 2px; }"
+    },
+    {
+      "name": "Board Header",
+      "kind": "nav",
+      "refersTo": null,
+      "description": "Sticky 52px board header with amber mark, Condensed wordmark, and feed lamp.",
+      "html": "<header class=\"ds-header\"><div class=\"ds-header-brand\"><span class=\"ds-logo\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.5\"><path d=\"M3 3v18h18\"/><path d=\"M18.7 8l-5.1 5.2-2.8-2.7L7 14.3\"/></svg></span><h1 class=\"ds-header-title\">AlgoTrader</h1><span class=\"ds-badge\">Board</span></div><div class=\"ds-header-stat\"><span class=\"ds-status-dot\" aria-hidden=\"true\"></span><span class=\"ds-stat-label\">Feed</span><span class=\"ds-stat-value\">Ready</span></div></header>",
+      "css": ".ds-header { display: flex; align-items: center; justify-content: space-between; height: 52px; padding: 0 1.25rem; background: var(--board-face, #141414); border-bottom: 1px solid var(--board-rule-strong, #3A3A3A); color: var(--ink, #F5F5F0); } .ds-header-brand { display: flex; align-items: center; gap: 0.75rem; } .ds-logo { width: 28px; height: 28px; background: var(--lamp-amber, #F5A623); color: var(--board-void, #0D0D0D); display: grid; place-items: center; border-radius: 2px; } .ds-header-title { margin: 0; font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-size: 1.5rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1; } .ds-badge { font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-size: 0.7rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-mute, #9A9A90); border: 1px solid var(--board-rule-strong, #3A3A3A); padding: 0.15rem 0.45rem; border-radius: 2px; } .ds-header-stat { display: flex; align-items: baseline; gap: 0.5rem; } .ds-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--lamp-green, #2ECC71); box-shadow: 0 0 0 3px rgba(46, 204, 113, 0.14); display: inline-block; } .ds-stat-label { font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-size: 0.7rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-mute, #9A9A90); } .ds-stat-value { font-family: \"JetBrains Mono\", ui-monospace, monospace; font-size: 0.8rem; font-weight: 500; color: var(--lamp-green, #2ECC71); font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Trade Side Chip",
+      "kind": "chip",
+      "refersTo": "trade-side-long",
+      "description": "Long/short departure tags on dim lamp washes.",
+      "html": "<span class=\"ds-trade-side ds-trade-side--long\">Long</span> <span class=\"ds-trade-side ds-trade-side--short\">Short</span>",
+      "css": ".ds-trade-side { display: inline-block; padding: 0.12rem 0.4rem; border-radius: 2px; font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-size: 0.65rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; } .ds-trade-side--long { background: rgba(46, 204, 113, 0.14); color: var(--lamp-green, #2ECC71); } .ds-trade-side--short { background: rgba(226, 59, 59, 0.14); color: var(--lamp-red, #E23B3B); }"
+    },
+    {
+      "name": "KPI Flap Cell",
+      "kind": "custom",
+      "refersTo": "kpi-flap-cell",
+      "description": "Hairline-seamed board cell for cascading KPI numerals — not a floating card.",
+      "html": "<div class=\"ds-kpi-strip\"><div class=\"ds-kpi-cell\"><span class=\"ds-kpi-label\">Return</span><span class=\"ds-kpi-value ds-kpi-value--pos\"><span class=\"ds-flap-row\"><span class=\"ds-flap-digit\">+</span><span class=\"ds-flap-digit\">1</span><span class=\"ds-flap-digit\">2</span><span class=\"ds-flap-digit\">.</span><span class=\"ds-flap-digit\">4</span><span class=\"ds-flap-digit\">%</span></span></span><span class=\"ds-kpi-sub ds-kpi-sub--pos\">+₹12,400</span></div><div class=\"ds-kpi-cell ds-kpi-cell--stress\"><span class=\"ds-kpi-label\">Drawdown</span><span class=\"ds-kpi-value ds-kpi-value--amber\"><span class=\"ds-flap-row\"><span class=\"ds-flap-digit\">−</span><span class=\"ds-flap-digit\">8</span><span class=\"ds-flap-digit\">.</span><span class=\"ds-flap-digit\">2</span><span class=\"ds-flap-digit\">%</span></span></span><span class=\"ds-kpi-sub\">Max DD</span></div></div>",
+      "css": ".ds-kpi-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--board-rule-strong, #3A3A3A); border: 1px solid var(--board-rule-strong, #3A3A3A); max-width: 420px; } .ds-kpi-cell { background: var(--board-face, #141414); padding: 0.85rem 0.9rem 0.95rem; display: flex; flex-direction: column; gap: 0.35rem; transition: background 120ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-kpi-cell:hover, .ds-kpi-cell--stress { background: var(--board-raised, #1A1A1A); } .ds-kpi-label { font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-mute, #9A9A90); } .ds-kpi-value { font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-size: 1.5rem; font-weight: 700; letter-spacing: 0.02em; line-height: 1; color: var(--ink, #F5F5F0); } .ds-kpi-value--pos { color: var(--lamp-green, #2ECC71); } .ds-kpi-value--amber { color: var(--lamp-amber, #F5A623); } .ds-kpi-sub { font-family: \"JetBrains Mono\", ui-monospace, monospace; font-size: 0.72rem; font-weight: 500; color: var(--ink-dim, #C2C2B8); font-variant-numeric: tabular-nums; } .ds-kpi-sub--pos { color: var(--lamp-green, #2ECC71); } .ds-flap-row { display: inline-flex; gap: 2px; } .ds-flap-digit { position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 0.72em; height: 1.15em; padding: 0.08em 0.1em; background: linear-gradient(to bottom, #1c1c1c 0%, #1c1c1c 48%, #0a0a0a 48%, #0a0a0a 52%, #161616 52%, #161616 100%); border: 1px solid var(--flap-edge, #0A0A0A); border-radius: 1px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), inset 0 -1px 0 rgba(0,0,0,0.45); font-weight: 700; line-height: 1; color: inherit; } .ds-flap-digit::after { content: \"\"; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: rgba(0,0,0,0.65); pointer-events: none; }"
+    },
+    {
+      "name": "Trade Departure Row",
+      "kind": "custom",
+      "refersTo": null,
+      "description": "Dense ruled blotter row with mono prices and lamp P&L.",
+      "html": "<table class=\"ds-blotter\"><thead><tr><th>Time</th><th>Side</th><th>Price</th><th>P&amp;L</th></tr></thead><tbody><tr><td>09:15:02</td><td><span class=\"ds-trade-side ds-trade-side--long\">Long</span></td><td>24,810.50</td><td class=\"ds-pnl-pos\">+₹420.00</td></tr><tr><td>09:42:18</td><td><span class=\"ds-trade-side ds-trade-side--short\">Short</span></td><td>24,755.00</td><td class=\"ds-pnl-neg\">−₹180.00</td></tr></tbody></table>",
+      "css": ".ds-blotter { width: 100%; border-collapse: collapse; font-size: 0.8rem; background: var(--board-face, #141414); border: 1px solid var(--board-rule-strong, #3A3A3A); } .ds-blotter th, .ds-blotter td { padding: 0.55rem 0.85rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--board-rule, #2A2A2A); } .ds-blotter th { font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-weight: 700; color: var(--ink-mute, #9A9A90); letter-spacing: 0.1em; text-transform: uppercase; background: var(--board-face, #141414); } .ds-blotter td { font-family: \"JetBrains Mono\", ui-monospace, monospace; font-variant-numeric: tabular-nums; color: var(--ink-dim, #C2C2B8); } .ds-blotter tbody tr { transition: background 120ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-blotter tbody tr:hover { background: var(--board-raised, #1A1A1A); } .ds-trade-side { display: inline-block; padding: 0.12rem 0.4rem; border-radius: 2px; font-family: \"Barlow Condensed\", \"Arial Narrow\", sans-serif; font-size: 0.65rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; } .ds-trade-side--long { background: rgba(46, 204, 113, 0.14); color: #2ECC71; } .ds-trade-side--short { background: rgba(226, 59, 59, 0.14); color: #E23B3B; } .ds-pnl-pos { color: #2ECC71; font-weight: 600; } .ds-pnl-neg { color: #E23B3B; font-weight: 600; }"
+    },
+    {
+      "name": "Overlay Toggle",
+      "kind": "custom",
+      "refersTo": null,
+      "description": "Chart-page indicator row with amber square checkbox in a 1px gap list.",
+      "html": "<label class=\"ds-toggle-item\"><span class=\"ds-toggle-label\"><span class=\"ds-color-dot\" style=\"background:#F5A623\"></span>VWAP</span><input class=\"ds-toggle-checkbox\" type=\"checkbox\" checked /></label>",
+      "css": ".ds-toggle-item { display: flex; align-items: center; justify-content: space-between; padding: 0.55rem 0.65rem; background: var(--board-void, #0D0D0D); border: 1px solid var(--board-rule, #2A2A2A); cursor: pointer; transition: background 120ms cubic-bezier(0.16, 1, 0.3, 1); max-width: 280px; } .ds-toggle-item:hover { background: var(--board-raised, #1A1A1A); } .ds-toggle-label { display: flex; align-items: center; gap: 0.5rem; font-family: \"Barlow\", system-ui, sans-serif; font-size: 0.82rem; color: var(--ink-dim, #C2C2B8); } .ds-color-dot { width: 8px; height: 8px; border-radius: 1px; flex-shrink: 0; } .ds-toggle-checkbox { appearance: none; width: 14px; height: 14px; border: 1px solid var(--board-rule-strong, #3A3A3A); border-radius: 2px; background: transparent; cursor: pointer; position: relative; transition: all 120ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-toggle-checkbox:checked { background: var(--lamp-amber, #F5A623); border-color: var(--lamp-amber, #F5A623); } .ds-toggle-checkbox:checked::after { content: \"\"; position: absolute; left: 3px; top: 0; width: 4px; height: 8px; border: solid var(--board-void, #0D0D0D); border-width: 0 2px 2px 0; transform: rotate(45deg); } .ds-toggle-checkbox:focus-visible { outline: 2px solid var(--lamp-amber, #F5A623); outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Split-Flap Concourse",
+    "overview": "AlgoTrader’s operate surface reads as an airport departure board, not a SaaS dashboard. Matte black plates, condensed uppercase board type, and hairline rules carry density; when a backtest lands, KPI numerals cascade digit-by-digit like mechanical flaps settling into place. Status is lamp language — amber for delay/stress, green for on-time wins, red for cancels and losses — never decorative chrome.\n\nThe world lends palette, type, density, and cascade only. Form controls stay ordinary web controls (inputs, selects, ranges) seated in the same matte plates. Surfaces abut through 1px rule gaps rather than floating glass cards or soft shadows.",
+    "keyCharacteristics": [
+      "Matte black ground with off-white flap type and amber delay accent",
+      "Barlow Condensed for board headlines and KPI cascade; JetBrains Mono for prices and blotter cells",
+      "Hairline-ruled rows and 1px gap grids instead of card chrome",
+      "Split-flap digit cascade as the signature motion when a run completes",
+      "Lamp colors encode P&L and feed state; rarity keeps amber sharp"
+    ],
+    "rules": [
+      {
+        "name": "The Lamp Rarity Rule",
+        "body": "Amber is the delay lamp and the primary CTA — not a wash across the UI. Keep large amber fills to Run/Upload actions and cascading digits; everywhere else amber is a stroke, caret, or status lamp.",
+        "section": "colors"
+      },
+      {
+        "name": "The No Glass Rule",
+        "body": "Plates are opaque matte blacks. No translucent glass cards, purple gradients, or multi-layer drop shadows as depth.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two-Voice Rule",
+        "body": "Board Condensed owns headlines, KPI flaps, and uppercase chrome. JetBrains Mono owns every number a trader might compare. Do not set KPI cascade values in mono or blotter prices in Condensed.",
+        "section": "typography"
+      },
+      {
+        "name": "The Ruled Seam Rule",
+        "body": "Sibling plates share a 1px board-rule-strong gap or border — never a gutter of empty void or a floating margin card.",
+        "section": "colors"
+      },
+      {
+        "name": "The Flat Plate Rule",
+        "body": "Surfaces stay flat at rest. Do not invent offset box-shadows for cards, charts, or the rail.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Hard Edge Rule",
+        "body": "Prefer 2px or sharper. No rounded-full pills for buttons, badges, or chips — trade-side tags stay tight 2px capsules.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do cascade KPI numerals with flap tiles when a backtest completes — that motion is the brand beat.",
+      "Do keep prices, blotter cells, and numeric inputs in JetBrains Mono with tabular nums.",
+      "Do separate plates with 1px rules or gap grids on board-rule-strong.",
+      "Do encode win/loss and feed state with green / red / amber lamps only."
+    ],
+    "donts": [
+      "Don't introduce floating glass metric cards, soft multi-shadow elevation, or purple-gradient chrome.",
+      "Don't set board headlines or KPI cascade values in Inter, Roboto, system-ui display, or other default stacks.",
+      "Don't use large rounded pills or card radii — stay at 2px or sharper.",
+      "Don't flood the UI with amber fills; reserve amber for CTA, focus, cascade, and delay stress."
+    ]
+  }
+}
