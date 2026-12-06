@@ -1,16 +1,25 @@
 /**
- * AlgoTrader Dashboard - Frontend Application
- * Handles API communication and chart rendering
+ * AlgoTrader Board — Frontend Application
+ * Split-flap concourse visual language · API + charts
  */
 
-// API Configuration
 const API_BASE = window.location.origin;
 
-// Chart instances
+const BOARD = {
+    void: '#0d0d0d',
+    face: '#141414',
+    rule: 'rgba(255, 255, 255, 0.06)',
+    ink: '#f5f5f0',
+    inkDim: '#a8a89e',
+    inkMute: '#6e6e66',
+    amber: '#f5a623',
+    green: '#2ecc71',
+    red: '#e23b3b',
+};
+
 let equityChart = null;
 let drawdownChart = null;
 
-// DOM Elements
 const backtestForm = document.getElementById('backtestForm');
 const runBtn = document.getElementById('runBtn');
 const loadingOverlay = document.getElementById('loadingOverlay');
@@ -21,7 +30,6 @@ const uploadBtn = document.getElementById('uploadBtn');
 const fileName = document.getElementById('fileName');
 const uploadStatus = document.getElementById('uploadStatus');
 
-// Initialize application
 document.addEventListener('DOMContentLoaded', () => {
     initializeForm();
     initializeCharts();
@@ -122,6 +130,8 @@ function initializeForm() {
  * Initialize empty charts
  */
 function initializeCharts() {
+    if (typeof Chart === 'undefined') return;
+
     const chartOptions = {
         responsive: true,
         maintainAspectRatio: false,
@@ -134,34 +144,38 @@ function initializeCharts() {
                 display: false
             },
             tooltip: {
-                backgroundColor: 'rgba(17, 24, 39, 0.95)',
-                titleColor: '#f0f4f8',
-                bodyColor: '#94a3b8',
+                backgroundColor: BOARD.face,
+                titleColor: BOARD.ink,
+                bodyColor: BOARD.inkDim,
                 borderColor: 'rgba(255, 255, 255, 0.1)',
                 borderWidth: 1,
-                cornerRadius: 8,
-                padding: 12,
-                displayColors: false
+                cornerRadius: 2,
+                padding: 10,
+                displayColors: false,
+                titleFont: { family: "'Barlow Condensed', sans-serif", weight: '700' },
+                bodyFont: { family: "'JetBrains Mono', monospace" }
             }
         },
         scales: {
             x: {
                 grid: {
-                    color: 'rgba(255, 255, 255, 0.05)',
+                    color: BOARD.rule,
                     drawBorder: false
                 },
                 ticks: {
-                    color: '#64748b',
-                    maxTicksLimit: 8
+                    color: BOARD.inkMute,
+                    maxTicksLimit: 8,
+                    font: { family: "'JetBrains Mono', monospace", size: 10 }
                 }
             },
             y: {
                 grid: {
-                    color: 'rgba(255, 255, 255, 0.05)',
+                    color: BOARD.rule,
                     drawBorder: false
                 },
                 ticks: {
-                    color: '#64748b',
+                    color: BOARD.inkMute,
+                    font: { family: "'JetBrains Mono', monospace", size: 10 },
                     callback: function (value) {
                         return '₹' + value.toLocaleString();
                     }
@@ -170,7 +184,6 @@ function initializeCharts() {
         }
     };
 
-    // Equity Chart
     const equityCanvas = document.getElementById('equityChart');
     if (equityCanvas) {
         const equityCtx = equityCanvas.getContext('2d');
@@ -181,21 +194,20 @@ function initializeCharts() {
                 datasets: [{
                     label: 'Portfolio Value',
                     data: [],
-                    borderColor: '#3b82f6',
-                    backgroundColor: createGradient(equityCtx, '#3b82f6'),
-                    borderWidth: 2,
+                    borderColor: BOARD.amber,
+                    backgroundColor: createGradient(equityCtx, BOARD.amber),
+                    borderWidth: 1.75,
                     fill: true,
-                    tension: 0.4,
+                    tension: 0.25,
                     pointRadius: 0,
-                    pointHoverRadius: 5,
-                    pointHoverBackgroundColor: '#3b82f6'
+                    pointHoverRadius: 4,
+                    pointHoverBackgroundColor: BOARD.amber
                 }]
             },
             options: chartOptions
         });
     }
 
-    // Drawdown Chart
     const drawdownCanvas = document.getElementById('drawdownChart');
     if (drawdownCanvas) {
         const drawdownCtx = drawdownCanvas.getContext('2d');
@@ -205,7 +217,8 @@ function initializeCharts() {
             y: {
                 ...chartOptions.scales.y,
                 ticks: {
-                    color: '#64748b',
+                    color: BOARD.inkMute,
+                    font: { family: "'JetBrains Mono', monospace", size: 10 },
                     callback: function (value) {
                         return value.toFixed(1) + '%';
                     }
@@ -220,14 +233,14 @@ function initializeCharts() {
                 datasets: [{
                     label: 'Drawdown',
                     data: [],
-                    borderColor: '#ef4444',
-                    backgroundColor: createGradient(drawdownCtx, '#ef4444'),
-                    borderWidth: 2,
+                    borderColor: BOARD.red,
+                    backgroundColor: createGradient(drawdownCtx, BOARD.red),
+                    borderWidth: 1.75,
                     fill: true,
-                    tension: 0.4,
+                    tension: 0.25,
                     pointRadius: 0,
-                    pointHoverRadius: 5,
-                    pointHoverBackgroundColor: '#ef4444'
+                    pointHoverRadius: 4,
+                    pointHoverBackgroundColor: BOARD.red
                 }]
             },
             options: drawdownOptions
@@ -245,18 +258,11 @@ function createGradient(ctx, color) {
     return gradient;
 }
 
-/**
- * Run backtest with current form parameters
- */
-/**
- * Run backtest with current form parameters
- */
 async function runBacktest() {
-    // Show loading state
     setLoading(true);
+    setFeedStatus('running', 'Running');
 
     try {
-        // Collect form data
         const formData = new FormData(backtestForm);
         const params = {};
 
@@ -264,10 +270,8 @@ async function runBacktest() {
             params[key] = value;
         });
 
-        // Convert commission from percentage to decimal
         params.commission = parseFloat(params.commission) / 100;
 
-        // Make API request
         const response = await fetch(`${API_BASE}/api/run-backtest`, {
             method: 'POST',
             headers: {
@@ -282,23 +286,22 @@ async function runBacktest() {
             throw new Error(data.error || 'Backtest failed');
         }
 
-        // Save data for detailed chart
-        // Save data for detailed chart - MOVED TO SERVER CACHE
-        // localStorage.setItem('backtestData', JSON.stringify(data));
-
-        // Update UI with results
         updateMetrics(data.metrics, data.summary);
         updateCharts(data.equity_curve, data.drawdown);
         updateTradesTable(data.trades);
 
-        // Show detailed graph button if it exists
+        const boardHint = document.getElementById('boardHint');
+        if (boardHint) boardHint.hidden = true;
+
         const viewGraphBtn = document.getElementById('viewGraphBtn');
         if (viewGraphBtn) {
             viewGraphBtn.style.display = 'inline-flex';
         }
 
+        setFeedStatus('ready', 'Ready');
     } catch (error) {
         console.error('Backtest error:', error);
+        setFeedStatus('error', 'Error');
         alert('Error running backtest: ' + error.message);
     } finally {
         setLoading(false);
@@ -353,32 +356,102 @@ async function uploadData() {
 }
 
 /**
- * Update metrics display
+ * Split-flap cascade: scramble digits then settle on final value
  */
+function renderFlapRow(el, text) {
+    const row = document.createElement('span');
+    row.className = 'flap-row';
+    for (const ch of String(text)) {
+        if (ch === ' ') {
+            const gap = document.createElement('span');
+            gap.style.width = '0.35em';
+            row.appendChild(gap);
+            continue;
+        }
+        const cell = document.createElement('span');
+        cell.className = 'flap-digit';
+        cell.textContent = ch;
+        row.appendChild(cell);
+    }
+    el.replaceChildren(row);
+    el.classList.add('flap-mounted');
+}
+
+function cascadeText(el, finalText, options = {}) {
+    if (!el) return;
+    const duration = options.duration ?? 720;
+    const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ₹+-%.,∞';
+    const target = String(finalText);
+    const start = performance.now();
+    el.classList.remove('positive', 'negative');
+    el.classList.add('cascading', 'flap-mounted');
+
+    function paint(str) {
+        renderFlapRow(el, str);
+    }
+
+    function frame(now) {
+        const t = Math.min(1, (now - start) / duration);
+        if (t < 1) {
+            let out = '';
+            for (let i = 0; i < target.length; i++) {
+                const settleAt = (i + 1) / target.length;
+                if (t >= settleAt) {
+                    out += target[i];
+                } else if (/\s/.test(target[i])) {
+                    out += target[i];
+                } else {
+                    out += chars[Math.floor(Math.random() * chars.length)];
+                }
+            }
+            paint(out);
+            requestAnimationFrame(frame);
+        } else {
+            paint(target);
+            el.classList.remove('cascading');
+            if (options.settleClass) {
+                el.classList.add(options.settleClass);
+            }
+        }
+    }
+
+    requestAnimationFrame(frame);
+}
+
 function updateMetrics(metrics, summary) {
-    // Total Return
     const totalReturn = document.getElementById('totalReturn');
     const totalReturnPct = document.getElementById('totalReturnPct');
+    const returnClass = summary.total_return_pct >= 0 ? 'positive' : 'negative';
 
-    totalReturn.textContent = formatCurrency(summary.total_return);
+    cascadeText(totalReturn, formatCurrency(summary.total_return), {
+        settleClass: returnClass,
+        duration: 780
+    });
     totalReturnPct.textContent = formatPercentage(summary.total_return_pct);
-    totalReturnPct.className = 'metric-sub ' + (summary.total_return_pct >= 0 ? 'positive' : 'negative');
+    totalReturnPct.className = 'metric-sub ' + returnClass;
 
-    // Sharpe Ratio
-    document.getElementById('sharpeRatio').textContent = metrics.risk.sharpe_ratio.toFixed(2);
+    const sharpe = metrics.risk.sharpe_ratio;
+    cascadeText(document.getElementById('sharpeRatio'), sharpe.toFixed(2), {
+        settleClass: sharpe >= 0 ? 'positive' : 'negative',
+        duration: 640
+    });
+    cascadeText(document.getElementById('maxDrawdown'), formatPercentage(metrics.risk.max_drawdown_pct), {
+        settleClass: 'negative',
+        duration: 700
+    });
+    const winRate = metrics.trades.win_rate;
+    cascadeText(document.getElementById('winRate'), formatPercentage(winRate), {
+        settleClass: winRate >= 0 ? 'positive' : 'negative',
+        duration: 660
+    });
+    cascadeText(document.getElementById('totalTrades'), String(metrics.trades.total_trades), { duration: 560 });
 
-    // Max Drawdown
-    document.getElementById('maxDrawdown').textContent = formatPercentage(metrics.risk.max_drawdown_pct);
-
-    // Win Rate
-    document.getElementById('winRate').textContent = formatPercentage(metrics.trades.win_rate);
-
-    // Total Trades
-    document.getElementById('totalTrades').textContent = metrics.trades.total_trades;
-
-    // Profit Factor
     const pf = metrics.trades.profit_factor;
-    document.getElementById('profitFactor').textContent = pf === Infinity ? '∞' : pf.toFixed(2);
+    const pfText = pf === Infinity ? '∞' : pf.toFixed(2);
+    cascadeText(document.getElementById('profitFactor'), pfText, {
+        settleClass: pf === Infinity || pf >= 1 ? 'positive' : 'negative',
+        duration: 620
+    });
 }
 
 /**
@@ -415,25 +488,26 @@ function renderTradingChart(data) {
     // Create Chart
     const chart = LightweightCharts.createChart(container, {
         layout: {
-            background: { type: 'solid', color: '#0f172a' },
-            textColor: '#94a3b8',
+            background: { type: 'solid', color: BOARD.void },
+            textColor: BOARD.inkDim,
+            fontFamily: "'JetBrains Mono', ui-monospace, monospace",
         },
         grid: {
-            vertLines: { color: 'rgba(255, 255, 255, 0.05)' },
-            horzLines: { color: 'rgba(255, 255, 255, 0.05)' },
+            vertLines: { color: BOARD.rule },
+            horzLines: { color: BOARD.rule },
         },
         crosshair: {
             mode: LightweightCharts.CrosshairMode.Normal,
         },
         rightPriceScale: {
-            borderColor: 'rgba(255, 255, 255, 0.1)',
+            borderColor: 'rgba(255, 255, 255, 0.12)',
         },
         leftPriceScale: {
             visible: true,
-            borderColor: 'rgba(255, 255, 255, 0.1)',
+            borderColor: 'rgba(255, 255, 255, 0.12)',
         },
         timeScale: {
-            borderColor: 'rgba(255, 255, 255, 0.1)',
+            borderColor: 'rgba(255, 255, 255, 0.12)',
             timeVisible: true,
         },
     });
@@ -468,18 +542,18 @@ function renderTradingChart(data) {
     }
 
     const mainSeries = chart.addCandlestickSeries({
-        upColor: '#10b981',
-        downColor: '#ef4444',
+        upColor: BOARD.green,
+        downColor: BOARD.red,
         borderVisible: false,
-        wickUpColor: '#10b981',
-        wickDownColor: '#ef4444',
+        wickUpColor: BOARD.green,
+        wickDownColor: BOARD.red,
     });
 
     mainSeries.setData(uniqueCandleData);
 
     // 2. Indicators
     const indicators = data.indicators || {};
-    const colors = ['#f59e0b', '#8b5cf6', '#3b82f6', '#ec4899', '#14b8a6'];
+    const colors = [BOARD.amber, '#5dade2', '#af7ac5', '#48c9b0', '#f5c542'];
     let colorIdx = 0;
 
     const overlaySeriesMap = new Map(); // name -> series
@@ -576,7 +650,7 @@ function renderTradingChart(data) {
                     markers.push({
                         time: timeVal + 19800,
                         position: 'belowBar',
-                        color: '#10b981',
+                        color: BOARD.green,
                         shape: 'arrowUp',
                         text: 'BUY',
                     });
@@ -596,7 +670,7 @@ function renderTradingChart(data) {
                     markers.push({
                         time: timeVal + 19800,
                         position: 'aboveBar',
-                        color: '#ef4444',
+                        color: BOARD.red,
                         shape: 'arrowDown',
                         text: 'SELL',
                     });
@@ -669,16 +743,26 @@ function updateTradesTable(trades) {
     `).join('');
 }
 
-/**
- * Set loading state
- */
 function setLoading(isLoading) {
+    if (!runBtn || !loadingOverlay) return;
     if (isLoading) {
         runBtn.classList.add('loading');
         loadingOverlay.classList.add('active');
     } else {
         runBtn.classList.remove('loading');
         loadingOverlay.classList.remove('active');
+    }
+}
+
+function setFeedStatus(state, label) {
+    const feed = document.getElementById('feedStatus');
+    const dot = document.getElementById('statusDot');
+    if (feed) {
+        feed.textContent = label;
+        feed.className = 'value ' + (state === 'running' ? 'running' : state === 'error' ? 'error' : 'ready');
+    }
+    if (dot) {
+        dot.classList.toggle('amber', state === 'running');
     }
 }
 
