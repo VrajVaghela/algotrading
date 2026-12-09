@@ -1,714 +1,469 @@
-/**
- * AlgoTrader Dashboard - Frontend Application
- * Handles API communication and chart rendering
- */
-
-// API Configuration
 const API_BASE = window.location.origin;
+const state = {
+    token: localStorage.getItem('at_token') || null,
+    user: null,
+    currentSpec: null,
+    nlText: '',
+    paperSessionId: null,
+    paperTimer: null,
+    studioChart: null,
+    equityChart: null,
+    drawdownChart: null,
+    paperChart: null,
+    authMode: 'login',
+};
 
-// Chart instances
-let equityChart = null;
-let drawdownChart = null;
+const $ = (id) => document.getElementById(id);
 
-// DOM Elements
-const backtestForm = document.getElementById('backtestForm');
-const runBtn = document.getElementById('runBtn');
-const loadingOverlay = document.getElementById('loadingOverlay');
-const rsiPeriodSlider = document.getElementById('rsiPeriod');
-const rsiPeriodValue = document.getElementById('rsiPeriodValue');
-const csvUpload = document.getElementById('csvUpload');
-const uploadBtn = document.getElementById('uploadBtn');
-const fileName = document.getElementById('fileName');
-const uploadStatus = document.getElementById('uploadStatus');
+function authHeaders() {
+    const h = { 'Content-Type': 'application/json' };
+    if (state.token) h.Authorization = `Bearer ${state.token}`;
+    return h;
+}
 
-// Initialize application
-document.addEventListener('DOMContentLoaded', () => {
-    initializeForm();
-    initializeCharts();
+async function api(path, options = {}) {
+    const res = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers: { ...authHeaders(), ...(options.headers || {}) },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+        throw new Error(data.error || data.errors?.join('; ') || `Request failed (${res.status})`);
+    }
+    return data;
+}
+
+function setLoading(on) {
+    $('loadingOverlay').classList.toggle('hidden', !on);
+}
+
+function showMetrics(el, summary, metrics) {
+    const ret = summary?.total_return_pct ?? metrics?.returns?.total_return_pct ?? 0;
+    const sharpe = metrics?.risk?.sharpe_ratio ?? metrics?.sharpe_ratio ?? '—';
+    const dd = metrics?.risk?.max_drawdown_pct ?? metrics?.max_drawdown_pct ?? '—';
+    const wr = metrics?.trades?.win_rate ?? metrics?.win_rate ?? '—';
+    const trades = metrics?.trades?.total_trades ?? metrics?.total_trades ?? summary?.trades ?? '—';
+    el.innerHTML = [
+        metric('Return', `${Number(ret).toFixed(2)}%`, ret >= 0),
+        metric('Sharpe', sharpe === '—' ? '—' : Number(sharpe).toFixed(2)),
+        metric('Max DD', dd === '—' ? '—' : `${Number(dd).toFixed(2)}%`, Number(dd) >= 0),
+        metric('Win rate', wr === '—' ? '—' : `${Number(wr).toFixed(1)}%`),
+        metric('Trades', trades),
+        metric('Final', summary?.final_value != null ? `₹${Number(summary.final_value).toLocaleString()}` : '—'),
+    ].join('');
+}
+
+function metric(label, value, positive) {
+    let cls = '';
+    if (typeof positive === 'boolean') cls = positive ? 'pos' : 'neg';
+    return `<div class="metric-card"><div class="label">${label}</div><div class="value ${cls}">${value}</div></div>`;
+}
+
+function renderTrades(tbody, trades) {
+    tbody.innerHTML = (trades || []).slice(0, 40).map(t => `
+        <tr>
+            <td>${t.entry_date || ''}</td>
+            <td>${t.exit_date || ''}</td>
+            <td>${t.side || ''}</td>
+            <td class="${(t.pnl || t.pnl_percent || 0) >= 0 ? 'pos' : 'neg'}">
+                ${t.pnl != null ? `₹${Number(t.pnl).toFixed(2)}` : ''}
+                ${t.pnl_percent != null ? ` (${Number(t.pnl_percent).toFixed(2)}%)` : ''}
+            </td>
+        </tr>
+    `).join('') || '<tr><td colspan="4">No trades</td></tr>';
+}
+
+function lineChart(canvas, labels, values, existing, color = '#2bbf9a') {
+    if (existing) existing.destroy();
+    return new Chart(canvas, {
+        type: 'line',
+        data: {
+            labels,
+            datasets: [{
+                data: values,
+                borderColor: color,
+                backgroundColor: color + '22',
+                fill: true,
+                tension: 0.2,
+                pointRadius: 0,
+            }],
+        },
+        options: {
+            plugins: { legend: { display: false } },
+            scales: {
+                x: { ticks: { maxTicksLimit: 6, color: '#8b9bb0' }, grid: { color: '#2a354255' } },
+                y: { ticks: { color: '#8b9bb0' }, grid: { color: '#2a354255' } },
+            },
+        },
+    });
+}
+
+function setSpec(spec, meta = {}) {
+    state.currentSpec = spec;
+    $('specPreview').textContent = JSON.stringify(spec, null, 2);
+    $('specExplanation').textContent = meta.explanation || '';
+    $('specWarnings').innerHTML = (meta.warnings || []).map(w => `<li>${w}</li>`).join('');
+    const ready = !!spec;
+    $('studioBacktestBtn').disabled = !ready;
+    $('studioSaveBtn').disabled = !ready;
+    $('studioPaperBtn').disabled = !ready;
+    $('paperStartBtn').disabled = !ready;
+}
+
+/* Navigation */
+document.querySelectorAll('.nav-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+        document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+        btn.classList.add('active');
+        $(`view-${btn.dataset.view}`).classList.add('active');
+        if (btn.dataset.view === 'library') loadLibrary();
+    });
 });
 
-/**
- * Initialize form event handlers
- */
-function initializeForm() {
-    // Form submission
-    if (backtestForm) {
-        backtestForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            await runBacktest();
-        });
-    }
-
-    // RSI slider value display
-    if (rsiPeriodSlider) {
-        rsiPeriodSlider.addEventListener('input', (e) => {
-            rsiPeriodValue.textContent = e.target.value;
-        });
-    }
-
-    // File selection
-    if (csvUpload) {
-        const dropZone = document.getElementById('dropZone');
-
-        // Standard input change
-        csvUpload.addEventListener('change', (e) => {
-            handleFileSelect(e.target.files[0]);
-        });
-
-        // Drag and drop events
-        if (dropZone) {
-            ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-                dropZone.addEventListener(eventName, preventDefaults, false);
-            });
-
-            ['dragenter', 'dragover'].forEach(eventName => {
-                dropZone.addEventListener(eventName, highlight, false);
-            });
-
-            ['dragleave', 'drop'].forEach(eventName => {
-                dropZone.addEventListener(eventName, unhighlight, false);
-            });
-
-            dropZone.addEventListener('drop', handleDrop, false);
-        }
-    }
-
-    function preventDefaults(e) {
-        e.preventDefault();
-        e.stopPropagation();
-    }
-
-    function highlight(e) {
-        document.getElementById('dropZone').classList.add('drag-over');
-    }
-
-    function unhighlight(e) {
-        document.getElementById('dropZone').classList.remove('drag-over');
-    }
-
-    function handleDrop(e) {
-        const dt = e.dataTransfer;
-        const files = dt.files;
-        handleFileSelect(files[0]);
-    }
-
-    function handleFileSelect(file) {
-        if (file) {
-            fileName.textContent = file.name;
-            fileName.classList.add('selected-file-name');
-            uploadBtn.disabled = false;
-            // Update input files if came from drop
-            if (csvUpload.files[0] !== file) {
-                const dataTransfer = new DataTransfer();
-                dataTransfer.items.add(file);
-                csvUpload.files = dataTransfer.files;
-            }
-        } else {
-            fileName.textContent = 'Select CSV File';
-            fileName.classList.remove('selected-file-name');
-            uploadBtn.disabled = true;
-        }
-    }
-
-    // Upload button
-    if (uploadBtn) {
-        uploadBtn.addEventListener('click', async () => {
-            await uploadData();
-        });
-    }
+/* Auth */
+function refreshAuthUI() {
+    $('authStatus').textContent = state.user ? state.user.display_name || state.user.email : 'Guest';
+    $('authToggleBtn').textContent = state.user ? 'Sign out' : 'Sign in';
 }
 
-/**
- * Initialize empty charts
- */
-function initializeCharts() {
-    const chartOptions = {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: {
-            mode: 'index',
-            intersect: false,
-        },
-        plugins: {
-            legend: {
-                display: false
-            },
-            tooltip: {
-                backgroundColor: 'rgba(17, 24, 39, 0.95)',
-                titleColor: '#f0f4f8',
-                bodyColor: '#94a3b8',
-                borderColor: 'rgba(255, 255, 255, 0.1)',
-                borderWidth: 1,
-                cornerRadius: 8,
-                padding: 12,
-                displayColors: false
-            }
-        },
-        scales: {
-            x: {
-                grid: {
-                    color: 'rgba(255, 255, 255, 0.05)',
-                    drawBorder: false
-                },
-                ticks: {
-                    color: '#64748b',
-                    maxTicksLimit: 8
-                }
-            },
-            y: {
-                grid: {
-                    color: 'rgba(255, 255, 255, 0.05)',
-                    drawBorder: false
-                },
-                ticks: {
-                    color: '#64748b',
-                    callback: function (value) {
-                        return '₹' + value.toLocaleString();
-                    }
-                }
-            }
-        }
-    };
-
-    // Equity Chart
-    const equityCanvas = document.getElementById('equityChart');
-    if (equityCanvas) {
-        const equityCtx = equityCanvas.getContext('2d');
-        equityChart = new Chart(equityCtx, {
-            type: 'line',
-            data: {
-                labels: [],
-                datasets: [{
-                    label: 'Portfolio Value',
-                    data: [],
-                    borderColor: '#3b82f6',
-                    backgroundColor: createGradient(equityCtx, '#3b82f6'),
-                    borderWidth: 2,
-                    fill: true,
-                    tension: 0.4,
-                    pointRadius: 0,
-                    pointHoverRadius: 5,
-                    pointHoverBackgroundColor: '#3b82f6'
-                }]
-            },
-            options: chartOptions
-        });
-    }
-
-    // Drawdown Chart
-    const drawdownCanvas = document.getElementById('drawdownChart');
-    if (drawdownCanvas) {
-        const drawdownCtx = drawdownCanvas.getContext('2d');
-        const drawdownOptions = { ...chartOptions };
-        drawdownOptions.scales = {
-            ...chartOptions.scales,
-            y: {
-                ...chartOptions.scales.y,
-                ticks: {
-                    color: '#64748b',
-                    callback: function (value) {
-                        return value.toFixed(1) + '%';
-                    }
-                }
-            }
-        };
-
-        drawdownChart = new Chart(drawdownCtx, {
-            type: 'line',
-            data: {
-                labels: [],
-                datasets: [{
-                    label: 'Drawdown',
-                    data: [],
-                    borderColor: '#ef4444',
-                    backgroundColor: createGradient(drawdownCtx, '#ef4444'),
-                    borderWidth: 2,
-                    fill: true,
-                    tension: 0.4,
-                    pointRadius: 0,
-                    pointHoverRadius: 5,
-                    pointHoverBackgroundColor: '#ef4444'
-                }]
-            },
-            options: drawdownOptions
-        });
-    }
-}
-
-/**
- * Create gradient for chart backgrounds
- */
-function createGradient(ctx, color) {
-    const gradient = ctx.createLinearGradient(0, 0, 0, 280);
-    gradient.addColorStop(0, color + '40');
-    gradient.addColorStop(1, color + '00');
-    return gradient;
-}
-
-/**
- * Run backtest with current form parameters
- */
-/**
- * Run backtest with current form parameters
- */
-async function runBacktest() {
-    // Show loading state
-    setLoading(true);
-
+async function loadMe() {
+    if (!state.token) return;
     try {
-        // Collect form data
-        const formData = new FormData(backtestForm);
-        const params = {};
+        const data = await api('/api/auth/me');
+        state.user = data.user;
+    } catch {
+        state.token = null;
+        localStorage.removeItem('at_token');
+        state.user = null;
+    }
+    refreshAuthUI();
+}
 
-        formData.forEach((value, key) => {
-            params[key] = value;
-        });
-
-        // Convert commission from percentage to decimal
-        params.commission = parseFloat(params.commission) / 100;
-
-        // Make API request
-        const response = await fetch(`${API_BASE}/api/run-backtest`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(params)
-        });
-
-        const data = await response.json();
-
-        if (!data.success) {
-            throw new Error(data.error || 'Backtest failed');
-        }
-
-        // Save data for detailed chart
-        // Save data for detailed chart - MOVED TO SERVER CACHE
-        // localStorage.setItem('backtestData', JSON.stringify(data));
-
-        // Update UI with results
-        updateMetrics(data.metrics, data.summary);
-        updateCharts(data.equity_curve, data.drawdown);
-        updateTradesTable(data.trades);
-
-        // Show detailed graph button if it exists
-        const viewGraphBtn = document.getElementById('viewGraphBtn');
-        if (viewGraphBtn) {
-            viewGraphBtn.style.display = 'inline-flex';
-        }
-
-    } catch (error) {
-        console.error('Backtest error:', error);
-        alert('Error running backtest: ' + error.message);
+$('authToggleBtn').addEventListener('click', () => {
+    if (state.user) {
+        state.token = null;
+        state.user = null;
+        localStorage.removeItem('at_token');
+        refreshAuthUI();
+        return;
+    }
+    state.authMode = 'login';
+    $('authTitle').textContent = 'Sign in';
+    $('authNameWrap').classList.add('hidden');
+    $('authError').textContent = '';
+    $('authModal').classList.remove('hidden');
+});
+$('authCloseBtn').addEventListener('click', () => $('authModal').classList.add('hidden'));
+$('authModeBtn').addEventListener('click', () => {
+    state.authMode = state.authMode === 'login' ? 'register' : 'login';
+    $('authTitle').textContent = state.authMode === 'login' ? 'Sign in' : 'Create account';
+    $('authNameWrap').classList.toggle('hidden', state.authMode === 'login');
+    $('authModeBtn').textContent = state.authMode === 'login' ? 'Need an account?' : 'Have an account?';
+});
+$('authSubmitBtn').addEventListener('click', async () => {
+    try {
+        setLoading(true);
+        const body = {
+            email: $('authEmail').value,
+            password: $('authPassword').value,
+            display_name: $('authName').value,
+        };
+        const path = state.authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+        const data = await api(path, { method: 'POST', body: JSON.stringify(body) });
+        state.token = data.token;
+        state.user = data.user;
+        localStorage.setItem('at_token', state.token);
+        $('authModal').classList.add('hidden');
+        refreshAuthUI();
+    } catch (e) {
+        $('authError').textContent = e.message;
     } finally {
         setLoading(false);
     }
-}
+});
 
-/**
- * Upload CSV data
- */
-async function uploadData() {
-    const file = csvUpload.files[0];
-    if (!file) return;
-
-    // Show uploading state
-    uploadBtn.innerHTML = '<span class="btn-loader"></span> Uploading...';
-    uploadBtn.disabled = true;
-
+/* Studio */
+$('compileBtn').addEventListener('click', async () => {
     try {
-        const formData = new FormData();
-        formData.append('file', file);
-
-        const response = await fetch(`${API_BASE}/api/upload`, {
+        setLoading(true);
+        state.nlText = $('nlInput').value;
+        const data = await api('/api/strategies/compile-nl', {
             method: 'POST',
-            body: formData
+            body: JSON.stringify({ text: state.nlText, use_llm: true }),
         });
-
-        const data = await response.json();
-
-        if (!data.success) {
-            throw new Error(data.error || 'Upload failed');
-        }
-
-        // Success
-        uploadStatus.textContent = `Using: ${data.data_info.filename}`;
-        uploadStatus.classList.add('success');
-
-        // Trigger backtest to refresh view with new data
-        // We can pass a flag or just let runBacktest use the updated backend state
-        await runBacktest();
-
-        alert('Data uploaded successfully!');
-
-    } catch (error) {
-        console.error('Upload error:', error);
-        alert('Error uploading data: ' + error.message);
-        uploadStatus.textContent = 'Upload failed';
-        uploadStatus.classList.add('error');
-    } finally {
-        uploadBtn.innerHTML = 'Upload Data';
-        uploadBtn.disabled = false;
-    }
-}
-
-/**
- * Update metrics display
- */
-function updateMetrics(metrics, summary) {
-    // Total Return
-    const totalReturn = document.getElementById('totalReturn');
-    const totalReturnPct = document.getElementById('totalReturnPct');
-
-    totalReturn.textContent = formatCurrency(summary.total_return);
-    totalReturnPct.textContent = formatPercentage(summary.total_return_pct);
-    totalReturnPct.className = 'metric-sub ' + (summary.total_return_pct >= 0 ? 'positive' : 'negative');
-
-    // Sharpe Ratio
-    document.getElementById('sharpeRatio').textContent = metrics.risk.sharpe_ratio.toFixed(2);
-
-    // Max Drawdown
-    document.getElementById('maxDrawdown').textContent = formatPercentage(metrics.risk.max_drawdown_pct);
-
-    // Win Rate
-    document.getElementById('winRate').textContent = formatPercentage(metrics.trades.win_rate);
-
-    // Total Trades
-    document.getElementById('totalTrades').textContent = metrics.trades.total_trades;
-
-    // Profit Factor
-    const pf = metrics.trades.profit_factor;
-    document.getElementById('profitFactor').textContent = pf === Infinity ? '∞' : pf.toFixed(2);
-}
-
-/**
- * Update charts with new data
- */
-function updateCharts(equityCurve, drawdown) {
-    // Prepare data
-    const labels = equityCurve.map(d => formatDate(d.date));
-    const equityData = equityCurve.map(d => d.equity);
-    const drawdownData = drawdown.map(d => d.drawdown_pct);
-
-    // Update Equity Chart
-    equityChart.data.labels = labels;
-    equityChart.data.datasets[0].data = equityData;
-    equityChart.update('none');
-
-    // Update Drawdown Chart
-    drawdownChart.data.labels = labels;
-    drawdownChart.data.datasets[0].data = drawdownData;
-    drawdownChart.update('none');
-}
-
-/**
- * Render detailed chart with indicators and signals
- */
-/**
- * Render interactive trading chart using Lightweight Charts
- */
-function renderTradingChart(data) {
-    const container = document.getElementById('chartContainer');
-    // Clear previous
-    container.innerHTML = '';
-
-    // Create Chart
-    const chart = LightweightCharts.createChart(container, {
-        layout: {
-            background: { type: 'solid', color: '#0f172a' },
-            textColor: '#94a3b8',
-        },
-        grid: {
-            vertLines: { color: 'rgba(255, 255, 255, 0.05)' },
-            horzLines: { color: 'rgba(255, 255, 255, 0.05)' },
-        },
-        crosshair: {
-            mode: LightweightCharts.CrosshairMode.Normal,
-        },
-        rightPriceScale: {
-            borderColor: 'rgba(255, 255, 255, 0.1)',
-        },
-        leftPriceScale: {
-            visible: true,
-            borderColor: 'rgba(255, 255, 255, 0.1)',
-        },
-        timeScale: {
-            borderColor: 'rgba(255, 255, 255, 0.1)',
-            timeVisible: true,
-        },
-    });
-
-    // Handle resizing
-    window.addEventListener('resize', () => {
-        chart.resize(container.clientWidth, container.clientHeight);
-    });
-
-    // 1. Candlestick Series (OHLC)
-    // Map data to LWC format
-    // data.ohlc contains { time (unix), open, high, low, close }
-    const candleData = data.ohlc.map(d => ({
-        time: d.time + 19800, // Shift for IST (UTC+5:30) if desired, or just use d.time for UTC. Let's keep IST shift for now as requested context implies Indian user.
-        open: d.open,
-        high: d.high,
-        low: d.low,
-        close: d.close,
-    }));
-
-    // Sort items by time to prevent LWC errors
-    candleData.sort((a, b) => a.time - b.time);
-
-    // Remove duplicates if any
-    const uniqueCandleData = [];
-    let lastTime = null;
-    for (const item of candleData) {
-        if (item.time !== lastTime) {
-            uniqueCandleData.push(item);
-            lastTime = item.time;
-        }
-    }
-
-    const mainSeries = chart.addCandlestickSeries({
-        upColor: '#10b981',
-        downColor: '#ef4444',
-        borderVisible: false,
-        wickUpColor: '#10b981',
-        wickDownColor: '#ef4444',
-    });
-
-    mainSeries.setData(uniqueCandleData);
-
-    // 2. Indicators
-    const indicators = data.indicators || {};
-    const colors = ['#f59e0b', '#8b5cf6', '#3b82f6', '#ec4899', '#14b8a6'];
-    let colorIdx = 0;
-
-    const overlaySeriesMap = new Map(); // name -> series
-
-    const overlaysList = document.getElementById('overlaysList');
-    overlaysList.innerHTML = ''; // Clear list
-
-    Object.keys(indicators).forEach(key => {
-        // Skip if data is empty or all null
-        if (!indicators[key] || indicators[key].length === 0) return;
-
-        // Determine series type
-        let series;
-        let color = colors[colorIdx % colors.length];
-
-        let label = key.replace(/_/g, ' ').toUpperCase();
-
-        // BB logic: Upper/Lower usually share color
-        if (key === 'bb_upper' || key === 'bb_lower') {
-            color = 'rgba(16, 185, 129, 0.5)';
-            label = key === 'bb_upper' ? 'BB Upper' : 'BB Lower';
-        }
-
-        const oscillators = ['rsi', 'adx'];
-        const isOscillator = oscillators.includes(key);
-
-        series = chart.addLineSeries({
-            color: color,
-            lineWidth: 1,
-            title: label,
-            priceScaleId: isOscillator ? 'left' : 'right',
-        });
-
-        const lineData = data.dates.map((ts, i) => ({
-            time: ts + 19800,
-            value: indicators[key][i]
-        })).filter(d => d.value !== null && d.value !== undefined) // Filter nulls
-            .sort((a, b) => a.time - b.time);
-
-        // Remove duplicates for lineData
-        const uniqueLineData = [];
-        let lastLineTime = null;
-        for (const item of lineData) {
-            if (item.time !== lastLineTime) {
-                uniqueLineData.push(item);
-                lastLineTime = item.time;
-            }
-        }
-
-        series.setData(uniqueLineData);
-
-        // Store for toggling
-        overlaySeriesMap.set(key, series);
-
-        if (key !== 'bb_upper' && key !== 'bb_lower') {
-            colorIdx++;
-        }
-
-        // Add Toggle UI
-        const toggleItem = document.createElement('label');
-        toggleItem.className = 'toggle-item';
-        toggleItem.innerHTML = `
-            <span class="toggle-label">
-                <span class="color-dot" style="background-color: ${color};"></span>
-                ${label}
-            </span>
-            <input type="checkbox" class="toggle-checkbox" checked data-key="${key}">
-        `;
-
-        // Event listener
-        toggleItem.querySelector('input').addEventListener('change', (e) => {
-            const isVisible = e.target.checked;
-            series.applyOptions({ visible: isVisible });
-        });
-
-        overlaysList.appendChild(toggleItem);
-    });
-
-    // 3. Markers (Buy/Sell)
-    const markers = [];
-
-    try {
-        // Process Buy Signals
-        if (data.signals.buy) {
-            data.signals.buy.forEach(sig => {
-                // Backend now sends timestamps (floats) or strings. Handle both.
-                let timeVal = sig.date;
-                if (typeof timeVal === 'string') {
-                    // Fallback if backend not updated or cached data
-                    timeVal = new Date(timeVal).getTime() / 1000;
-                }
-
-                if (!isNaN(timeVal)) {
-                    markers.push({
-                        time: timeVal + 19800,
-                        position: 'belowBar',
-                        color: '#10b981',
-                        shape: 'arrowUp',
-                        text: 'BUY',
-                    });
-                }
-            });
-        }
-
-        // Process Sell Signals
-        if (data.signals.sell) {
-            data.signals.sell.forEach(sig => {
-                let timeVal = sig.date;
-                if (typeof timeVal === 'string') {
-                    timeVal = new Date(timeVal).getTime() / 1000;
-                }
-
-                if (!isNaN(timeVal)) {
-                    markers.push({
-                        time: timeVal + 19800,
-                        position: 'aboveBar',
-                        color: '#ef4444',
-                        shape: 'arrowDown',
-                        text: 'SELL',
-                    });
-                }
-            });
-        }
-
-        // Sort markers by time
-        markers.sort((a, b) => a.time - b.time);
-        mainSeries.setMarkers(markers);
-
-    } catch (err) {
-        console.error("Error setting markers:", err);
-    }
-
-    // Toggle Markers
-    const toggleBuy = document.getElementById('toggleBuy');
-    const toggleSell = document.getElementById('toggleSell');
-
-    const updateMarkers = () => {
-        const activeMarkers = markers.filter(m => {
-            if (m.text === 'BUY' && !toggleBuy.checked) return false;
-            if (m.text === 'SELL' && !toggleSell.checked) return false;
-            return true;
-        });
-        mainSeries.setMarkers(activeMarkers);
-    };
-
-    if (toggleBuy) toggleBuy.addEventListener('change', updateMarkers);
-    if (toggleSell) toggleSell.addEventListener('change', updateMarkers);
-
-    // Fit content
-    try {
-        chart.timeScale().fitContent();
+        setSpec(data.spec, data);
     } catch (e) {
-        console.warn("Fit content failed:", e);
+        alert(e.message);
+    } finally {
+        setLoading(false);
     }
-}
+});
 
+$('studioBacktestBtn').addEventListener('click', async () => {
+    if (!state.currentSpec) return;
+    try {
+        setLoading(true);
+        const data = await api('/api/backtest/dsl', {
+            method: 'POST',
+            body: JSON.stringify({ spec: state.currentSpec, initial_capital: 100000 }),
+        });
+        showMetrics($('studioMetrics'), data.summary, data.metrics);
+        renderTrades($('studioTrades'), data.trades);
+        const labels = (data.equity_curve || []).map(p => p.date);
+        const values = (data.equity_curve || []).map(p => p.equity);
+        state.studioChart = lineChart($('studioEquityChart'), labels, values, state.studioChart);
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
 
-/**
- * Update trades table
- */
-function updateTradesTable(trades) {
-    const tbody = document.getElementById('tradesTableBody');
-    const tradesCount = document.getElementById('tradesCount');
-
-    tradesCount.textContent = `${trades.length} trades`;
-
-    if (trades.length === 0) {
-        tbody.innerHTML = `
-            <tr class="empty-row">
-                <td colspan="8">No trades executed</td>
-            </tr>
-        `;
+$('studioSaveBtn').addEventListener('click', async () => {
+    if (!state.token) {
+        $('authToggleBtn').click();
         return;
     }
+    try {
+        setLoading(true);
+        await api('/api/strategies', {
+            method: 'POST',
+            body: JSON.stringify({
+                spec: state.currentSpec,
+                natural_language: state.nlText || $('nlInput').value,
+                source: 'nl',
+                is_public: $('sharePublic').checked,
+            }),
+        });
+        alert('Strategy saved');
+        loadLibrary();
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
 
-    tbody.innerHTML = trades.map(trade => `
-        <tr>
-            <td>${formatDate(trade.entry_date)}</td>
-            <td>${formatCurrency(trade.entry_price)}</td>
-            <td>${formatDate(trade.exit_date)}</td>
-            <td>${formatCurrency(trade.exit_price)}</td>
-            <td><span class="trade-side ${trade.side.toLowerCase()}">${trade.side}</span></td>
-            <td class="${trade.pnl >= 0 ? 'pnl-positive' : 'pnl-negative'}">${formatCurrency(trade.pnl)}</td>
-            <td class="${trade.pnl_percent >= 0 ? 'pnl-positive' : 'pnl-negative'}">${formatPercentage(trade.pnl_percent)}</td>
-            <td>${trade.duration_days}d</td>
-        </tr>
-    `).join('');
-}
+$('studioPaperBtn').addEventListener('click', () => {
+    document.querySelector('[data-view="paper"]').click();
+    $('paperStartBtn').click();
+});
 
-/**
- * Set loading state
- */
-function setLoading(isLoading) {
-    if (isLoading) {
-        runBtn.classList.add('loading');
-        loadingOverlay.classList.add('active');
-    } else {
-        runBtn.classList.remove('loading');
-        loadingOverlay.classList.remove('active');
+/* Library */
+async function loadLibrary() {
+    try {
+        const data = await api('/api/library');
+        const items = [...(data.builtin || []), ...(data.mine || []), ...(data.community || [])];
+        $('libraryGrid').innerHTML = items.map(item => `
+            <article class="strategy-card">
+                <h3>${item.name}</h3>
+                <div class="tags">${(item.tags || []).map(t => `<span class="tag">${t}</span>`).join('')}</div>
+                <p class="muted">${item.description || ''}</p>
+                <div class="row-actions">
+                    <button class="btn-secondary" data-use='${encodeURIComponent(JSON.stringify(item))}'>Use</button>
+                    <button class="btn-primary" data-bt='${encodeURIComponent(JSON.stringify(item))}'>Backtest</button>
+                </div>
+            </article>
+        `).join('');
+
+        $('libraryGrid').querySelectorAll('[data-use]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const item = JSON.parse(decodeURIComponent(btn.dataset.use));
+                setSpec(item.spec, { explanation: item.description });
+                document.querySelector('[data-view="studio"]').click();
+            });
+        });
+        $('libraryGrid').querySelectorAll('[data-bt]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const item = JSON.parse(decodeURIComponent(btn.dataset.bt));
+                setSpec(item.spec, { explanation: item.description });
+                document.querySelector('[data-view="studio"]').click();
+                $('studioBacktestBtn').click();
+            });
+        });
+    } catch (e) {
+        $('libraryGrid').innerHTML = `<p class="muted">${e.message}</p>`;
     }
 }
 
-/**
- * Format currency
- */
-function formatCurrency(value) {
-    const abs = Math.abs(value);
-    const formatted = abs >= 1000
-        ? '₹' + (abs / 1000).toFixed(1) + 'K'
-        : '₹' + abs.toFixed(0);
-    return value < 0 ? '-' + formatted : formatted;
-}
+/* Classic backtest (preserved) */
+const backtestForm = $('backtestForm');
+const csvUpload = $('csvUpload');
+const uploadBtn = $('uploadBtn');
+const rsiPeriodSlider = $('rsiPeriod');
 
-/**
- * Format percentage
- */
-function formatPercentage(value) {
-    const sign = value >= 0 ? '+' : '';
-    return sign + value.toFixed(2) + '%';
+if (rsiPeriodSlider) {
+    rsiPeriodSlider.addEventListener('input', e => { $('rsiPeriodValue').textContent = e.target.value; });
 }
-
-/**
- * Format date
- */
-function formatDate(dateStr) {
-    const date = new Date(dateStr);
-    return date.toLocaleDateString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: '2-digit'
+if (csvUpload) {
+    csvUpload.addEventListener('change', () => {
+        $('fileName').textContent = csvUpload.files[0]?.name || 'Upload CSV (optional)';
+        uploadBtn.disabled = !csvUpload.files.length;
     });
 }
+if (uploadBtn) {
+    uploadBtn.addEventListener('click', async () => {
+        if (!csvUpload.files.length) return;
+        const fd = new FormData();
+        fd.append('file', csvUpload.files[0]);
+        setLoading(true);
+        try {
+            const res = await fetch(`${API_BASE}/api/upload`, { method: 'POST', body: fd });
+            const data = await res.json();
+            if (!data.success) throw new Error(data.error || 'Upload failed');
+            $('uploadStatus').textContent = `Using: ${data.data_info.filename} (${data.data_info.rows} rows)`;
+        } catch (e) {
+            alert(e.message);
+        } finally {
+            setLoading(false);
+        }
+    });
+}
+if (backtestForm) {
+    backtestForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(backtestForm);
+        const params = Object.fromEntries(fd.entries());
+        params.commission = parseFloat(params.commission) / 100;
+        params.initial_capital = parseFloat(params.initial_capital);
+        params.fast_period = parseInt(params.fast_period, 10);
+        params.slow_period = parseInt(params.slow_period, 10);
+        params.rsi_period = parseInt(params.rsi_period, 10);
+        setLoading(true);
+        try {
+            const data = await api('/api/run-backtest', { method: 'POST', body: JSON.stringify(params) });
+            showMetrics($('classicMetrics'), data.summary, data.metrics);
+            const tbody = $('tradesTableBody');
+            tbody.innerHTML = (data.trades || []).slice(0, 50).map(t => `
+                <tr>
+                    <td>${t.entry_date}</td><td>${t.exit_date}</td><td>${t.side}</td>
+                    <td class="${t.pnl_percent >= 0 ? 'pos' : 'neg'}">${t.pnl_percent.toFixed(2)}%</td>
+                </tr>`).join('');
+            const labels = (data.equity_curve || []).map(p => p.date);
+            const values = (data.equity_curve || []).map(p => p.equity);
+            state.equityChart = lineChart($('equityChart'), labels, values, state.equityChart);
+            const ddLabels = (data.drawdown || []).map(p => p.date);
+            const ddValues = (data.drawdown || []).map(p => p.drawdown_pct);
+            state.drawdownChart = lineChart($('drawdownChart'), ddLabels, ddValues, state.drawdownChart, '#e36d6d');
+        } catch (err) {
+            alert(err.message);
+        } finally {
+            setLoading(false);
+        }
+    });
+}
+
+/* Paper */
+function renderPaper(session) {
+    showMetrics($('paperMetrics'), {
+        total_return_pct: session.return_pct,
+        final_value: session.equity,
+    }, { trades: { total_trades: (session.fills || []).length, win_rate: 0 } });
+    $('paperLog').textContent = JSON.stringify({
+        id: session.id,
+        status: session.status,
+        bar_index: session.bar_index,
+        total_bars: session.total_bars,
+        position: session.position,
+    }, null, 2);
+    $('paperFills').innerHTML = (session.fills || []).slice().reverse().slice(0, 40).map(f => `
+        <tr>
+            <td>${f.date || ''}</td>
+            <td>${f.action || ''}</td>
+            <td>${f.close != null ? Number(f.close).toFixed(2) : ''}</td>
+            <td>${f.equity != null ? Number(f.equity).toFixed(2) : ''}</td>
+        </tr>
+    `).join('') || '<tr><td colspan="4">No fills yet</td></tr>';
+    const curve = session.equity_curve || [];
+    state.paperChart = lineChart(
+        $('paperEquityChart'),
+        curve.map(p => p.date),
+        curve.map(p => p.equity),
+        state.paperChart,
+        '#e8b84a'
+    );
+    const active = session.status === 'active';
+    $('paperStepBtn').disabled = !active;
+    $('paperStep10Btn').disabled = !active;
+    $('paperRunBtn').disabled = !active;
+    $('paperStopBtn').disabled = !active;
+}
+
+$('paperStartBtn').addEventListener('click', async () => {
+    if (!state.token) {
+        $('authToggleBtn').click();
+        return;
+    }
+    if (!state.currentSpec) {
+        alert('Compile or select a strategy Spec first');
+        return;
+    }
+    try {
+        setLoading(true);
+        if (state.paperTimer) {
+            clearInterval(state.paperTimer);
+            state.paperTimer = null;
+        }
+        const data = await api('/api/paper/start', {
+            method: 'POST',
+            body: JSON.stringify({ spec: state.currentSpec, initial_capital: 100000 }),
+        });
+        state.paperSessionId = data.session.id;
+        renderPaper(data.session);
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
+
+async function paperStep(bars) {
+    if (!state.paperSessionId) return;
+    const data = await api(`/api/paper/${state.paperSessionId}/step`, {
+        method: 'POST',
+        body: JSON.stringify({ bars }),
+    });
+    renderPaper(data.session);
+    if (data.session.status !== 'active' && state.paperTimer) {
+        clearInterval(state.paperTimer);
+        state.paperTimer = null;
+    }
+}
+
+$('paperStepBtn').addEventListener('click', async () => {
+    try { await paperStep(1); } catch (e) { alert(e.message); }
+});
+$('paperStep10Btn').addEventListener('click', async () => {
+    try { setLoading(true); await paperStep(10); } catch (e) { alert(e.message); } finally { setLoading(false); }
+});
+$('paperRunBtn').addEventListener('click', () => {
+    if (state.paperTimer) return;
+    state.paperTimer = setInterval(async () => {
+        try { await paperStep(5); } catch (e) {
+            clearInterval(state.paperTimer);
+            state.paperTimer = null;
+            alert(e.message);
+        }
+    }, 700);
+});
+$('paperStopBtn').addEventListener('click', async () => {
+    if (state.paperTimer) {
+        clearInterval(state.paperTimer);
+        state.paperTimer = null;
+    }
+    if (!state.paperSessionId) return;
+    try {
+        const data = await api(`/api/paper/${state.paperSessionId}/stop`, { method: 'POST', body: '{}' });
+        renderPaper(data.session);
+    } catch (e) {
+        alert(e.message);
+    }
+});
+
+document.addEventListener('DOMContentLoaded', async () => {
+    await loadMe();
+    refreshAuthUI();
+    // Seed a default example Spec so paper/backtest buttons can work after compile
+    $('nlInput').value = 'Buy BANKNIFTY when RSI is below 30 and price is above VWAP. Exit when RSI is above 65 or stop-loss hits 1.5%.';
+});

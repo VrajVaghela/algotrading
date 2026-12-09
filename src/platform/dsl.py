@@ -1,0 +1,171 @@
+"""Strategy DSL schema, validation, and helpers."""
+
+from __future__ import annotations
+
+import ast
+import re
+from copy import deepcopy
+from typing import Any, Dict, List
+
+ALLOWED_INDICATORS = {
+    "sma",
+    "ema",
+    "rsi",
+    "macd",
+    "bollinger",
+    "vwap",
+    "atr",
+    "adx",
+    "stoch",
+    "obv",
+}
+
+PRICE_FIELDS = {"open", "high", "low", "close", "volume"}
+SPECIAL_FIELDS = {"stop_pct", "take_pct"}
+
+
+class DSLValidationError(ValueError):
+    def __init__(self, errors: List[str]):
+        self.errors = errors
+        super().__init__("; ".join(errors))
+
+
+def default_spec(**overrides: Any) -> Dict[str, Any]:
+    spec = {
+        "version": 1,
+        "name": "Untitled strategy",
+        "universe": {"symbols": ["BANKNIFTY"], "timeframe": "1d", "market": "IN"},
+        "indicators": [
+            {"id": "rsi", "type": "rsi", "params": {"period": 14}},
+        ],
+        "entry": {"long": "rsi < 30"},
+        "exit": {"long": "rsi > 70"},
+        "sizing": {"mode": "percent_equity", "value": 95},
+        "constraints": {"allow_short": False, "session": "NSE"},
+    }
+    spec.update(overrides)
+    return spec
+
+
+def _validate_expression(expr: str, known_ids: set) -> List[str]:
+    errors: List[str] = []
+    if not expr or not str(expr).strip():
+        return ["Expression is empty"]
+
+    text = str(expr).strip()
+    py = re.sub(r"\bAND\b", "and", text, flags=re.IGNORECASE)
+    py = re.sub(r"\bOR\b", "or", py, flags=re.IGNORECASE)
+    py = re.sub(r"\bNOT\b", "not", py, flags=re.IGNORECASE)
+
+    try:
+        tree = ast.parse(py, mode="eval")
+    except SyntaxError as e:
+        return [f"Invalid expression syntax: {e.msg}"]
+
+    allowed_names = known_ids | PRICE_FIELDS | SPECIAL_FIELDS | {"true", "false"}
+
+    class Visitor(ast.NodeVisitor):
+        def visit_Name(self, node: ast.Name):
+            if node.id not in allowed_names:
+                errors.append(f"Unknown identifier '{node.id}'")
+            self.generic_visit(node)
+
+        def visit_Call(self, node: ast.Call):
+            errors.append("Function calls are not allowed in expressions")
+            self.generic_visit(node)
+
+        def visit_Attribute(self, node: ast.Attribute):
+            errors.append("Attribute access is not allowed")
+            self.generic_visit(node)
+
+        def visit_Subscript(self, node: ast.Subscript):
+            errors.append("Subscripts are not allowed")
+            self.generic_visit(node)
+
+    Visitor().visit(tree)
+    return errors
+
+
+def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(spec, dict):
+        raise DSLValidationError(["Spec must be an object"])
+
+    errors: List[str] = []
+    spec = deepcopy(spec)
+    spec.setdefault("version", 1)
+    spec.setdefault("name", "Untitled strategy")
+    spec.setdefault("universe", {"symbols": ["BANKNIFTY"], "timeframe": "1d", "market": "IN"})
+    spec.setdefault("indicators", [])
+    spec.setdefault("entry", {})
+    spec.setdefault("exit", {})
+    spec.setdefault("sizing", {"mode": "percent_equity", "value": 95})
+    spec.setdefault("constraints", {"allow_short": False, "session": "NSE"})
+
+    inds = spec["indicators"]
+    if not isinstance(inds, list):
+        errors.append("indicators must be a list")
+        inds = []
+        spec["indicators"] = inds
+
+    ids = set()
+    for i, ind in enumerate(inds):
+        if not isinstance(ind, dict):
+            errors.append(f"indicators[{i}] must be an object")
+            continue
+        itype = (ind.get("type") or "").lower()
+        if itype not in ALLOWED_INDICATORS:
+            errors.append(f"indicators[{i}].type '{itype}' not allowed")
+        iid = ind.get("id") or itype
+        if not iid:
+            errors.append(f"indicators[{i}] missing id")
+        elif iid in ids:
+            errors.append(f"Duplicate indicator id '{iid}'")
+        else:
+            ids.add(str(iid))
+            ind["id"] = str(iid)
+            ind["type"] = itype
+            ind.setdefault("params", {})
+
+    known = ids | PRICE_FIELDS | SPECIAL_FIELDS
+    entry = spec.get("entry") or {}
+    exit_ = spec.get("exit") or {}
+    for side in ("long", "short"):
+        if side in entry and entry[side]:
+            errors.extend([f"entry.{side}: {e}" for e in _validate_expression(entry[side], known)])
+        if side in exit_ and exit_[side]:
+            errors.extend([f"exit.{side}: {e}" for e in _validate_expression(exit_[side], known)])
+
+    if not (entry.get("long") or entry.get("short")):
+        errors.append("entry requires at least a long or short expression")
+
+    sizing = spec.get("sizing") or {}
+    if sizing.get("mode") not in (None, "percent_equity", "fixed_shares"):
+        errors.append("sizing.mode must be percent_equity or fixed_shares")
+
+    if errors:
+        raise DSLValidationError(errors)
+    return spec
+
+
+def spec_to_python_stub(spec: Dict[str, Any]) -> str:
+    """Export Spec as a BaseStrategy subclass stub (advanced path; not executed)."""
+    raw = (spec.get("name") or "Custom").title().replace(" ", "")
+    name = re.sub(r"[^A-Za-z0-9_]", "", raw) or "Custom"
+    return f'''"""Auto-generated from Strategy Spec — review before use."""
+from src.platform.dsl_strategy import DSLStrategy
+
+class {name}Strategy(DSLStrategy):
+    """Generated wrapper; execution uses the embedded Spec."""
+
+    DEFAULT_SPEC = {repr(spec)}
+
+    def __init__(self, **kwargs):
+        super().__init__(spec=self.DEFAULT_SPEC, **kwargs)
+'''
+
+
+def humanize_spec(spec: Dict[str, Any]) -> str:
+    entry = (spec.get("entry") or {}).get("long") or (spec.get("entry") or {}).get("short") or "?"
+    exit_ = (spec.get("exit") or {}).get("long") or (spec.get("exit") or {}).get("short") or "?"
+    inds = ", ".join(i.get("id", i.get("type", "?")) for i in (spec.get("indicators") or []))
+    return f"Indicators: {inds or 'none'}. Enter when: {entry}. Exit when: {exit_}."
