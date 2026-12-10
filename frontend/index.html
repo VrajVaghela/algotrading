@@ -6,28 +6,28 @@
     <title>AlgoTrader Studio</title>
     <meta name="description" content="Build strategies in natural language, backtest on India market data, and paper trade.">
     <link rel="stylesheet" href="styles.css">
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
     <div class="app-shell">
         <header class="topbar">
             <div class="brand">
-                <div class="brand-mark"></div>
+                <div class="brand-mark" aria-hidden="true"></div>
                 <div>
                     <div class="brand-name">AlgoTrader Studio</div>
                     <div class="brand-sub">India-first · NL → DSL · Backtest · Paper</div>
                 </div>
             </div>
-            <nav class="nav-tabs" id="navTabs">
-                <button class="nav-tab active" data-view="studio">Strategy Studio</button>
-                <button class="nav-tab" data-view="library">Library</button>
-                <button class="nav-tab" data-view="classic">Classic Backtest</button>
-                <button class="nav-tab" data-view="paper">Paper Trading</button>
+            <nav class="nav-tabs" id="navTabs" aria-label="Primary">
+                <button type="button" class="nav-tab active" data-view="studio">Studio</button>
+                <button type="button" class="nav-tab" data-view="library">Library</button>
+                <button type="button" class="nav-tab" data-view="classic">Classic</button>
+                <button type="button" class="nav-tab" data-view="paper">Paper</button>
             </nav>
             <div class="auth-box" id="authBox">
                 <span id="authStatus">Guest</span>
-                <button class="btn-ghost" id="authToggleBtn">Sign in</button>
+                <button type="button" class="btn-ghost" id="authToggleBtn">Sign in</button>
             </div>
         </header>
 
@@ -52,22 +52,33 @@
                 <div class="panel">
                     <h2>Describe a strategy</h2>
                     <p class="muted">Write in plain English. We compile a safe Strategy Spec you can edit, backtest, save, and paper trade.</p>
+                    <label for="nlInput">Natural language</label>
                     <textarea id="nlInput" rows="6" placeholder="Buy BANKNIFTY when RSI is below 30 and price is above VWAP. Exit when RSI is above 65 or stop-loss hits 1.5%."></textarea>
                     <div class="row-actions">
-                        <button class="btn-primary" id="compileBtn">Compile to Spec</button>
-                        <button class="btn-secondary" id="studioBacktestBtn" disabled>Backtest Spec</button>
-                        <button class="btn-secondary" id="studioSaveBtn" disabled>Save Strategy</button>
-                        <button class="btn-ghost" id="studioPaperBtn" disabled>Start Paper</button>
+                        <button type="button" class="btn-primary" id="compileBtn">Compile to Spec</button>
+                        <button type="button" class="btn-secondary" id="studioBacktestBtn" disabled>Backtest Spec</button>
+                        <button type="button" class="btn-secondary" id="studioSaveBtn" disabled>Save Strategy</button>
+                        <button type="button" class="btn-ghost" id="studioPaperBtn" disabled>Start Paper</button>
                     </div>
                     <label class="check"><input type="checkbox" id="sharePublic"> Share to community library</label>
-                    <pre class="spec-box" id="specPreview">Spec will appear here…</pre>
+                    <pre class="spec-box" id="specPreview" aria-live="polite">Spec will appear here…</pre>
                     <p class="muted" id="specExplanation"></p>
                     <ul class="warnings" id="specWarnings"></ul>
                 </div>
                 <div class="panel">
                     <h2>Results</h2>
                     <div class="metric-grid" id="studioMetrics"></div>
-                    <canvas id="studioEquityChart" height="140"></canvas>
+                    <div class="chart-frame">
+                        <div class="contour-empty" id="studioContourEmpty">
+                            <svg viewBox="0 0 320 72" aria-hidden="true">
+                                <path d="M0 58 C40 58 48 40 80 40 S120 62 160 50 S220 18 260 28 S300 54 320 48" fill="none" stroke="#2f4a6e" stroke-width="1.5"/>
+                                <path d="M0 64 C40 64 48 50 80 50 S120 68 160 58 S220 30 260 38 S300 60 320 56" fill="none" stroke="#2f4a6e" stroke-width="1" opacity="0.55"/>
+                                <path d="M0 68 C40 68 52 58 80 58 S124 72 160 64 S224 42 260 48 S304 66 320 62" fill="none" stroke="#2f4a6e" stroke-width="1" opacity="0.35"/>
+                            </svg>
+                            <span>Equity contours appear after a backtest</span>
+                        </div>
+                        <canvas id="studioEquityChart" height="140" aria-label="Studio equity contour" class="hidden"></canvas>
+                    </div>
                     <div class="table-wrap">
                         <table>
                             <thead><tr><th>Entry</th><th>Exit</th><th>Side</th><th>P&L</th></tr></thead>
@@ -120,8 +131,12 @@
                 </aside>
                 <div class="panel">
                     <div class="metric-grid" id="classicMetrics"></div>
-                    <canvas id="equityChart" height="140"></canvas>
-                    <canvas id="drawdownChart" height="100"></canvas>
+                    <div class="chart-frame">
+                        <canvas id="equityChart" height="140" aria-label="Classic equity contour"></canvas>
+                    </div>
+                    <div class="chart-frame" style="margin-top: 0.75rem;">
+                        <canvas id="drawdownChart" height="100" aria-label="Drawdown contour"></canvas>
+                    </div>
                     <div class="table-wrap">
                         <table>
                             <thead><tr><th>Entry</th><th>Exit</th><th>Side</th><th>P&L %</th></tr></thead>
@@ -137,17 +152,19 @@
                     <h2>Paper trading</h2>
                     <p class="muted">Same DSL execution path as backtest, stepped through historical bars as a simulated live feed. Sign in required.</p>
                     <div class="row-actions">
-                        <button class="btn-primary" id="paperStartBtn">Start from current Spec</button>
-                        <button class="btn-secondary" id="paperStepBtn" disabled>Step 1 bar</button>
-                        <button class="btn-secondary" id="paperStep10Btn" disabled>Step 10 bars</button>
-                        <button class="btn-secondary" id="paperRunBtn" disabled>Auto-run</button>
-                        <button class="btn-ghost" id="paperStopBtn" disabled>Stop</button>
+                        <button type="button" class="btn-primary" id="paperStartBtn">Start from current Spec</button>
+                        <button type="button" class="btn-secondary" id="paperStepBtn" disabled>Step 1 bar</button>
+                        <button type="button" class="btn-secondary" id="paperStep10Btn" disabled>Step 10 bars</button>
+                        <button type="button" class="btn-secondary" id="paperRunBtn" disabled>Auto-run</button>
+                        <button type="button" class="btn-ghost" id="paperStopBtn" disabled>Stop</button>
                     </div>
                     <div class="metric-grid" id="paperMetrics"></div>
                     <pre class="spec-box" id="paperLog">No active paper session.</pre>
                 </div>
                 <div class="panel">
-                    <canvas id="paperEquityChart" height="160"></canvas>
+                    <div class="chart-frame">
+                        <canvas id="paperEquityChart" height="160" aria-label="Paper equity contour"></canvas>
+                    </div>
                     <div class="table-wrap">
                         <table>
                             <thead><tr><th>Time</th><th>Action</th><th>Price</th><th>Equity</th></tr></thead>
