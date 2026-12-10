@@ -5,10 +5,13 @@ India-first algorithmic trading platform: describe strategies in natural languag
 ## Features
 
 - **Natural language → Strategy Spec (DSL)** with editable, validated rules
-- **Unique strategy library** (curated + saved/community)
+- **Unique strategy library** (curated + saved/community) with fork, like, and tag filters
 - **Shared execution engine** for classic strategies, DSL backtests, and paper sessions
 - **Auth** (register/login JWT) with per-user strategies, runs, and paper accounts
 - **India market data adapters** — CSV replay, Yahoo (free/delayed), Zerodha Kite, Angel One
+- **Risk controls** — stop-loss, take-profit, max-drawdown kill-switch
+- **Research** — parameter grid search, walk-forward validation, strategy compare, watchlists
+- **Library marketplace** — fork, like, and tag filters
 - **Classic backtester UI** preserved (MA, RSI, MACD, Bollinger, VWAP, regime, …)
 
 ## Quick start
@@ -85,14 +88,20 @@ See `.env.example` and `docs/superpowers/specs/2026-12-10-india-live-marketdata.
 | `GET /api/marketdata/providers` | Adapter readiness (no secret values) |
 | `GET\|POST /api/marketdata/ohlcv` | Normalized India OHLCV |
 | `POST /api/run-backtest` | Classic named strategies |
+| `POST /api/research/optimize` | Parameter grid search |
+| `POST /api/research/walk-forward` | Walk-forward validation |
+| `POST /api/research/compare` | Side-by-side strategy compare |
+| `GET/POST /api/watchlists` | Multi-symbol watchlists |
+| `POST /api/library/<id>/fork` · `/like` | Marketplace fork & like |
 
 ## Tests
 
 ```bash
-python3 -m unittest tests.test_platform tests.test_marketdata -v
+python3 -m unittest tests.test_platform tests.test_marketdata tests.test_phase2 -v
 ```
 
 ## Design
 
 - Phase 1: `docs/superpowers/specs/2026-12-09-platform-phase1-design.md`
+- Phase 2: `docs/superpowers/specs/2026-12-10-platform-phase2-design.md`
 - Market data: `docs/superpowers/specs/2026-12-10-india-live-marketdata.md`

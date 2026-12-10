@@ -187,6 +187,16 @@ function lineChart(canvas, labels, values, existing, color = '#2f4a6e') {
     });
 }
 
+function applyRiskToSpec(spec) {
+    const out = JSON.parse(JSON.stringify(spec || {}));
+    out.constraints = Object.assign({}, out.constraints || {}, {
+        stop_loss_pct: parseFloat($('riskStop')?.value || '0') || null,
+        take_profit_pct: parseFloat($('riskTake')?.value || '0') || null,
+        max_drawdown_pct: parseFloat($('riskMaxDd')?.value || '0') || null,
+    });
+    return out;
+}
+
 function setSpec(spec, meta = {}) {
     state.currentSpec = spec;
     $('specPreview').textContent = JSON.stringify(spec, null, 2);
@@ -210,6 +220,9 @@ document.querySelectorAll('.nav-tab').forEach(btn => {
         btn.classList.add('active');
         $(`view-${btn.dataset.view}`).classList.add('active');
         if (btn.dataset.view === 'library') loadLibrary();
+        if (btn.dataset.view === 'research' && !state.currentSpec) {
+            // keep research usable after compiling in studio
+        }
     });
 });
 
@@ -302,7 +315,10 @@ $('studioBacktestBtn').addEventListener('click', async () => {
         setLoading(true);
         const data = await api('/api/backtest/dsl', {
             method: 'POST',
-            body: JSON.stringify({ spec: state.currentSpec, initial_capital: 100000 }),
+            body: JSON.stringify({
+                spec: applyRiskToSpec(state.currentSpec),
+                initial_capital: 100000,
+            }),
         });
         showMetrics($('studioMetrics'), data.summary, data.metrics);
         renderTrades($('studioTrades'), data.trades);
@@ -350,16 +366,23 @@ $('studioPaperBtn').addEventListener('click', () => {
 /* Library */
 async function loadLibrary() {
     try {
-        const data = await api('/api/library');
+        const q = $('libraryQuery')?.value || '';
+        const tag = $('libraryTag')?.value || '';
+        const qs = new URLSearchParams({ ...(q ? { q } : {}), ...(tag ? { tag } : {}) }).toString();
+        const data = await api(`/api/library${qs ? `?${qs}` : ''}`);
         const items = [...(data.builtin || []), ...(data.mine || []), ...(data.community || [])];
         $('libraryGrid').innerHTML = items.map(item => `
             <article class="strategy-card">
                 <h3>${escapeHtml(item.name)}</h3>
-                <div class="tags">${(item.tags || []).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('')}</div>
+                <div class="tags">${(item.tags || []).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('')}
+                    <span class="tag">♥ ${escapeHtml(String(item.likes || 0))}</span>
+                </div>
                 <p class="muted">${escapeHtml(item.description || '')}</p>
                 <div class="row-actions">
                     <button class="btn-secondary" data-use="${escapeHtml(encodeURIComponent(JSON.stringify(item)))}">Use</button>
                     <button class="btn-primary" data-bt="${escapeHtml(encodeURIComponent(JSON.stringify(item)))}">Backtest</button>
+                    <button class="btn-ghost" data-fork="${escapeHtml(item.id)}">Fork</button>
+                    <button class="btn-ghost" data-like="${escapeHtml(item.id)}">Like</button>
                 </div>
             </article>
         `).join('');
@@ -379,10 +402,33 @@ async function loadLibrary() {
                 $('studioBacktestBtn').click();
             });
         });
+        $('libraryGrid').querySelectorAll('[data-fork]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                if (!state.token) return $('authToggleBtn').click();
+                try {
+                    setLoading(true);
+                    await api(`/api/library/${btn.dataset.fork}/fork`, { method: 'POST', body: '{}' });
+                    alert('Forked into your library');
+                    loadLibrary();
+                } catch (e) { alert(e.message); }
+                finally { setLoading(false); }
+            });
+        });
+        $('libraryGrid').querySelectorAll('[data-like]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                if (!state.token) return $('authToggleBtn').click();
+                try {
+                    await api(`/api/library/${btn.dataset.like}/like`, { method: 'POST', body: '{}' });
+                    loadLibrary();
+                } catch (e) { alert(e.message); }
+            });
+        });
     } catch (e) {
         $('libraryGrid').innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`;
     }
 }
+
+$('libraryRefreshBtn')?.addEventListener('click', loadLibrary);
 
 /* Classic backtest (preserved) */
 const backtestForm = $('backtestForm');
@@ -470,6 +516,8 @@ function renderPaper(session) {
         bar_index: session.bar_index,
         total_bars: session.total_bars,
         position: session.position,
+        market_data: session.market_data,
+        waiting_for_bar: session.waiting_for_bar,
     }, null, 2);
     $('paperFills').innerHTML = (session.fills || []).slice().reverse().slice(0, 40).map(f => `
         <tr>
@@ -518,7 +566,15 @@ $('paperStartBtn').addEventListener('click', async () => {
         }
         const data = await api('/api/paper/start', {
             method: 'POST',
-            body: JSON.stringify({ spec: state.currentSpec, initial_capital: 100000 }),
+            body: JSON.stringify({
+                spec: applyRiskToSpec(state.currentSpec),
+                initial_capital: 100000,
+                data_source: $('paperDataSource')?.value || 'csv',
+                symbol: ($('paperSymbol')?.value || 'RELIANCE').trim(),
+                provider: $('paperProvider')?.value || 'auto',
+                timeframe: '1d',
+                lookback: 180,
+            }),
         });
         state.paperSessionId = data.session.id;
         renderPaper(data.session);
@@ -569,6 +625,164 @@ $('paperStopBtn').addEventListener('click', async () => {
         renderPaper(data.session);
     } catch (e) {
         alert(e.message);
+    }
+});
+
+function renderResearchTable(rows) {
+    $('researchTable').innerHTML = (rows || []).map(r => {
+        const name = r.name || JSON.stringify(r.params || {});
+        const m = r.metrics || {};
+        if (r.error) {
+            return `<tr><td colspan="5">${name}: ${r.error}</td></tr>`;
+        }
+        return `<tr>
+            <td>${name}</td>
+            <td>${Number(m.sharpe_ratio || r.objective_value || 0).toFixed(2)}</td>
+            <td>${Number(m.total_return_pct || 0).toFixed(2)}</td>
+            <td>${Number(m.max_drawdown_pct || 0).toFixed(2)}</td>
+            <td>${m.total_trades ?? '—'}</td>
+        </tr>`;
+    }).join('') || '<tr><td colspan="5">No results</td></tr>';
+}
+
+$('optimizeBtn')?.addEventListener('click', async () => {
+    if (!state.currentSpec) {
+        alert('Compile a Spec in Strategy Studio first');
+        return;
+    }
+    try {
+        setLoading(true);
+        let grid = {};
+        try { grid = JSON.parse($('optGrid').value || '{}'); } catch { throw new Error('Invalid param grid JSON'); }
+        const data = await api('/api/research/optimize', {
+            method: 'POST',
+            body: JSON.stringify({
+                spec: applyRiskToSpec(state.currentSpec),
+                param_grid: grid,
+                objective: 'sharpe_ratio',
+            }),
+        });
+        $('researchOut').textContent = JSON.stringify({
+            best: data.best,
+            candidates_tested: data.candidates_tested,
+        }, null, 2);
+        renderResearchTable((data.results || []).map(r => ({
+            name: JSON.stringify(r.params),
+            metrics: r.metrics,
+            error: r.error,
+            objective_value: r.objective_value,
+        })));
+        if (data.best_spec) setSpec(data.best_spec, { explanation: 'Best Spec from grid search' });
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
+
+$('walkForwardBtn')?.addEventListener('click', async () => {
+    if (!state.currentSpec) {
+        alert('Compile a Spec in Strategy Studio first');
+        return;
+    }
+    try {
+        setLoading(true);
+        let grid = null;
+        try {
+            const parsed = JSON.parse($('optGrid').value || '{}');
+            if (Object.keys(parsed).length) grid = parsed;
+        } catch { /* ignore */ }
+        const data = await api('/api/research/walk-forward', {
+            method: 'POST',
+            body: JSON.stringify({
+                spec: applyRiskToSpec(state.currentSpec),
+                param_grid: grid,
+                n_windows: 4,
+                mode: 'rolling',
+            }),
+        });
+        $('researchOut').textContent = JSON.stringify(data.summary, null, 2);
+        renderResearchTable((data.windows || []).map(w => ({
+            name: `Window ${w.window} OOS`,
+            metrics: w.out_of_sample,
+        })));
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
+
+$('compareBtn')?.addEventListener('click', async () => {
+    try {
+        setLoading(true);
+        const data = await api('/api/research/compare', {
+            method: 'POST',
+            body: JSON.stringify({
+                strategies: [
+                    { builtin_id: 'builtin_rsi_mean_reversion' },
+                    { builtin_id: 'builtin_ema_trend' },
+                    { builtin_id: 'builtin_macd_momentum' },
+                    ...(state.currentSpec ? [{ name: 'Current Spec', spec: applyRiskToSpec(state.currentSpec) }] : []),
+                ],
+            }),
+        });
+        $('researchOut').textContent = JSON.stringify({ ranked_by_sharpe: data.ranked_by_sharpe }, null, 2);
+        renderResearchTable(data.results || []);
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
+
+$('createWatchBtn')?.addEventListener('click', async () => {
+    if (!state.token) return $('authToggleBtn').click();
+    try {
+        setLoading(true);
+        const symbols = ($('watchSymbols').value || '').split(',').map(s => s.trim()).filter(Boolean);
+        const data = await api('/api/watchlists', {
+            method: 'POST',
+            body: JSON.stringify({ name: 'India indices', symbols }),
+        });
+        state.watchlistId = data.watchlist.id;
+        $('researchOut').textContent = JSON.stringify(data.watchlist, null, 2);
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
+
+$('runWatchBtn')?.addEventListener('click', async () => {
+    if (!state.token) return $('authToggleBtn').click();
+    if (!state.currentSpec) {
+        alert('Compile a Spec first');
+        return;
+    }
+    try {
+        setLoading(true);
+        if (!state.watchlistId) {
+            const symbols = ($('watchSymbols').value || '').split(',').map(s => s.trim()).filter(Boolean);
+            const created = await api('/api/watchlists', {
+                method: 'POST',
+                body: JSON.stringify({ name: 'India indices', symbols }),
+            });
+            state.watchlistId = created.watchlist.id;
+        }
+        const data = await api(`/api/watchlists/${state.watchlistId}/run`, {
+            method: 'POST',
+            body: JSON.stringify({ spec: applyRiskToSpec(state.currentSpec) }),
+        });
+        $('researchOut').textContent = JSON.stringify(data, null, 2);
+        renderResearchTable((data.results || []).map(r => ({
+            name: r.symbol,
+            metrics: r.metrics,
+        })));
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
     }
 });
 

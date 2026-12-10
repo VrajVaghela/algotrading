@@ -139,8 +139,21 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
         errors.append("entry requires at least a long or short expression")
 
     sizing = spec.get("sizing") or {}
-    if sizing.get("mode") not in (None, "percent_equity", "fixed_shares"):
-        errors.append("sizing.mode must be percent_equity or fixed_shares")
+    if sizing.get("mode") not in (None, "percent_equity", "fixed_shares", "risk_percent"):
+        errors.append("sizing.mode must be percent_equity, risk_percent, or fixed_shares")
+
+    constraints = spec.get("constraints") or {}
+    for key in ("stop_loss_pct", "take_profit_pct", "max_drawdown_pct"):
+        if key in constraints and constraints[key] is not None:
+            try:
+                val = float(constraints[key])
+                if val < 0:
+                    errors.append(f"constraints.{key} must be >= 0")
+                else:
+                    constraints[key] = val
+            except (TypeError, ValueError):
+                errors.append(f"constraints.{key} must be a number")
+    spec["constraints"] = constraints
 
     if errors:
         raise DSLValidationError(errors)

@@ -66,6 +66,9 @@ class StrategyRecord(Base):
     natural_language = Column(Text, nullable=True)
     is_public = Column(Boolean, default=False)
     version = Column(Integer, default=1)
+    tags_json = Column(Text, default="[]")
+    likes_count = Column(Integer, default=0)
+    forked_from = Column(String(120), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -116,15 +119,45 @@ class PaperSession(Base):
             return {}
 
 
+class Watchlist(Base):
+    __tablename__ = "watchlists"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    symbols_json = Column(Text, nullable=False, default="[]")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def symbols(self):
+        return json.loads(self.symbols_json or "[]")
+
+
+class StrategyLike(Base):
+    __tablename__ = "strategy_likes"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    target_key = Column(String(120), nullable=False, index=True)  # builtin_id or user_<id>
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 def _migrate_sqlite_columns() -> None:
     """Add columns introduced after Phase 1 without wiping existing DBs."""
     if not DATABASE_URL.startswith("sqlite"):
         return
     with engine.begin() as conn:
-        rows = conn.execute(text("PRAGMA table_info(paper_sessions)")).fetchall()
-        existing = {r[1] for r in rows}
-        if "meta_json" not in existing:
+        paper_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(paper_sessions)")).fetchall()}
+        if "meta_json" not in paper_cols:
             conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN meta_json TEXT DEFAULT '{}'"))
+
+        strategy_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(strategies)")).fetchall()}
+        if "tags_json" not in strategy_cols:
+            conn.execute(text("ALTER TABLE strategies ADD COLUMN tags_json TEXT DEFAULT '[]'"))
+        if "likes_count" not in strategy_cols:
+            conn.execute(text("ALTER TABLE strategies ADD COLUMN likes_count INTEGER DEFAULT 0"))
+        if "forked_from" not in strategy_cols:
+            conn.execute(text("ALTER TABLE strategies ADD COLUMN forked_from VARCHAR(120)"))
 
 
 def init_db() -> None:

@@ -73,7 +73,10 @@ class BacktestEngine:
                  commission: float = 0.001,  # 0.1% per trade
                  slippage: float = 0.0005,   # 0.05% slippage
                  position_size: float = 0.95, # Use 95% of capital
-                 allow_short: bool = False):
+                 allow_short: bool = False,
+                 stop_loss_pct: Optional[float] = None,
+                 take_profit_pct: Optional[float] = None,
+                 max_drawdown_pct: Optional[float] = None):
         """
         Initialize backtesting engine.
         
@@ -83,18 +86,26 @@ class BacktestEngine:
             slippage: Slippage per trade as decimal
             position_size: Fraction of capital to use per trade
             allow_short: Allow short selling
+            stop_loss_pct: Close long if adverse move >= this % from entry
+            take_profit_pct: Close long if favorable move >= this % from entry
+            max_drawdown_pct: Flatten and halt new entries if equity DD from peak >= this %
         """
         self.initial_capital = initial_capital
         self.commission = commission
         self.slippage = slippage
         self.position_size = position_size
         self.allow_short = allow_short
+        self.stop_loss_pct = stop_loss_pct
+        self.take_profit_pct = take_profit_pct
+        self.max_drawdown_pct = max_drawdown_pct
         
         # State
         self.cash = initial_capital
         self.position: Optional[Position] = None
         self.trades: List[Trade] = []
         self.equity_history: List[Dict] = []
+        self.halted = False
+        self.peak_equity = initial_capital
     
     def run(self, df: pd.DataFrame, strategy: BaseStrategy) -> BacktestResult:
         """
@@ -112,6 +123,8 @@ class BacktestEngine:
         self.position = None
         self.trades = []
         self.equity_history = []
+        self.halted = False
+        self.peak_equity = self.initial_capital
         
         # Generate signals
         signals_df = strategy.generate_signals(df.copy())
@@ -122,26 +135,50 @@ class BacktestEngine:
             close = row['close']
             signal = row['signal']
             
-            # Calculate current equity
             current_equity = self._calculate_equity(close)
+            self.peak_equity = max(self.peak_equity, current_equity)
+            dd_pct = 0.0
+            if self.peak_equity > 0:
+                dd_pct = (self.peak_equity - current_equity) / self.peak_equity * 100.0
+
+            # Max drawdown kill-switch
+            if (
+                self.max_drawdown_pct is not None
+                and dd_pct >= self.max_drawdown_pct
+                and not self.halted
+            ):
+                if self.position is not None:
+                    self._close_position(date, close)
+                self.halted = True
+
+            # Per-position stop / take-profit
+            if self.position is not None and not self.halted:
+                entry = self.position.entry_price
+                if self.position.side == 'LONG':
+                    adverse = (entry - close) / entry * 100.0
+                    favorable = (close - entry) / entry * 100.0
+                else:
+                    adverse = (close - entry) / entry * 100.0
+                    favorable = (entry - close) / entry * 100.0
+                if self.stop_loss_pct is not None and adverse >= self.stop_loss_pct:
+                    self._close_position(date, close)
+                elif self.take_profit_pct is not None and favorable >= self.take_profit_pct:
+                    self._close_position(date, close)
             
-            # Process signals
-            if signal == Signal.BUY.value:
-                if self.position is None:
-                    # Open long position
-                    self._open_position(date, close, 'LONG')
-                elif self.position.side == 'SHORT':
-                    # Close short and open long
-                    self._close_position(date, close)
-                    self._open_position(date, close, 'LONG')
-                    
-            elif signal == Signal.SELL.value:
-                if self.position is not None and self.position.side == 'LONG':
-                    # Close long position
-                    self._close_position(date, close)
-                elif self.position is None and self.allow_short:
-                    # Open short position
-                    self._open_position(date, close, 'SHORT')
+            # Process signals (skip new entries when halted)
+            if not self.halted:
+                if signal == Signal.BUY.value:
+                    if self.position is None:
+                        self._open_position(date, close, 'LONG')
+                    elif self.position.side == 'SHORT':
+                        self._close_position(date, close)
+                        self._open_position(date, close, 'LONG')
+                        
+                elif signal == Signal.SELL.value:
+                    if self.position is not None and self.position.side == 'LONG':
+                        self._close_position(date, close)
+                    elif self.position is None and self.allow_short:
+                        self._open_position(date, close, 'SHORT')
             
             # Record equity
             self.equity_history.append({
@@ -149,7 +186,9 @@ class BacktestEngine:
                 'equity': self._calculate_equity(close),
                 'cash': self.cash,
                 'position_value': self._calculate_equity(close) - self.cash,
-                'close': close
+                'close': close,
+                'halted': self.halted,
+                'drawdown_pct': dd_pct,
             })
         
         # Close any remaining position at the end
@@ -165,6 +204,15 @@ class BacktestEngine:
         total_return = final_value - self.initial_capital
         total_return_pct = (total_return / self.initial_capital) * 100
         
+        params = strategy.get_params()
+        params = dict(params) if params else {}
+        params['risk'] = {
+            'stop_loss_pct': self.stop_loss_pct,
+            'take_profit_pct': self.take_profit_pct,
+            'max_drawdown_pct': self.max_drawdown_pct,
+            'halted': self.halted,
+        }
+        
         return BacktestResult(
             initial_capital=self.initial_capital,
             final_value=final_value,
@@ -174,7 +222,7 @@ class BacktestEngine:
             equity_curve=equity_df,
             signals_df=signals_df,
             strategy_name=strategy.name,
-            strategy_params=strategy.get_params()
+            strategy_params=params
         )
     
     def _open_position(self, date: datetime, price: float, side: str):
@@ -257,7 +305,13 @@ def run_backtest(df: pd.DataFrame,
                  strategy: BaseStrategy,
                  initial_capital: float = 100000,
                  commission: float = 0.001,
-                 slippage: float = 0.0005) -> BacktestResult:
+                 slippage: float = 0.0005,
+                 position_size: float = 0.95,
+                 allow_short: bool = False,
+                 stop_loss_pct: Optional[float] = None,
+                 take_profit_pct: Optional[float] = None,
+                 max_drawdown_pct: Optional[float] = None,
+                 risk=None) -> BacktestResult:
     """
     Convenience function to run a backtest.
     
@@ -267,13 +321,26 @@ def run_backtest(df: pd.DataFrame,
         initial_capital: Starting capital
         commission: Commission rate
         slippage: Slippage rate
+        risk: Optional RiskConfig-like object with stop/TP/DD/sizing fields
         
     Returns:
         BacktestResult
     """
+    if risk is not None:
+        position_size = getattr(risk, 'position_size', position_size)
+        allow_short = getattr(risk, 'allow_short', allow_short)
+        stop_loss_pct = getattr(risk, 'stop_loss_pct', stop_loss_pct)
+        take_profit_pct = getattr(risk, 'take_profit_pct', take_profit_pct)
+        max_drawdown_pct = getattr(risk, 'max_drawdown_pct', max_drawdown_pct)
+
     engine = BacktestEngine(
         initial_capital=initial_capital,
         commission=commission,
-        slippage=slippage
+        slippage=slippage,
+        position_size=position_size,
+        allow_short=allow_short,
+        stop_loss_pct=stop_loss_pct,
+        take_profit_pct=take_profit_pct,
+        max_drawdown_pct=max_drawdown_pct,
     )
     return engine.run(df, strategy)

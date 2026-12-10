@@ -210,7 +210,19 @@ body {
 }
 
 #view-library.active { grid-template-columns: 1fr; }
+#view-research.active { grid-template-columns: 1.05fr 1fr; }
 #view-classic.active { grid-template-columns: 300px 1fr; }
+
+.risk-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+}
+
+@media (max-width: 960px) {
+    .risk-grid { grid-template-columns: 1fr; }
+}
 
 .panel {
     background: var(--paper-elev);
