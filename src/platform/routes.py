@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from functools import wraps
+from typing import Optional
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy.orm import Session
@@ -14,6 +15,8 @@ from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validat
 from .dsl_strategy import DSLStrategy
 from .library import builtin_strategies, get_builtin
 from .nl import MAX_NL_CHARS, compile_natural_language
+from .marketdata.base import MarketDataError
+from .marketdata.service import MarketDataRequest, load_market_frame, provider_status
 from .paper import session_to_dict, start_paper_session, step_paper_session
 from .sanitize import sanitize_text
 
@@ -283,6 +286,49 @@ def _resolve_spec(db: Session, data: dict, user=None) -> dict:
     raise ValueError("Provide spec, builtin_id, or strategy_id")
 
 
+def _load_frame_for_request(data: dict, spec: Optional[dict] = None):
+    req = MarketDataRequest.from_mapping(data, spec=spec)
+    return load_market_frame(req)
+
+
+def _frame_for_session(session: PaperSession):
+    meta = session.meta() if hasattr(session, "meta") else json.loads(session.meta_json or "{}")
+    req = MarketDataRequest(
+        source=meta.get("resolved_source") or meta.get("source") or "csv",
+        provider=meta.get("resolved_provider") or meta.get("provider"),
+        symbol=meta.get("symbol"),
+        timeframe=meta.get("timeframe") or "1d",
+        lookback=int(meta.get("lookback") or 180),
+        start=meta.get("start"),
+        end=meta.get("end"),
+    )
+    return load_market_frame(req)
+
+
+@platform_bp.route("/marketdata/providers", methods=["GET"])
+def api_marketdata_providers():
+    return jsonify({"success": True, **provider_status()})
+
+
+@platform_bp.route("/marketdata/ohlcv", methods=["GET", "POST"])
+def api_marketdata_ohlcv():
+    data = request.json if request.method == "POST" else (request.args.to_dict() or {})
+    try:
+        df, meta = _load_frame_for_request(data)
+    except (MarketDataError, ValueError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    rows = df.tail(int(data.get("limit") or 500)).copy()
+    rows["date"] = rows["date"].astype(str)
+    return jsonify(
+        {
+            "success": True,
+            "meta": meta,
+            "bars": rows.to_dict(orient="records"),
+            "count": len(df),
+        }
+    )
+
+
 @platform_bp.route("/backtest/dsl", methods=["POST"])
 @optional_auth
 def api_backtest_dsl():
@@ -290,7 +336,7 @@ def api_backtest_dsl():
     from .rate_limit import BACKTEST_LIMITER, client_key
 
     # Import lazily to avoid circular imports with api_server helpers
-    from ..api_server import get_data, serialize_backtest_result
+    from ..api_server import serialize_backtest_result
     from ..backtest_engine import run_backtest
     from ..data_loader import DataLoader
     from ..performance import calculate_metrics
@@ -302,10 +348,10 @@ def api_backtest_dsl():
     data = request.json or {}
     try:
         spec = _resolve_spec(g.db, data, g.user)
-    except (ValueError, DSLValidationError, KeyError) as e:
+        df, market_meta = _load_frame_for_request(data, spec=spec)
+    except (ValueError, DSLValidationError, KeyError, MarketDataError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
-    df = get_data()
     timeframe = DataLoader().detect_timeframe(df)
     strategy = DSLStrategy(spec=spec, data_timeframe=timeframe)
     initial_capital = float(data.get("initial_capital", 100000))
@@ -319,7 +365,7 @@ def api_backtest_dsl():
             user_id=g.user.id,
             strategy_id=data.get("strategy_id"),
             strategy_name=strategy.name,
-            params_json=json.dumps({"spec": spec}),
+            params_json=json.dumps({"spec": spec, "market_data": market_meta}),
             metrics_json=json.dumps(payload.get("metrics") or {}),
             summary_json=json.dumps(payload.get("summary") or {}),
         )
@@ -329,21 +375,20 @@ def api_backtest_dsl():
 
     payload["spec"] = spec
     payload["explanation"] = humanize_spec(spec)
+    payload["market_data"] = market_meta
     return jsonify(payload)
 
 
 @platform_bp.route("/paper/start", methods=["POST"])
 @auth_required
 def api_paper_start():
-    from ..api_server import get_data
-
     data = request.json or {}
     try:
         spec = _resolve_spec(g.db, data, g.user)
-    except (ValueError, DSLValidationError, KeyError) as e:
+        df, market_meta = _load_frame_for_request(data, spec=spec)
+    except (ValueError, DSLValidationError, KeyError, MarketDataError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
-    df = get_data()
     session = start_paper_session(
         g.db,
         user_id=g.user.id,
@@ -352,6 +397,7 @@ def api_paper_start():
         strategy_id=data.get("strategy_id"),
         initial_capital=float(data.get("initial_capital", 100000)),
         commission=float(data.get("commission", 0.001)),
+        market_meta=market_meta,
     )
     return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(df))})
 
@@ -359,8 +405,6 @@ def api_paper_start():
 @platform_bp.route("/paper/<int:session_id>/step", methods=["POST"])
 @auth_required
 def api_paper_step(session_id: int):
-    from ..api_server import get_data
-
     session = (
         g.db.query(PaperSession)
         .filter_by(id=session_id, user_id=g.user.id)
@@ -371,17 +415,26 @@ def api_paper_step(session_id: int):
     data = request.json or {}
     bars = max(1, min(int(data.get("bars", 1)), MAX_PAPER_BARS_PER_STEP))
     try:
-        payload = step_paper_session(g.db, session, get_data(), bars=bars)
+        df, market_meta = _frame_for_session(session)
+        # Persist refreshed live meta (bar count may grow as new candles arrive).
+        merged = {**(session.meta() if hasattr(session, "meta") else {}), **market_meta}
+        session.meta_json = json.dumps(merged)
+        live = market_meta.get("resolved_source") == "live"
+        payload = step_paper_session(
+            g.db,
+            session,
+            df,
+            bars=bars,
+            exhaust_completes=not live,
+        )
         return jsonify({"success": True, "session": payload})
-    except ValueError as e:
+    except (ValueError, MarketDataError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
 
 @platform_bp.route("/paper/<int:session_id>", methods=["GET"])
 @auth_required
 def api_paper_status(session_id: int):
-    from ..api_server import get_data
-
     session = (
         g.db.query(PaperSession)
         .filter_by(id=session_id, user_id=g.user.id)
@@ -389,7 +442,12 @@ def api_paper_status(session_id: int):
     )
     if not session:
         return jsonify({"success": False, "error": "Session not found"}), 404
-    return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(get_data()))})
+    try:
+        df, _meta = _frame_for_session(session)
+        total = len(df)
+    except MarketDataError:
+        total = None
+    return jsonify({"success": True, "session": session_to_dict(session, total_bars=total)})
 
 
 @platform_bp.route("/paper/<int:session_id>/stop", methods=["POST"])

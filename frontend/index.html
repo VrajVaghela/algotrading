@@ -150,7 +150,29 @@
             <section class="view" id="view-paper">
                 <div class="panel">
                     <h2>Paper trading</h2>
-                    <p class="muted">Same DSL execution path as backtest, stepped through historical bars as a simulated live feed. Sign in required.</p>
+                    <p class="muted">Same DSL execution path as backtest. Use CSV replay or a live India market-data adapter (Yahoo delayed by default; Kite/Angel when credentials are set). Sign in required.</p>
+                    <div class="form-row paper-data-row">
+                        <label>
+                            Data source
+                            <select id="paperDataSource">
+                                <option value="csv">CSV / upload replay</option>
+                                <option value="live">Live India feed</option>
+                            </select>
+                        </label>
+                        <label>
+                            Symbol
+                            <input id="paperSymbol" type="text" value="RELIANCE" placeholder="NSE symbol e.g. RELIANCE">
+                        </label>
+                        <label>
+                            Provider
+                            <select id="paperProvider">
+                                <option value="auto">Auto</option>
+                                <option value="yahoo">Yahoo (free/delayed)</option>
+                                <option value="kite">Zerodha Kite</option>
+                                <option value="angel">Angel One</option>
+                            </select>
+                        </label>
+                    </div>
                     <div class="row-actions">
                         <button type="button" class="btn-primary" id="paperStartBtn">Start from current Spec</button>
                         <button type="button" class="btn-secondary" id="paperStepBtn" disabled>Step 1 bar</button>

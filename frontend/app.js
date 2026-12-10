@@ -470,6 +470,8 @@ function renderPaper(session) {
         bar_index: session.bar_index,
         total_bars: session.total_bars,
         position: session.position,
+        market_data: session.market_data,
+        waiting_for_bar: session.waiting_for_bar,
     }, null, 2);
     $('paperFills').innerHTML = (session.fills || []).slice().reverse().slice(0, 40).map(f => `
         <tr>
@@ -518,7 +520,15 @@ $('paperStartBtn').addEventListener('click', async () => {
         }
         const data = await api('/api/paper/start', {
             method: 'POST',
-            body: JSON.stringify({ spec: state.currentSpec, initial_capital: 100000 }),
+            body: JSON.stringify({
+                spec: state.currentSpec,
+                initial_capital: 100000,
+                data_source: $('paperDataSource')?.value || 'csv',
+                symbol: ($('paperSymbol')?.value || 'RELIANCE').trim(),
+                provider: $('paperProvider')?.value || 'auto',
+                timeframe: '1d',
+                lookback: 180,
+            }),
         });
         state.paperSessionId = data.session.id;
         renderPaper(data.session);
