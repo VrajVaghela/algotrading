@@ -79,6 +79,10 @@ def _ensure_db_before_request():
 @platform_bp.route("/auth/register", methods=["POST"])
 @with_db
 def api_register():
+    from .rate_limit import AUTH_LIMITER, client_key
+
+    if not AUTH_LIMITER.allow(f"register:{client_key()}"):
+        return jsonify({"success": False, "error": "Too many attempts; try again shortly."}), 429
     data = request.json or {}
     try:
         user = register_user(
@@ -98,6 +102,10 @@ def api_register():
 @platform_bp.route("/auth/login", methods=["POST"])
 @with_db
 def api_login():
+    from .rate_limit import AUTH_LIMITER, client_key
+
+    if not AUTH_LIMITER.allow(f"login:{client_key()}"):
+        return jsonify({"success": False, "error": "Too many attempts; try again shortly."}), 429
     data = request.json or {}
     try:
         user = authenticate(g.db, data.get("email", ""), data.get("password", ""))
@@ -279,11 +287,17 @@ def _resolve_spec(db: Session, data: dict, user=None) -> dict:
 @optional_auth
 def api_backtest_dsl():
     """Run backtest for a DSL Spec using shared engine."""
+    from .rate_limit import BACKTEST_LIMITER, client_key
+
     # Import lazily to avoid circular imports with api_server helpers
     from ..api_server import get_data, serialize_backtest_result
     from ..backtest_engine import run_backtest
     from ..data_loader import DataLoader
     from ..performance import calculate_metrics
+
+    scope = f"user:{g.user.id}" if g.user else f"ip:{client_key()}"
+    if not BACKTEST_LIMITER.allow(f"dsl:{scope}"):
+        return jsonify({"success": False, "error": "Too many backtests; try again shortly."}), 429
 
     data = request.json or {}
     try:

@@ -36,9 +36,16 @@ def writable_data_dir() -> Path:
 
 @lru_cache(maxsize=1)
 def writable_uploads_dir() -> Path:
-    preferred = project_root() / "uploads"
-    if _can_write_dir(preferred):
-        return preferred
+    """Always store uploads outside the shipped project tree.
+
+    Hosting may expose any non-route path under the project as a static file, so
+    user CSVs must never land under ``uploads/`` in the repo.
+    """
+    override = (os.environ.get("UPLOAD_DIR") or "").strip()
+    if override:
+        path = Path(override)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
     fallback = Path(tempfile.gettempdir()) / "algotrading-uploads"
     fallback.mkdir(parents=True, exist_ok=True)
     return fallback
@@ -60,7 +67,6 @@ def normalize_database_url(url: str) -> str:
     if url.startswith("postgresql+psycopg2://"):
         return url
     if url.startswith("postgresql+psycopg://"):
-        # Prefer psycopg2 binary we declare in requirements/pyproject.
         return "postgresql+psycopg2://" + url[len("postgresql+psycopg://") :]
     if url.startswith("postgresql://"):
         return "postgresql+psycopg2://" + url[len("postgresql://") :]

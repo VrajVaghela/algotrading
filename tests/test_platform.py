@@ -1,6 +1,7 @@
 """Platform Phase 1 tests: DSL, NL, auth, paper."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -81,6 +82,13 @@ class TestPathsAndEntrypoint(unittest.TestCase):
             normalize_database_url("postgresql://u:p@h/db"),
             "postgresql+psycopg2://u:p@h/db",
         )
+
+    def test_uploads_outside_project_tree(self):
+        from src.platform.paths import project_root, writable_uploads_dir
+
+        uploads = writable_uploads_dir().resolve()
+        root = project_root().resolve()
+        self.assertFalse(str(uploads).startswith(str(root) + os.sep) or uploads == root)
 
     def test_flask_entrypoint(self):
         import app as app_module

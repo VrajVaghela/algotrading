@@ -5,7 +5,7 @@ Flask REST API for backtesting service and frontend.
 
 from __future__ import annotations
 
-from flask import Flask, g, jsonify, make_response, request, send_from_directory
+from flask import Flask, g, has_request_context, jsonify, request, send_from_directory
 from werkzeug.middleware.proxy_fix import ProxyFix
 import os
 import re
@@ -48,6 +48,12 @@ _data_cache_by_key: dict = {}
 _uploaded_path_by_key: dict = {}
 _default_data_cache = None
 _last_backtest_by_key: dict = {}
+# Opaque folder tokens so filesystem paths never embed sequential user IDs
+_upload_dir_token_by_scope: dict = {}
+
+
+def _issue_data_session() -> str:
+    return secrets.token_urlsafe(18)
 
 
 def _data_scope_key() -> str:
@@ -55,32 +61,87 @@ def _data_scope_key() -> str:
     user = getattr(g, "user", None)
     if user is not None and getattr(user, "id", None) is not None:
         return f"user:{user.id}"
-    header = (request.headers.get("X-Data-Session") or "").strip()
-    cookie = (request.cookies.get("data_session") or "").strip()
-    sid = header or cookie
+    sid = getattr(g, "data_session_id", None) or ""
     if sid and _DATA_SESSION_RE.fullmatch(sid):
         return f"anon:{sid}"
     return "default"
 
 
+def _ensure_scoped_session() -> str:
+    """Never keep anonymous traffic on the shared 'default' cache key."""
+    key = _data_scope_key()
+    if key != "default":
+        return key
+    sid = _issue_data_session()
+    g.data_session_id = sid
+    g.new_data_session = sid
+    return f"anon:{sid}"
+
+
+def _opaque_upload_dir(scope_key: str) -> Path:
+    from .platform.paths import writable_uploads_dir
+
+    token = _upload_dir_token_by_scope.get(scope_key)
+    if not token:
+        token = secrets.token_urlsafe(24)
+        _upload_dir_token_by_scope[scope_key] = token
+    path = writable_uploads_dir() / token
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _set_data_session_cookie(resp, sid: str):
+    resp.set_cookie(
+        "data_session",
+        sid,
+        httponly=True,
+        samesite="Lax",
+        secure=request.is_secure,
+        max_age=60 * 60 * 24 * 30,
+    )
+    return resp
+
+
 @app.before_request
 def _load_optional_user_for_data_scope():
-    """Attach bearer user when present so uploads/backtests scope correctly."""
+    """Attach bearer user and ensure every visitor has a data session."""
     g.user = None
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        return
-    try:
-        from .platform.db import get_session
-        from .platform.auth import get_bearer_user
+    g.new_data_session = None
+    header = (request.headers.get("X-Data-Session") or "").strip()
+    cookie = (request.cookies.get("data_session") or "").strip()
+    sid = header or cookie
+    if sid and _DATA_SESSION_RE.fullmatch(sid):
+        g.data_session_id = sid
+    else:
+        g.data_session_id = None
 
-        db = get_session()
+    auth = request.headers.get("Authorization", "")
+    if auth.startswith("Bearer "):
         try:
-            g.user = get_bearer_user(db)
-        finally:
-            db.close()
-    except Exception:
-        g.user = None
+            from .platform.db import get_session
+            from .platform.auth import get_bearer_user
+
+            db = get_session()
+            try:
+                g.user = get_bearer_user(db)
+            finally:
+                db.close()
+        except Exception:
+            g.user = None
+
+    # Assign anonymous session before any data/upload/backtest work (not only on upload).
+    if g.user is None and not g.data_session_id and request.path.startswith("/api/"):
+        if request.path.rstrip("/") not in ("/api/health",):
+            g.data_session_id = _issue_data_session()
+            g.new_data_session = g.data_session_id
+
+
+@app.after_request
+def _persist_data_session_cookie(resp):
+    sid = getattr(g, "new_data_session", None)
+    if sid:
+        _set_data_session_cookie(resp, sid)
+    return resp
 
 
 def serialize_backtest_result(result: BacktestResult, metrics, initial_capital: float) -> dict:
@@ -185,7 +246,7 @@ def get_data():
     """Load and cache market data, scoped per user / anonymous session."""
     global _default_data_cache
 
-    key = _data_scope_key()
+    key = _ensure_scoped_session() if has_request_context() else _data_scope_key()
     if key in _data_cache_by_key and _data_cache_by_key[key] is not None:
         return _data_cache_by_key[key]
 
@@ -237,6 +298,9 @@ def get_data():
     return _default_data_cache
 
 
+_STATIC_ALLOWED_EXT = {".html", ".js", ".css", ".ico", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".map", ".woff", ".woff2"}
+
+
 @app.route('/')
 def serve_frontend():
     """Serve the frontend HTML."""
@@ -245,8 +309,21 @@ def serve_frontend():
 
 @app.route('/<path:path>')
 def serve_static(path):
-    """Serve static files."""
-    return send_from_directory(app.static_folder, path)
+    """Serve frontend assets only — never project data/uploads or API-shaped paths."""
+    normalized = path.replace("\\", "/").lstrip("/")
+    if (
+        not normalized
+        or ".." in normalized.split("/")
+        or normalized.startswith(("api/", "uploads/", "data/", "src/", ".git/"))
+    ):
+        return jsonify({"success": False, "error": "Not found"}), 404
+    suffix = Path(normalized).suffix.lower()
+    if suffix and suffix not in _STATIC_ALLOWED_EXT:
+        return jsonify({"success": False, "error": "Not found"}), 404
+    try:
+        return send_from_directory(app.static_folder, normalized)
+    except Exception:
+        return jsonify({"success": False, "error": "Not found"}), 404
 
 
 @app.route('/api/health')
@@ -258,6 +335,11 @@ def health_check():
 @app.route('/api/upload', methods=['POST'])
 def api_upload_file():
     """Handle CSV file upload (scoped per user or anonymous data session)."""
+    from .platform.rate_limit import UPLOAD_LIMITER, client_key
+
+    if not UPLOAD_LIMITER.allow(f"upload:{client_key()}"):
+        return jsonify({"success": False, "error": "Too many uploads; try again shortly."}), 429
+
     if "file" not in request.files:
         return jsonify({"success": False, "error": "No file part"}), 400
 
@@ -268,21 +350,15 @@ def api_upload_file():
     if not (file and file.filename.lower().endswith(".csv")):
         return jsonify({"success": False, "error": "Invalid file type. Please upload a CSV."}), 400
 
-    key = _data_scope_key()
-    set_cookie_sid = None
-    if key == "default":
-        set_cookie_sid = secrets.token_urlsafe(18)
-        key = f"anon:{set_cookie_sid}"
+    key = _ensure_scoped_session()
 
     try:
-        from .platform.paths import project_root, writable_uploads_dir
+        from .platform.paths import project_root
 
         root = project_root()
-        safe_dir = "".join(c if c.isalnum() or c in "-_" else "_" for c in key)
-        uploads_dir = writable_uploads_dir() / safe_dir
-        uploads_dir.mkdir(parents=True, exist_ok=True)
-
-        filepath = uploads_dir / "uploaded_data.csv"
+        # Opaque dir under OS temp — never under the shipped project tree.
+        uploads_dir = _opaque_upload_dir(key)
+        filepath = uploads_dir / "data.csv"
         file.save(str(filepath))
 
         loader = DataLoader(str(root))
@@ -306,17 +382,7 @@ def api_upload_file():
                 "scoped": True,
             },
         }
-        resp = make_response(jsonify(payload))
-        if set_cookie_sid:
-            resp.set_cookie(
-                "data_session",
-                set_cookie_sid,
-                httponly=True,
-                samesite="Lax",
-                secure=request.is_secure,
-                max_age=60 * 60 * 24 * 30,
-            )
-        return resp
+        return jsonify(payload)
     except Exception as e:
         traceback.print_exc()
         return jsonify({"success": False, "error": str(e)}), 500
@@ -337,6 +403,12 @@ def api_run_backtest():
         initial_capital: Starting capital (default: 100000)
         commission: Commission rate (default: 0.001)
     """
+    from .platform.rate_limit import BACKTEST_LIMITER, client_key
+
+    scope = _ensure_scoped_session()
+    if not BACKTEST_LIMITER.allow(f"bt:{scope}:{client_key()}"):
+        return jsonify({"success": False, "error": "Too many backtests; try again shortly."}), 429
+
     try:
         if request.method == "POST":
             params = request.json or {}
@@ -398,7 +470,7 @@ def api_run_backtest():
 
         metrics = calculate_metrics(result)
         response_data = serialize_backtest_result(result, metrics, initial_capital)
-        _last_backtest_by_key[_data_scope_key()] = response_data
+        _last_backtest_by_key[scope] = response_data
         return jsonify(response_data)
 
     except Exception as e:
@@ -479,8 +551,9 @@ def api_data_info():
 
 @app.route('/api/chart-data')
 def api_chart_data():
-    """Get data for the detailed chart."""
-    payload = _last_backtest_by_key.get(_data_scope_key())
+    """Get data for the detailed chart (scoped to this visitor's session)."""
+    scope = _ensure_scoped_session()
+    payload = _last_backtest_by_key.get(scope)
     if payload is None:
         return jsonify({"success": False, "error": "No backtest run yet"}), 404
     return jsonify(payload)

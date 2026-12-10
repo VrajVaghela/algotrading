@@ -36,6 +36,7 @@ async function api(path, options = {}) {
     const hasJsonBody = method !== 'GET' && method !== 'HEAD';
     const res = await fetch(`${API_BASE}${path}`, {
         ...options,
+        credentials: 'same-origin',
         headers: { ...authHeaders(hasJsonBody), ...(options.headers || {}) },
     });
     const data = await res.json().catch(() => ({}));
