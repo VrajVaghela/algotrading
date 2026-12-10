@@ -1,328 +1,164 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AlgoTrader | Backtesting Dashboard</title>
-    <meta name="description"
-        content="Professional algorithmic trading backtester with real-time analytics and performance metrics">
+    <title>AlgoTrader Studio</title>
+    <meta name="description" content="Build strategies in natural language, backtest on India market data, and paper trade.">
     <link rel="stylesheet" href="styles.css">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
-
 <body>
-    <div class="app-container">
-        <!-- Header -->
-        <header class="header">
-            <div class="header-brand">
-                <div class="logo">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M3 3v18h18" />
-                        <path d="M18.7 8l-5.1 5.2-2.8-2.7L7 14.3" />
-                    </svg>
+    <div class="app-shell">
+        <header class="topbar">
+            <div class="brand">
+                <div class="brand-mark"></div>
+                <div>
+                    <div class="brand-name">AlgoTrader Studio</div>
+                    <div class="brand-sub">India-first · NL → DSL · Backtest · Paper</div>
                 </div>
-                <h1>AlgoTrader</h1>
-                <span class="badge">Backtester</span>
             </div>
-            <div class="header-stats" id="headerStats">
-                <div class="header-stat">
-                    <span class="label">Status</span>
-                    <span class="value ready">Ready</span>
-                </div>
+            <nav class="nav-tabs" id="navTabs">
+                <button class="nav-tab active" data-view="studio">Strategy Studio</button>
+                <button class="nav-tab" data-view="library">Library</button>
+                <button class="nav-tab" data-view="classic">Classic Backtest</button>
+                <button class="nav-tab" data-view="paper">Paper Trading</button>
+            </nav>
+            <div class="auth-box" id="authBox">
+                <span id="authStatus">Guest</span>
+                <button class="btn-ghost" id="authToggleBtn">Sign in</button>
             </div>
         </header>
 
-        <!-- Main Content -->
-        <main class="main-content">
-            <!-- Controls Panel -->
-            <aside class="controls-panel">
-                <div class="panel-header">
-                    <h2>Strategy Configuration</h2>
+        <div class="auth-modal hidden" id="authModal">
+            <div class="auth-card">
+                <h2 id="authTitle">Sign in</h2>
+                <label>Email<input type="email" id="authEmail" placeholder="you@example.com"></label>
+                <label>Password<input type="password" id="authPassword" placeholder="min 6 characters"></label>
+                <label class="hidden" id="authNameWrap">Display name<input type="text" id="authName" placeholder="Trader"></label>
+                <div class="auth-actions">
+                    <button class="btn-primary" id="authSubmitBtn">Continue</button>
+                    <button class="btn-ghost" id="authModeBtn">Need an account?</button>
+                    <button class="btn-ghost" id="authCloseBtn">Close</button>
                 </div>
+                <p class="form-error" id="authError"></p>
+            </div>
+        </div>
 
-                <form id="backtestForm" class="controls-form">
-                    <!-- Data Source -->
-                    <div class="form-section">
-                        <h3>Data Source</h3>
-                        <div class="form-group">
-                            <label for="csvUpload" class="file-upload-label" id="dropZone">
-                                <svg class="file-upload-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                        d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-                                </svg>
-                                <span class="file-upload-text" id="fileName">Select CSV File</span>
-                                <span class="file-upload-hint">or drag and drop here</span>
-                                <input type="file" id="csvUpload" accept=".csv" style="display: none;">
-                            </label>
-                            <button type="button" class="btn-primary" id="uploadBtn" disabled style="margin-top: 1rem;">
-                                Upload Data
-                            </button>
-                            <div id="uploadStatus">Using: Default Data</div>
-                        </div>
+        <main class="workspace">
+            <!-- STUDIO -->
+            <section class="view active" id="view-studio">
+                <div class="panel">
+                    <h2>Describe a strategy</h2>
+                    <p class="muted">Write in plain English. We compile a safe Strategy Spec you can edit, backtest, save, and paper trade.</p>
+                    <textarea id="nlInput" rows="6" placeholder="Buy BANKNIFTY when RSI is below 30 and price is above VWAP. Exit when RSI is above 65 or stop-loss hits 1.5%."></textarea>
+                    <div class="row-actions">
+                        <button class="btn-primary" id="compileBtn">Compile to Spec</button>
+                        <button class="btn-secondary" id="studioBacktestBtn" disabled>Backtest Spec</button>
+                        <button class="btn-secondary" id="studioSaveBtn" disabled>Save Strategy</button>
+                        <button class="btn-ghost" id="studioPaperBtn" disabled>Start Paper</button>
                     </div>
-
-                    <!-- Strategy Selection -->
-                    <div class="form-group">
-                        <label for="strategy">Strategy</label>
-                        <select id="strategy" name="strategy">
-                            <option value="high_sharpe">High-Sharpe Trend</option>
-                            <option value="ma_crossover">MA Crossover</option>
-                            <option value="ma_rsi">MA Crossover + RSI</option>
-                            <option value="rsi">RSI</option>
-                            <option value="bollinger">Bollinger Bands</option>
-                            <option value="bollinger_rsi">Bollinger Bands + RSI</option>
-                            <option value="macd">MACD</option>
-                            <option value="vwap">VWAP</option>
-                            <option value="dynamic_regime">Dynamic Regime (ADX)</option>
-                        </select>
-                    </div>
-
-                    <!-- Moving Average Settings -->
-                    <div class="form-section">
-                        <h3>Moving Averages / MACD</h3>
-                        <div class="form-grid">
-                            <div class="form-group">
-                                <label for="fastPeriod">Fast Period</label>
-                                <input type="number" id="fastPeriod" name="fast_period" value="10" min="2" max="100">
-                            </div>
-                            <div class="form-group">
-                                <label for="slowPeriod">Slow Period</label>
-                                <input type="number" id="slowPeriod" name="slow_period" value="50" min="5" max="200">
-                            </div>
-                            <div class="form-group">
-                                <label for="signalPeriod">Signal Period (MACD)</label>
-                                <input type="number" id="signalPeriod" name="signal_period" value="9" min="2" max="50">
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- RSI Settings -->
-                    <div class="form-section">
-                        <h3>RSI</h3>
-                        <div class="form-group">
-                            <label for="rsiPeriod">Period</label>
-                            <input type="range" id="rsiPeriod" name="rsi_period" value="14" min="5" max="30">
-                            <span class="range-value" id="rsiPeriodValue">14</span>
-                        </div>
-                        <div class="form-grid">
-                            <div class="form-group">
-                                <label for="rsiOversold">Oversold</label>
-                                <input type="number" id="rsiOversold" name="rsi_oversold" value="30" min="10" max="40">
-                            </div>
-                            <div class="form-group">
-                                <label for="rsiOverbought">Overbought</label>
-                                <input type="number" id="rsiOverbought" name="rsi_overbought" value="70" min="60"
-                                    max="90">
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Bollinger Settings -->
-                    <div class="form-section">
-                        <h3>Bollinger Bands</h3>
-                        <div class="form-group">
-                            <label for="stdDev">Std Deviation</label>
-                            <input type="number" id="stdDev" name="std_dev" value="2.0" min="0.1" max="5.0" step="0.1">
-                        </div>
-                    </div>
-
-                    <!-- ADX Settings -->
-                    <div class="form-section">
-                        <h3>ADX (Dynamic)</h3>
-                        <div class="form-grid">
-                            <div class="form-group">
-                                <label for="adxPeriod">Period</label>
-                                <input type="number" id="adxPeriod" name="adx_period" value="14" min="5" max="50">
-                            </div>
-                            <div class="form-group">
-                                <label for="adxThreshold">Threshold</label>
-                                <input type="number" id="adxThreshold" name="adx_threshold" value="25" min="10"
-                                    max="50">
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Capital Settings -->
-                    <div class="form-section">
-                        <h3>Capital & Costs</h3>
-                        <div class="form-group">
-                            <label for="initialCapital">Initial Capital (₹)</label>
-                            <input type="number" id="initialCapital" name="initial_capital" value="100000" min="10000"
-                                step="10000">
-                        </div>
-                        <div class="form-group">
-                            <label for="commission">Commission (%)</label>
-                            <input type="number" id="commission" name="commission" value="0.1" min="0" max="1"
-                                step="0.01">
-                        </div>
-                    </div>
-
-                    <button type="submit" class="btn-primary" id="runBtn">
-                        <span class="btn-text">Run Backtest</span>
-                        <span class="btn-loader"></span>
-                    </button>
-                </form>
-            </aside>
-
-            <!-- Results Area -->
-            <section class="results-area">
-                <!-- Loading State -->
-                <div class="loading-overlay" id="loadingOverlay">
-                    <div class="loader-ring"></div>
-                    <p>Running backtest...</p>
+                    <label class="check"><input type="checkbox" id="sharePublic"> Share to community library</label>
+                    <pre class="spec-box" id="specPreview">Spec will appear here…</pre>
+                    <p class="muted" id="specExplanation"></p>
+                    <ul class="warnings" id="specWarnings"></ul>
                 </div>
-
-                <!-- Action Bar -->
-                <div class="action-bar" style="margin-bottom: 20px; display: flex; justify-content: flex-end;">
-                    <a href="chart.html" class="btn-secondary" id="viewGraphBtn"
-                        style="display: none; align-items: center; gap: 8px; text-decoration: none;">
-                        <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 21h18M5 17l10 5 6-6" />
-                        </svg>
-                        View Detailed Graph
-                    </a>
-                </div>
-
-                <!-- Metrics Cards -->
-                <div class="metrics-grid">
-                    <div class="metric-card highlight">
-                        <div class="metric-icon return-icon">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6" />
-                            </svg>
-                        </div>
-                        <div class="metric-content">
-                            <span class="metric-label">Total Return</span>
-                            <span class="metric-value" id="totalReturn">--</span>
-                            <span class="metric-sub" id="totalReturnPct">--</span>
-                        </div>
-                    </div>
-
-                    <div class="metric-card">
-                        <div class="metric-icon sharpe-icon">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <circle cx="12" cy="12" r="10" />
-                                <path d="M12 6v6l4 2" />
-                            </svg>
-                        </div>
-                        <div class="metric-content">
-                            <span class="metric-label">Sharpe Ratio</span>
-                            <span class="metric-value" id="sharpeRatio">--</span>
-                        </div>
-                    </div>
-
-                    <div class="metric-card">
-                        <div class="metric-icon drawdown-icon">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M3 3v18h18" />
-                                <path d="M7 14l4-4 4 4 5-5" />
-                            </svg>
-                        </div>
-                        <div class="metric-content">
-                            <span class="metric-label">Max Drawdown</span>
-                            <span class="metric-value" id="maxDrawdown">--</span>
-                        </div>
-                    </div>
-
-                    <div class="metric-card">
-                        <div class="metric-icon winrate-icon">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M22 11.08V12a10 10 0 11-5.93-9.14" />
-                                <path d="M22 4L12 14.01l-3-3" />
-                            </svg>
-                        </div>
-                        <div class="metric-content">
-                            <span class="metric-label">Win Rate</span>
-                            <span class="metric-value" id="winRate">--</span>
-                        </div>
-                    </div>
-
-                    <div class="metric-card">
-                        <div class="metric-icon trades-icon">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
-                            </svg>
-                        </div>
-                        <div class="metric-content">
-                            <span class="metric-label">Total Trades</span>
-                            <span class="metric-value" id="totalTrades">--</span>
-                        </div>
-                    </div>
-
-                    <div class="metric-card">
-                        <div class="metric-icon pf-icon">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <rect x="2" y="7" width="20" height="14" rx="2" />
-                                <path d="M16 21V5a2 2 0 00-2-2h-4a2 2 0 00-2 2v16" />
-                            </svg>
-                        </div>
-                        <div class="metric-content">
-                            <span class="metric-label">Profit Factor</span>
-                            <span class="metric-value" id="profitFactor">--</span>
-                        </div>
+                <div class="panel">
+                    <h2>Results</h2>
+                    <div class="metric-grid" id="studioMetrics"></div>
+                    <canvas id="studioEquityChart" height="140"></canvas>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Entry</th><th>Exit</th><th>Side</th><th>P&L</th></tr></thead>
+                            <tbody id="studioTrades"></tbody>
+                        </table>
                     </div>
                 </div>
+            </section>
 
-                <!-- Charts -->
-                <div class="charts-grid">
-                    <div class="chart-card large">
-                        <div class="chart-header">
-                            <h3>Equity Curve</h3>
-                            <div class="chart-legend">
-                                <span class="legend-item equity">Portfolio Value</span>
-                            </div>
-                        </div>
-                        <div class="chart-container">
-                            <canvas id="equityChart"></canvas>
-                        </div>
-                    </div>
+            <!-- LIBRARY -->
+            <section class="view" id="view-library">
+                <div class="panel full">
+                    <h2>Unique strategies</h2>
+                    <p class="muted">Curated India-first recipes plus your saved and community strategies.</p>
+                    <div class="library-grid" id="libraryGrid"></div>
+                </div>
+            </section>
 
-                    <div class="chart-card">
-                        <div class="chart-header">
-                            <h3>Drawdown</h3>
-                        </div>
-                        <div class="chart-container">
-                            <canvas id="drawdownChart"></canvas>
-                        </div>
+            <!-- CLASSIC -->
+            <section class="view" id="view-classic">
+                <aside class="panel narrow">
+                    <h2>Classic engine</h2>
+                    <form id="backtestForm" class="controls-form">
+                        <label class="file-upload-label" id="dropZone">
+                            <span id="fileName">Upload CSV (optional)</span>
+                            <input type="file" id="csvUpload" accept=".csv" hidden>
+                        </label>
+                        <button type="button" class="btn-secondary" id="uploadBtn" disabled>Upload Data</button>
+                        <div id="uploadStatus" class="muted">Using: Default Data</div>
+                        <label>Strategy
+                            <select id="strategy" name="strategy">
+                                <option value="high_sharpe">High-Sharpe Trend</option>
+                                <option value="ma_crossover">MA Crossover</option>
+                                <option value="ma_rsi">MA Crossover + RSI</option>
+                                <option value="rsi">RSI</option>
+                                <option value="bollinger">Bollinger Bands</option>
+                                <option value="bollinger_rsi">Bollinger + RSI</option>
+                                <option value="macd">MACD</option>
+                                <option value="vwap">VWAP</option>
+                                <option value="dynamic_regime">Dynamic Regime (ADX)</option>
+                            </select>
+                        </label>
+                        <label>Capital <input type="number" name="initial_capital" value="100000"></label>
+                        <label>Commission % <input type="number" name="commission" value="0.1" step="0.01"></label>
+                        <label>Fast period <input type="number" name="fast_period" value="10"></label>
+                        <label>Slow period <input type="number" name="slow_period" value="50"></label>
+                        <label>RSI period <input type="range" id="rsiPeriod" name="rsi_period" min="5" max="30" value="14"><span id="rsiPeriodValue">14</span></label>
+                        <button class="btn-primary" id="runBtn" type="submit">Run Backtest</button>
+                    </form>
+                </aside>
+                <div class="panel">
+                    <div class="metric-grid" id="classicMetrics"></div>
+                    <canvas id="equityChart" height="140"></canvas>
+                    <canvas id="drawdownChart" height="100"></canvas>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Entry</th><th>Exit</th><th>Side</th><th>P&L %</th></tr></thead>
+                            <tbody id="tradesTableBody"></tbody>
+                        </table>
                     </div>
                 </div>
+            </section>
 
-                <!-- Trade History -->
-                <div class="trades-card">
-                    <div class="trades-header">
-                        <h3>Trade History</h3>
-                        <span class="trades-count" id="tradesCount">0 trades</span>
+            <!-- PAPER -->
+            <section class="view" id="view-paper">
+                <div class="panel">
+                    <h2>Paper trading</h2>
+                    <p class="muted">Same DSL execution path as backtest, stepped through historical bars as a simulated live feed. Sign in required.</p>
+                    <div class="row-actions">
+                        <button class="btn-primary" id="paperStartBtn">Start from current Spec</button>
+                        <button class="btn-secondary" id="paperStepBtn" disabled>Step 1 bar</button>
+                        <button class="btn-secondary" id="paperStep10Btn" disabled>Step 10 bars</button>
+                        <button class="btn-secondary" id="paperRunBtn" disabled>Auto-run</button>
+                        <button class="btn-ghost" id="paperStopBtn" disabled>Stop</button>
                     </div>
-                    <div class="trades-table-wrapper">
-                        <table class="trades-table">
-                            <thead>
-                                <tr>
-                                    <th>Entry Date</th>
-                                    <th>Entry Price</th>
-                                    <th>Exit Date</th>
-                                    <th>Exit Price</th>
-                                    <th>Side</th>
-                                    <th>P&L</th>
-                                    <th>Return</th>
-                                    <th>Duration</th>
-                                </tr>
-                            </thead>
-                            <tbody id="tradesTableBody">
-                                <tr class="empty-row">
-                                    <td colspan="8">Run a backtest to see trades</td>
-                                </tr>
-                            </tbody>
+                    <div class="metric-grid" id="paperMetrics"></div>
+                    <pre class="spec-box" id="paperLog">No active paper session.</pre>
+                </div>
+                <div class="panel">
+                    <canvas id="paperEquityChart" height="160"></canvas>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Time</th><th>Action</th><th>Price</th><th>Equity</th></tr></thead>
+                            <tbody id="paperFills"></tbody>
                         </table>
                     </div>
                 </div>
             </section>
         </main>
     </div>
-
+    <div class="loading-overlay hidden" id="loadingOverlay"><div class="spinner"></div><span>Working…</span></div>
     <script src="app.js"></script>
 </body>
-
 </html>

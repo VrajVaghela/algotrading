@@ -1,0 +1,365 @@
+"""Flask blueprints for platform APIs."""
+
+from __future__ import annotations
+
+import json
+from functools import wraps
+
+from flask import Blueprint, g, jsonify, request
+from sqlalchemy.orm import Session
+
+from .auth import authenticate, create_token, get_bearer_user, register_user, user_to_dict
+from .db import BacktestRun, PaperSession, StrategyRecord, get_session, init_db
+from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validate_spec
+from .dsl_strategy import DSLStrategy
+from .library import builtin_strategies, get_builtin
+from .nl import compile_natural_language
+from .paper import session_to_dict, start_paper_session, step_paper_session
+
+platform_bp = Blueprint("platform", __name__, url_prefix="/api")
+
+
+def with_db(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        db = get_session()
+        try:
+            g.db = db
+            return fn(*args, **kwargs)
+        finally:
+            db.close()
+
+    return wrapper
+
+
+def auth_required(fn):
+    @wraps(fn)
+    @with_db
+    def wrapper(*args, **kwargs):
+        user = get_bearer_user(g.db)
+        if not user:
+            return jsonify({"success": False, "error": "Authentication required"}), 401
+        g.user = user
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def optional_auth(fn):
+    @wraps(fn)
+    @with_db
+    def wrapper(*args, **kwargs):
+        g.user = get_bearer_user(g.db)
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@platform_bp.record_once
+def on_load(state):
+    init_db()
+
+
+@platform_bp.route("/auth/register", methods=["POST"])
+@with_db
+def api_register():
+    data = request.json or {}
+    try:
+        user = register_user(
+            g.db,
+            email=data.get("email", ""),
+            password=data.get("password", ""),
+            display_name=data.get("display_name"),
+        )
+        token = create_token(user)
+        return jsonify({"success": True, "token": token, "user": user_to_dict(user)})
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@platform_bp.route("/auth/login", methods=["POST"])
+@with_db
+def api_login():
+    data = request.json or {}
+    try:
+        user = authenticate(g.db, data.get("email", ""), data.get("password", ""))
+        token = create_token(user)
+        return jsonify({"success": True, "token": token, "user": user_to_dict(user)})
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 401
+
+
+@platform_bp.route("/auth/me", methods=["GET"])
+@auth_required
+def api_me():
+    return jsonify({"success": True, "user": user_to_dict(g.user)})
+
+
+@platform_bp.route("/library", methods=["GET"])
+@optional_auth
+def api_library():
+    builtins = builtin_strategies()
+    public_user = []
+    rows = (
+        g.db.query(StrategyRecord)
+        .filter(StrategyRecord.is_public.is_(True))
+        .order_by(StrategyRecord.updated_at.desc())
+        .limit(50)
+        .all()
+    )
+    for r in rows:
+        public_user.append(
+            {
+                "id": f"user_{r.id}",
+                "db_id": r.id,
+                "name": r.name,
+                "description": r.description,
+                "tags": ["community"],
+                "source": "user",
+                "is_public": True,
+                "spec": r.spec(),
+                "natural_language": r.natural_language,
+            }
+        )
+    mine = []
+    if g.user:
+        for r in (
+            g.db.query(StrategyRecord)
+            .filter_by(user_id=g.user.id)
+            .order_by(StrategyRecord.updated_at.desc())
+            .all()
+        ):
+            mine.append(
+                {
+                    "id": f"user_{r.id}",
+                    "db_id": r.id,
+                    "name": r.name,
+                    "description": r.description,
+                    "tags": ["mine"],
+                    "source": r.source,
+                    "is_public": r.is_public,
+                    "spec": r.spec(),
+                    "natural_language": r.natural_language,
+                }
+            )
+    return jsonify({"success": True, "builtin": builtins, "community": public_user, "mine": mine})
+
+
+@platform_bp.route("/strategies/compile-nl", methods=["POST"])
+@optional_auth
+def api_compile_nl():
+    data = request.json or {}
+    text = data.get("text") or data.get("natural_language") or ""
+    use_llm = bool(data.get("use_llm", True))
+    try:
+        result = compile_natural_language(text, use_llm=use_llm)
+        if data.get("include_python_stub"):
+            result["python_stub"] = spec_to_python_stub(result["spec"])
+        return jsonify({"success": True, **result})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@platform_bp.route("/strategies/validate", methods=["POST"])
+@with_db
+def api_validate_spec():
+    data = request.json or {}
+    try:
+        spec = validate_spec(data.get("spec") or data)
+        return jsonify({"success": True, "spec": spec, "explanation": humanize_spec(spec)})
+    except DSLValidationError as e:
+        return jsonify({"success": False, "errors": e.errors}), 400
+
+
+@platform_bp.route("/strategies", methods=["POST"])
+@auth_required
+def api_save_strategy():
+    data = request.json or {}
+    try:
+        spec = validate_spec(data.get("spec") or {})
+    except DSLValidationError as e:
+        return jsonify({"success": False, "errors": e.errors}), 400
+
+    rec = StrategyRecord(
+        user_id=g.user.id,
+        name=data.get("name") or spec.get("name") or "Untitled",
+        description=data.get("description") or humanize_spec(spec),
+        source=data.get("source") or "dsl",
+        spec_json=json.dumps(spec),
+        natural_language=data.get("natural_language"),
+        is_public=bool(data.get("is_public", False)),
+    )
+    g.db.add(rec)
+    g.db.commit()
+    g.db.refresh(rec)
+    return jsonify(
+        {
+            "success": True,
+            "strategy": {
+                "id": rec.id,
+                "name": rec.name,
+                "description": rec.description,
+                "spec": spec,
+                "is_public": rec.is_public,
+                "natural_language": rec.natural_language,
+            },
+        }
+    )
+
+
+@platform_bp.route("/strategies/<int:strategy_id>", methods=["GET"])
+@auth_required
+def api_get_strategy(strategy_id: int):
+    rec = g.db.query(StrategyRecord).filter_by(id=strategy_id, user_id=g.user.id).first()
+    if not rec:
+        # allow reading public
+        rec = g.db.query(StrategyRecord).filter_by(id=strategy_id, is_public=True).first()
+    if not rec:
+        return jsonify({"success": False, "error": "Not found"}), 404
+    return jsonify(
+        {
+            "success": True,
+            "strategy": {
+                "id": rec.id,
+                "name": rec.name,
+                "description": rec.description,
+                "spec": rec.spec(),
+                "is_public": rec.is_public,
+                "natural_language": rec.natural_language,
+                "source": rec.source,
+            },
+        }
+    )
+
+
+def _resolve_spec(db: Session, data: dict, user=None) -> dict:
+    if data.get("spec"):
+        return validate_spec(data["spec"])
+    if data.get("builtin_id"):
+        return get_builtin(data["builtin_id"])["spec"]
+    if data.get("strategy_id") and user:
+        rec = db.query(StrategyRecord).filter_by(id=int(data["strategy_id"])).first()
+        if not rec:
+            raise ValueError("strategy_id not found")
+        if rec.user_id != user.id and not rec.is_public:
+            raise ValueError("strategy not accessible")
+        return rec.spec()
+    raise ValueError("Provide spec, builtin_id, or strategy_id")
+
+
+@platform_bp.route("/backtest/dsl", methods=["POST"])
+@optional_auth
+def api_backtest_dsl():
+    """Run backtest for a DSL Spec using shared engine."""
+    # Import lazily to avoid circular imports with api_server helpers
+    from ..api_server import get_data, serialize_backtest_result
+    from ..backtest_engine import run_backtest
+    from ..data_loader import DataLoader
+    from ..performance import calculate_metrics
+
+    data = request.json or {}
+    try:
+        spec = _resolve_spec(g.db, data, g.user)
+    except (ValueError, DSLValidationError, KeyError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+    df = get_data()
+    timeframe = DataLoader().detect_timeframe(df)
+    strategy = DSLStrategy(spec=spec, data_timeframe=timeframe)
+    initial_capital = float(data.get("initial_capital", 100000))
+    commission = float(data.get("commission", 0.001))
+    result = run_backtest(df, strategy, initial_capital=initial_capital, commission=commission)
+    metrics = calculate_metrics(result)
+    payload = serialize_backtest_result(result, metrics, initial_capital)
+
+    if g.user:
+        run = BacktestRun(
+            user_id=g.user.id,
+            strategy_id=data.get("strategy_id"),
+            strategy_name=strategy.name,
+            params_json=json.dumps({"spec": spec}),
+            metrics_json=json.dumps(payload.get("metrics") or {}),
+            summary_json=json.dumps(payload.get("summary") or {}),
+        )
+        g.db.add(run)
+        g.db.commit()
+        payload["run_id"] = run.id
+
+    payload["spec"] = spec
+    payload["explanation"] = humanize_spec(spec)
+    return jsonify(payload)
+
+
+@platform_bp.route("/paper/start", methods=["POST"])
+@auth_required
+def api_paper_start():
+    from ..api_server import get_data
+
+    data = request.json or {}
+    try:
+        spec = _resolve_spec(g.db, data, g.user)
+    except (ValueError, DSLValidationError, KeyError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+    df = get_data()
+    session = start_paper_session(
+        g.db,
+        user_id=g.user.id,
+        df=df,
+        spec=spec,
+        strategy_id=data.get("strategy_id"),
+        initial_capital=float(data.get("initial_capital", 100000)),
+        commission=float(data.get("commission", 0.001)),
+    )
+    return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(df))})
+
+
+@platform_bp.route("/paper/<int:session_id>/step", methods=["POST"])
+@auth_required
+def api_paper_step(session_id: int):
+    from ..api_server import get_data
+
+    session = (
+        g.db.query(PaperSession)
+        .filter_by(id=session_id, user_id=g.user.id)
+        .first()
+    )
+    if not session:
+        return jsonify({"success": False, "error": "Session not found"}), 404
+    data = request.json or {}
+    bars = int(data.get("bars", 1))
+    try:
+        payload = step_paper_session(g.db, session, get_data(), bars=bars)
+        return jsonify({"success": True, "session": payload})
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@platform_bp.route("/paper/<int:session_id>", methods=["GET"])
+@auth_required
+def api_paper_status(session_id: int):
+    from ..api_server import get_data
+
+    session = (
+        g.db.query(PaperSession)
+        .filter_by(id=session_id, user_id=g.user.id)
+        .first()
+    )
+    if not session:
+        return jsonify({"success": False, "error": "Session not found"}), 404
+    return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(get_data()))})
+
+
+@platform_bp.route("/paper/<int:session_id>/stop", methods=["POST"])
+@auth_required
+def api_paper_stop(session_id: int):
+    session = (
+        g.db.query(PaperSession)
+        .filter_by(id=session_id, user_id=g.user.id)
+        .first()
+    )
+    if not session:
+        return jsonify({"success": False, "error": "Session not found"}), 404
+    session.status = "stopped"
+    g.db.commit()
+    return jsonify({"success": True, "session": session_to_dict(session)})

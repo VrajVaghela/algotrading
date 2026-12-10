@@ -1,0 +1,137 @@
+"""Curated unique strategy library (India-first)."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+from .dsl import default_spec, validate_spec
+
+
+def builtin_strategies() -> List[Dict[str, Any]]:
+    catalog = [
+        {
+            "id": "builtin_rsi_mean_reversion",
+            "name": "RSI Mean Reversion",
+            "tags": ["mean-reversion", "rsi", "india"],
+            "description": "Long when RSI is oversold; exit when RSI is overbought.",
+            "spec": default_spec(
+                name="RSI Mean Reversion",
+                indicators=[{"id": "rsi", "type": "rsi", "params": {"period": 14}}],
+                entry={"long": "rsi < 30"},
+                exit={"long": "rsi > 70"},
+            ),
+        },
+        {
+            "id": "builtin_ema_trend",
+            "name": "EMA Trend Ride",
+            "tags": ["trend", "ema", "india"],
+            "description": "Ride uptrends when fast EMA is above slow EMA.",
+            "spec": default_spec(
+                name="EMA Trend Ride",
+                indicators=[
+                    {"id": "fast_ma", "type": "ema", "params": {"period": 20}},
+                    {"id": "slow_ma", "type": "ema", "params": {"period": 50}},
+                ],
+                entry={"long": "fast_ma > slow_ma"},
+                exit={"long": "fast_ma < slow_ma"},
+            ),
+        },
+        {
+            "id": "builtin_vwap_reclaim",
+            "name": "VWAP Reclaim",
+            "tags": ["intraday", "vwap", "india"],
+            "description": "Buy reclaim of VWAP; exit on loss of VWAP.",
+            "spec": default_spec(
+                name="VWAP Reclaim",
+                universe={"symbols": ["BANKNIFTY"], "timeframe": "5m", "market": "IN"},
+                indicators=[{"id": "vwap", "type": "vwap", "params": {}}],
+                entry={"long": "close > vwap"},
+                exit={"long": "close < vwap"},
+            ),
+        },
+        {
+            "id": "builtin_bollinger_snap",
+            "name": "Bollinger Snapback",
+            "tags": ["mean-reversion", "bollinger", "india"],
+            "description": "Fade lower-band touches; take profit at upper band.",
+            "spec": default_spec(
+                name="Bollinger Snapback",
+                indicators=[
+                    {"id": "bb_lower", "type": "bollinger", "params": {"period": 20, "std_dev": 2.0, "band": "lower"}},
+                    {"id": "bb_upper", "type": "bollinger", "params": {"period": 20, "std_dev": 2.0, "band": "upper"}},
+                ],
+                entry={"long": "close < bb_lower"},
+                exit={"long": "close > bb_upper"},
+            ),
+        },
+        {
+            "id": "builtin_macd_momentum",
+            "name": "MACD Momentum",
+            "tags": ["momentum", "macd", "india"],
+            "description": "Enter when MACD line crosses above signal; exit on cross below.",
+            "spec": default_spec(
+                name="MACD Momentum",
+                indicators=[
+                    {"id": "macd_line", "type": "macd", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "macd"}},
+                    {"id": "macd_sig", "type": "macd", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "signal"}},
+                ],
+                entry={"long": "macd_line > macd_sig"},
+                exit={"long": "macd_line < macd_sig"},
+            ),
+        },
+        {
+            "id": "builtin_rsi_vwap_combo",
+            "name": "RSI + VWAP Confirmation",
+            "tags": ["combo", "rsi", "vwap", "india"],
+            "description": "Oversold RSI only with price above VWAP; exit on RSI exhaustion or VWAP loss.",
+            "spec": default_spec(
+                name="RSI + VWAP Confirmation",
+                indicators=[
+                    {"id": "rsi", "type": "rsi", "params": {"period": 14}},
+                    {"id": "vwap", "type": "vwap", "params": {}},
+                ],
+                entry={"long": "rsi < 35 AND close > vwap"},
+                exit={"long": "rsi > 65 OR close < vwap"},
+            ),
+        },
+        {
+            "id": "builtin_trend_rsi_filter",
+            "name": "Trend with RSI Filter",
+            "tags": ["trend", "rsi", "filter", "india"],
+            "description": "EMA uptrend entries only when RSI is not overbought; exit on trend break or RSI > 75.",
+            "spec": default_spec(
+                name="Trend with RSI Filter",
+                indicators=[
+                    {"id": "fast_ma", "type": "ema", "params": {"period": 50}},
+                    {"id": "slow_ma", "type": "ema", "params": {"period": 200}},
+                    {"id": "rsi", "type": "rsi", "params": {"period": 14}},
+                ],
+                entry={"long": "fast_ma > slow_ma AND rsi > 40 AND rsi < 65"},
+                exit={"long": "fast_ma < slow_ma OR rsi > 75"},
+            ),
+        },
+        {
+            "id": "builtin_rsi_stop",
+            "name": "RSI with 2% Stop",
+            "tags": ["risk", "rsi", "stop", "india"],
+            "description": "RSI mean reversion protected by a 2% stop-loss.",
+            "spec": default_spec(
+                name="RSI with 2% Stop",
+                indicators=[{"id": "rsi", "type": "rsi", "params": {"period": 14}}],
+                entry={"long": "rsi < 30"},
+                exit={"long": "rsi > 70 OR stop_pct >= 2"},
+            ),
+        },
+    ]
+    for item in catalog:
+        item["spec"] = validate_spec(item["spec"])
+        item["source"] = "builtin"
+        item["is_public"] = True
+    return catalog
+
+
+def get_builtin(strategy_id: str) -> Dict[str, Any]:
+    for item in builtin_strategies():
+        if item["id"] == strategy_id:
+            return item
+    raise KeyError(f"Unknown builtin strategy: {strategy_id}")

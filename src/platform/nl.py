@@ -1,0 +1,286 @@
+"""Natural language → Strategy DSL compiler.
+
+Uses deterministic pattern rules by default. Optional LLM refinement when
+OPENAI_API_KEY (or LLM_API_KEY) is set.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+from .dsl import default_spec, humanize_spec, validate_spec, DSLValidationError
+
+
+def _extract_int(text: str, patterns: List[str], default: int) -> int:
+    for pat in patterns:
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            return int(m.group(1))
+    return default
+
+
+def _extract_float(text: str, patterns: List[str], default: float) -> float:
+    for pat in patterns:
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            return float(m.group(1))
+    return default
+
+
+def _detect_symbols(text: str) -> List[str]:
+    known = ["BANKNIFTY", "NIFTY", "FINNIFTY", "SENSEX", "RELIANCE", "TCS", "INFY", "HDFCBANK"]
+    found = []
+    upper = text.upper()
+    for sym in known:
+        if sym in upper:
+            found.append(sym)
+    return found or ["BANKNIFTY"]
+
+
+def compile_nl_rules(text: str) -> Tuple[Dict[str, Any], List[str], str]:
+    """Rule-based NL → Spec. Returns (spec, warnings, explanation)."""
+    warnings: List[str] = []
+    t = (text or "").strip()
+    if not t:
+        raise ValueError("Natural language strategy text is empty")
+
+    lower = t.lower()
+    symbols = _detect_symbols(t)
+    indicators: List[Dict[str, Any]] = []
+    entry_long_parts: List[str] = []
+    exit_long_parts: List[str] = []
+    name_bits: List[str] = []
+
+    # RSI
+    if "rsi" in lower:
+        period = _extract_int(lower, [r"rsi\s*(?:period|of|len(?:gth)?)?\s*[:=]?\s*(\d+)", r"(\d+)\s*period\s*rsi"], 14)
+        oversold = _extract_int(
+            lower,
+            [
+                r"oversold(?:\s*(?:at|below|under|=))?\s*(\d+)",
+                r"rsi\s*(?:is\s+)?(?:<|below|under|<=)\s*(\d+)",
+                r"rsi\s*(?:period|of|len(?:gth)?)?\s*[:=]?\s*\d+.*?below\s*(\d+)",
+            ],
+            30,
+        )
+        overbought = _extract_int(
+            lower,
+            [
+                r"overbought(?:\s*(?:at|above|over|=))?\s*(\d+)",
+                r"rsi\s*(?:is\s+)?(?:>|above|over|>=)\s*(\d+)",
+            ],
+            70,
+        )
+        indicators.append({"id": "rsi", "type": "rsi", "params": {"period": period}})
+        if re.search(r"exit(?:s)?\s+oversold|leaves\s+oversold|cross(?:es)?\s+above\s+oversold|rsi\s+bounce", lower):
+            entry_long_parts.append(f"rsi > {oversold}")
+            warnings.append("Interpreted RSI exit-oversold entry as rsi > oversold threshold.")
+        elif re.search(r"rsi\s*(?:is\s+)?(?:<|below|under|<=)", lower) or "oversold" in lower:
+            entry_long_parts.append(f"rsi < {oversold}")
+        if "overbought" in lower or re.search(r"rsi\s*(?:is\s+)?(?:>|above|over|>=)", lower):
+            exit_long_parts.append(f"rsi > {overbought}")
+        name_bits.append("RSI")
+
+    # MA / EMA crossover
+    if re.search(r"\b(ma|sma|ema|moving average|crossover|golden cross|death cross)\b", lower):
+        fast = _extract_int(lower, [r"fast(?:\s*(?:ma|ema|sma|period))?\s*[:=]?\s*(\d+)", r"(\d+)\s*/\s*\d+"], 10)
+        slow = _extract_int(lower, [r"slow(?:\s*(?:ma|ema|sma|period))?\s*[:=]?\s*(\d+)", r"\d+\s*/\s*(\d+)"], 50)
+        use_ema = "ema" in lower or "exponential" in lower
+        itype = "ema" if use_ema else "sma"
+        indicators.append({"id": "fast_ma", "type": itype, "params": {"period": fast, "source": "close"}})
+        indicators.append({"id": "slow_ma", "type": itype, "params": {"period": slow, "source": "close"}})
+        if "death cross" in lower:
+            entry_long_parts.append("fast_ma < slow_ma")
+            exit_long_parts.append("fast_ma > slow_ma")
+        else:
+            entry_long_parts.append("fast_ma > slow_ma")
+            exit_long_parts.append("fast_ma < slow_ma")
+        name_bits.append(f"{itype.upper()} Cross")
+
+    # MACD
+    if "macd" in lower:
+        indicators.append({
+            "id": "macd",
+            "type": "macd",
+            "params": {"fast": 12, "slow": 26, "signal": 9},
+        })
+        indicators.append({
+            "id": "macd_signal",
+            "type": "macd_signal",
+            "params": {"fast": 12, "slow": 26, "signal": 9},
+        })
+        # macd_signal as type is not in allowlist — use macd line vs signal via ids from bollinger-style
+        # Fix: store as macd histogram components with allowed types only
+        indicators = [i for i in indicators if i["id"] not in ("macd", "macd_signal")]
+        indicators.append({"id": "macd_line", "type": "macd", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "macd"}})
+        indicators.append({"id": "macd_sig", "type": "macd", "params": {"fast": 12, "slow": 26, "signal": 9, "component": "signal"}})
+        entry_long_parts.append("macd_line > macd_sig")
+        exit_long_parts.append("macd_line < macd_sig")
+        name_bits.append("MACD")
+
+    # Bollinger
+    if "bollinger" in lower or re.search(r"\bbb\b", lower):
+        period = _extract_int(lower, [r"bollinger(?:\s*period)?\s*[:=]?\s*(\d+)", r"bb\s*period\s*[:=]?\s*(\d+)"], 20)
+        std = _extract_float(lower, [r"std(?:dev)?\s*[:=]?\s*(\d+(?:\.\d+)?)", r"(\d+(?:\.\d+)?)\s*std"], 2.0)
+        indicators.append({"id": "bb_lower", "type": "bollinger", "params": {"period": period, "std_dev": std, "band": "lower"}})
+        indicators.append({"id": "bb_upper", "type": "bollinger", "params": {"period": period, "std_dev": std, "band": "upper"}})
+        entry_long_parts.append("close < bb_lower")
+        exit_long_parts.append("close > bb_upper")
+        name_bits.append("Bollinger")
+
+    # VWAP
+    if "vwap" in lower:
+        indicators.append({"id": "vwap", "type": "vwap", "params": {}})
+        if "above vwap" in lower or "crosses above vwap" in lower:
+            entry_long_parts.append("close > vwap")
+            exit_long_parts.append("close < vwap")
+        else:
+            entry_long_parts.append("close > vwap")
+            exit_long_parts.append("close < vwap")
+        name_bits.append("VWAP")
+
+    # Stop loss
+    stop = _extract_float(lower, [r"stop(?:\s*-?\s*loss)?\s*(?:of|at|=)?\s*(\d+(?:\.\d+)?)\s*%", r"(\d+(?:\.\d+)?)\s*%\s*stop"], 0)
+    if stop > 0:
+        exit_long_parts.append(f"stop_pct >= {stop}")
+
+    # Deduplicate indicators by id
+    seen = set()
+    uniq_inds = []
+    for ind in indicators:
+        if ind["id"] in seen:
+            continue
+        seen.add(ind["id"])
+        uniq_inds.append(ind)
+
+    if not uniq_inds:
+        # Fallback: classic RSI mean reversion
+        uniq_inds = [{"id": "rsi", "type": "rsi", "params": {"period": 14}}]
+        entry_long_parts = ["rsi < 30"]
+        exit_long_parts = ["rsi > 70"]
+        name_bits = ["RSI Fallback"]
+        warnings.append("Could not detect a clear strategy pattern; defaulted to RSI 30/70 mean reversion.")
+
+    if not entry_long_parts:
+        entry_long_parts = ["rsi < 30"] if any(i["id"] == "rsi" for i in uniq_inds) else ["close > open"]
+        warnings.append("Entry rule inferred with a fallback condition.")
+    if not exit_long_parts:
+        exit_long_parts = ["rsi > 70"] if any(i["id"] == "rsi" for i in uniq_inds) else ["close < open"]
+        warnings.append("Exit rule inferred with a fallback condition.")
+
+    # Join with AND (common for combined strategies)
+    joiner = " AND " if " and " in lower or len(entry_long_parts) > 1 else " AND "
+    entry_expr = joiner.join(f"({p})" if " " in p else p for p in entry_long_parts)
+    # Simplify: don't over-paren single tokens
+    entry_expr = " AND ".join(entry_long_parts)
+    exit_expr = " OR ".join(exit_long_parts) if len(exit_long_parts) > 1 else exit_long_parts[0]
+
+    timeframe = "5m" if re.search(r"\b5\s*m|5-?min", lower) else (
+        "1m" if re.search(r"\b1\s*m|1-?min|minute", lower) else (
+            "1h" if re.search(r"\b1\s*h|hourly", lower) else "1d"
+        )
+    )
+
+    spec = default_spec(
+        name=" ".join(name_bits) + " Strategy" if name_bits else "NL Strategy",
+        universe={"symbols": symbols, "timeframe": timeframe, "market": "IN"},
+        indicators=uniq_inds,
+        entry={"long": entry_expr},
+        exit={"long": exit_expr},
+    )
+
+    # Fix MACD indicator type allowlist — macd is allowed once; components via params
+    try:
+        spec = validate_spec(spec)
+    except DSLValidationError as e:
+        # Strip invalid and retry with RSI fallback pieces if needed
+        warnings.append(f"Validation tweaks: {e}")
+        # Remove duplicate macd issues by keeping single macd ids of type macd
+        fixed_inds = []
+        for ind in uniq_inds:
+            if ind["type"] not in ("sma", "ema", "rsi", "macd", "bollinger", "vwap", "atr", "adx", "stoch", "obv"):
+                continue
+            fixed_inds.append(ind)
+        spec["indicators"] = fixed_inds or [{"id": "rsi", "type": "rsi", "params": {"period": 14}}]
+        # Rebuild known expression if ids removed
+        try:
+            spec = validate_spec(spec)
+        except DSLValidationError:
+            spec = default_spec(name="NL RSI Strategy")
+            warnings.append("Fell back to default RSI Spec after validation failures.")
+
+    explanation = humanize_spec(spec)
+    return spec, warnings, explanation
+
+
+def _llm_refine(text: str, draft: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_API_KEY")
+    if not api_key:
+        return None
+    model = os.environ.get("LLM_MODEL", "gpt-4o-mini")
+    base = os.environ.get("LLM_API_BASE", "https://api.openai.com/v1")
+    prompt = {
+        "model": model,
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Convert trading strategy English into a JSON Strategy Spec with keys: "
+                    "version,name,universe,indicators,entry,exit,sizing,constraints. "
+                    "Indicator types allowlist: sma,ema,rsi,macd,bollinger,vwap,atr,adx,stoch,obv. "
+                    "Expressions may use indicator ids, open/high/low/close/volume, stop_pct, AND/OR. "
+                    "Return JSON only."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"Text:\n{text}\n\nDraft Spec:\n{json.dumps(draft)}",
+            },
+        ],
+    }
+    req = urllib.request.Request(
+        f"{base.rstrip('/')}/chat/completions",
+        data=json.dumps(prompt).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            body = json.loads(resp.read().decode())
+        content = body["choices"][0]["message"]["content"]
+        return json.loads(content)
+    except (urllib.error.URLError, KeyError, json.JSONDecodeError, TimeoutError):
+        return None
+
+
+def compile_natural_language(text: str, use_llm: bool = True) -> Dict[str, Any]:
+    """Compile NL to validated Spec + metadata."""
+    spec, warnings, explanation = compile_nl_rules(text)
+    source = "rules"
+    if use_llm:
+        refined = _llm_refine(text, spec)
+        if refined:
+            try:
+                spec = validate_spec(refined)
+                source = "llm"
+                explanation = humanize_spec(spec)
+            except DSLValidationError as e:
+                warnings.append(f"LLM Spec rejected ({e}); kept rules-based Spec.")
+    return {
+        "spec": spec,
+        "warnings": warnings,
+        "explanation": explanation,
+        "compiler": source,
+        "natural_language": text,
+        "python_stub": None,  # filled by caller if requested
+    }

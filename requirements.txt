@@ -3,3 +3,6 @@ numpy
 flask
 flask-cors
 openpyxl
+SQLAlchemy
+PyJWT
+Werkzeug

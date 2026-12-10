@@ -12,7 +12,7 @@ import traceback
 
 from .data_loader import DataLoader, load_sample_data
 from .strategy import get_strategy, MACrossoverRSIStrategy
-from .backtest_engine import run_backtest
+from .backtest_engine import run_backtest, BacktestResult
 from .performance import calculate_metrics, metrics_to_dict, PerformanceAnalyzer
 
 
@@ -24,6 +24,99 @@ CORS(app)
 _data_cache = None
 _uploaded_file_path = None
 _last_backtest_result = None
+
+
+def serialize_backtest_result(result: BacktestResult, metrics, initial_capital: float) -> dict:
+    """Shared JSON serializer for classic and DSL backtests."""
+    def clean_nans(data):
+        if isinstance(data, list):
+            return [None if (isinstance(x, float) and pd.isna(x)) else x for x in data]
+        return data
+
+    equity_data = result.equity_curve[['date', 'equity']].copy()
+    equity_data['date'] = equity_data['date'].astype(str)
+    equity_records = equity_data.to_dict('records')
+    for record in equity_records:
+        if pd.isna(record['equity']):
+            record['equity'] = None
+
+    analyzer = PerformanceAnalyzer()
+    drawdown_data = analyzer.get_drawdown_series(result.equity_curve)
+    drawdown_data['date'] = drawdown_data['date'].astype(str)
+    drawdown_records = drawdown_data.to_dict('records')
+    for record in drawdown_records:
+        if pd.isna(record['drawdown_pct']):
+            record['drawdown_pct'] = None
+
+    trades_data = [
+        {
+            'entry_date': str(t.entry_date),
+            'entry_price': round(t.entry_price, 2),
+            'exit_date': str(t.exit_date),
+            'exit_price': round(t.exit_price, 2),
+            'side': t.side,
+            'pnl': round(t.pnl, 2),
+            'pnl_percent': round(t.pnl_percent, 2),
+            'duration_days': t.duration_days
+        }
+        for t in result.trades
+    ]
+
+    signals_df = result.signals_df[['date', 'close', 'signal']].copy()
+    signals_df['date'] = signals_df['date'].apply(lambda x: x.timestamp())
+    buy_signals = signals_df[signals_df['signal'] == 1][['date', 'close']].to_dict('records')
+    sell_signals = signals_df[signals_df['signal'] == -1][['date', 'close']].to_dict('records')
+
+    indicators = {}
+    target_columns = ['fast_ma', 'slow_ma', 'rsi', 'bb_upper', 'bb_middle', 'bb_lower', 'vwap', 'adx']
+    signals_df_chart = result.signals_df.where(pd.notnull(result.signals_df), None)
+    for col in target_columns:
+        if col in signals_df_chart.columns:
+            indicators[col] = clean_nans(signals_df_chart[col].tolist())
+
+    response_data = {
+        'success': True,
+        'strategy': {
+            'name': result.strategy_name,
+            'params': result.strategy_params
+        },
+        'metrics': metrics_to_dict(metrics),
+        'equity_curve': equity_records,
+        'drawdown': drawdown_records,
+        'trades': trades_data,
+        'signals': {
+            'buy': buy_signals,
+            'sell': sell_signals
+        },
+        'indicators': indicators,
+        'price_data': clean_nans(result.signals_df['close'].tolist()),
+        'ohlc': [
+            {
+                'time': row['date'].timestamp(),
+                'open': row['open'],
+                'high': row['high'],
+                'low': row['low'],
+                'close': row['close']
+            }
+            for _, row in result.signals_df.iterrows()
+        ],
+        'dates': [d.timestamp() for d in result.signals_df['date']],
+        'summary': {
+            'initial_capital': initial_capital,
+            'final_value': round(result.final_value, 2),
+            'total_return': round(result.total_return, 2),
+            'total_return_pct': round(result.total_return_pct, 2)
+        }
+    }
+    return response_data
+
+
+# Register platform blueprint (auth, NL, DSL, paper, library)
+try:
+    from .platform.routes import platform_bp
+    app.register_blueprint(platform_bp)
+except Exception as _platform_err:  # pragma: no cover
+    print(f"Warning: platform routes not loaded: {_platform_err}")
 
 
 def get_data():
@@ -236,106 +329,9 @@ def api_run_backtest():
             commission=commission
         )
         
-        # Calculate metrics
         metrics = calculate_metrics(result)
-        
-        # Helper to clean NaNs
-        def clean_nans(data):
-            if isinstance(data, list):
-                return [None if (isinstance(x, float) and pd.isna(x)) else x for x in data]
-            return data
-
-        # Get equity curve data
-        equity_data = result.equity_curve[['date', 'equity']].copy()
-        equity_data['date'] = equity_data['date'].astype(str)
-        # Clean equity values
-        equity_records = equity_data.to_dict('records')
-        for record in equity_records:
-            if pd.isna(record['equity']): record['equity'] = None
-        
-        # Get drawdown data
-        analyzer = PerformanceAnalyzer()
-        drawdown_data = analyzer.get_drawdown_series(result.equity_curve)
-        drawdown_data['date'] = drawdown_data['date'].astype(str)
-        # Clean drawdown values
-        drawdown_records = drawdown_data.to_dict('records')
-        for record in drawdown_records:
-             if pd.isna(record['drawdown_pct']): record['drawdown_pct'] = None
-        
-        # Get trades data
-        trades_data = [
-            {
-                'entry_date': str(t.entry_date),
-                'entry_price': round(t.entry_price, 2),
-                'exit_date': str(t.exit_date),
-                'exit_price': round(t.exit_price, 2),
-                'side': t.side,
-                'pnl': round(t.pnl, 2),
-                'pnl_percent': round(t.pnl_percent, 2),
-                'duration_days': t.duration_days
-            }
-            for t in result.trades
-        ]
-        
-        # Get signals with price for chart
-        signals_df = result.signals_df[['date', 'close', 'signal']].copy()
-        # signals_df['date'] = signals_df['date'].astype(str) # Remove string conversion
-        
-        # Convert date to timestamp for signals
-        signals_df['date'] = signals_df['date'].apply(lambda x: x.timestamp())
-        
-        buy_signals = signals_df[signals_df['signal'] == 1][['date', 'close']].to_dict('records')
-        sell_signals = signals_df[signals_df['signal'] == -1][['date', 'close']].to_dict('records')
-        
-        # Get indicators for chart
-        indicators = {}
-        target_columns = ['fast_ma', 'slow_ma', 'rsi', 'bb_upper', 'bb_middle', 'bb_lower', 'vwap', 'adx']
-        
-        # Replace NaN with None for JSON compatibility
-        signals_df_chart = result.signals_df.where(pd.notnull(result.signals_df), None)
-        
-        for col in target_columns:
-            if col in signals_df_chart.columns:
-                indicators[col] = clean_nans(signals_df_chart[col].tolist())
-        
-        response_data = {
-            'success': True,
-            'strategy': {
-                'name': result.strategy_name,
-                'params': result.strategy_params
-            },
-            'metrics': metrics_to_dict(metrics),
-            'equity_curve': equity_records,
-            'drawdown': drawdown_records,
-            'trades': trades_data,
-            'signals': {
-                'buy': buy_signals,
-                'sell': sell_signals
-            },
-            'indicators': indicators,
-            'price_data': clean_nans(result.signals_df['close'].tolist()),
-            'ohlc': [
-                {
-                    'time': row['date'].timestamp(), # Unix timestamp (float)
-                    'open': row['open'],
-                    'high': row['high'],
-                    'low': row['low'],
-                    'close': row['close']
-                }
-                for _, row in result.signals_df.iterrows()
-            ],
-            'dates': [d.timestamp() for d in result.signals_df['date']], # Send timestamps for indicators too
-            'summary': {
-                'initial_capital': initial_capital,
-                'final_value': round(result.final_value, 2),
-                'total_return': round(result.total_return, 2),
-                'total_return_pct': round(result.total_return_pct, 2)
-            }
-        }
-        
-        # Cache full result for chart page
+        response_data = serialize_backtest_result(result, metrics, initial_capital)
         _last_backtest_result = response_data
-        
         return jsonify(response_data)
         
     except Exception as e:
@@ -348,8 +344,13 @@ def api_run_backtest():
 
 @app.route('/api/strategies')
 def api_get_strategies():
-    """Get available trading strategies."""
+    """Get available trading strategies (classic + pointer to DSL library)."""
     strategies = [
+        {
+            'id': 'high_sharpe',
+            'name': 'High-Sharpe Trend',
+            'description': 'EMA trend + RSI momentum filter targeting higher Sharpe.'
+        },
         {
             'id': 'ma_crossover',
             'name': 'MA Crossover',
@@ -371,12 +372,31 @@ def api_get_strategies():
             'description': 'Mean reversion strategy using Bollinger Bands.'
         },
         {
+            'id': 'bollinger_rsi',
+            'name': 'Bollinger + RSI',
+            'description': 'Bollinger touch confirmed by RSI extremes.'
+        },
+        {
+            'id': 'macd',
+            'name': 'MACD',
+            'description': 'MACD line / signal line crossover.'
+        },
+        {
+            'id': 'vwap',
+            'name': 'VWAP',
+            'description': 'Price crosses relative to VWAP.'
+        },
+        {
             'id': 'dynamic_regime',
             'name': 'Dynamic Regime (ADX)',
             'description': 'Switches between Trend (MACD) and Range (RSI) using ADX.'
-        }
+        },
     ]
-    return jsonify({'strategies': strategies})
+    return jsonify({
+        'strategies': strategies,
+        'dsl_library': '/api/library',
+        'nl_compile': '/api/strategies/compile-nl',
+    })
 
 
 @app.route('/api/data-info')
