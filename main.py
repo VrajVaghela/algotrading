@@ -10,7 +10,9 @@ from pathlib import Path
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent))
 
-from src.api_server import run_server
+# Grok Build / Vercel auto-detect main.py and require a top-level Flask `app`.
+# Keep this export even when [tool.vercel] entrypoint is set.
+from src.api_server import app, run_server  # noqa: F401
 from src.data_loader import load_sample_data, DataLoader
 from src.strategy import MACrossoverRSIStrategy, get_strategy
 from src.backtest_engine import run_backtest

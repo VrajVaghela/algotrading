@@ -80,8 +80,10 @@ class TestPathsAndEntrypoint(unittest.TestCase):
 
     def test_flask_entrypoint(self):
         from src.api_server import app as flask_app
+        import main
 
         self.assertTrue(hasattr(flask_app, "route"))
+        self.assertIs(main.app, flask_app)
         rules = {str(r) for r in flask_app.url_map.iter_rules()}
         self.assertTrue(any("/api/auth/register" in r for r in rules))
 
