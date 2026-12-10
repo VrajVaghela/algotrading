@@ -45,10 +45,25 @@ def writable_uploads_dir() -> Path:
 
 
 def normalize_database_url(url: str) -> str:
-    """SQLAlchemy expects postgresql://; some hosts still emit postgres://."""
+    """Normalize host DATABASE_URL for SQLAlchemy + psycopg2.
+
+    Grok Build / Vercel often set ``postgres://`` or ``postgresql://``.
+    SQLAlchemy 2.1+ treats bare ``postgresql://`` as the psycopg *v3* driver
+    (``import psycopg``), which we do not ship. Force ``postgresql+psycopg2://``
+    so ``psycopg2-binary`` works and platform auth routes can import.
+    """
     url = (url or "").strip()
+    if not url:
+        return url
     if url.startswith("postgres://"):
-        return "postgresql://" + url[len("postgres://") :]
+        url = "postgresql://" + url[len("postgres://") :]
+    if url.startswith("postgresql+psycopg2://"):
+        return url
+    if url.startswith("postgresql+psycopg://"):
+        # Prefer psycopg2 binary we declare in requirements/pyproject.
+        return "postgresql+psycopg2://" + url[len("postgresql+psycopg://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url[len("postgresql://") :]
     return url
 
 

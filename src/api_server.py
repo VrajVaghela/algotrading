@@ -164,12 +164,11 @@ def serialize_backtest_result(result: BacktestResult, metrics, initial_capital: 
     return response_data
 
 
-# Register platform blueprint (auth, NL, DSL, paper, library)
-try:
-    from .platform.routes import platform_bp
-    app.register_blueprint(platform_bp)
-except Exception as _platform_err:  # pragma: no cover
-    print(f"Warning: platform routes not loaded: {_platform_err}")
+# Register platform blueprint (auth, NL, DSL, paper, library).
+# Do not silently drop auth on publish hosts — surface import errors.
+from .platform.routes import platform_bp
+
+app.register_blueprint(platform_bp)
 
 
 def _cap_rows(df: pd.DataFrame) -> pd.DataFrame:

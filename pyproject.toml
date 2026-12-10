@@ -16,5 +16,5 @@ dependencies = [
 ]
 
 [tool.vercel]
-# Prefer main:app (auto-detected file) which re-exports src.api_server:app.
-entrypoint = "main:app"
+# Conventional app.py + explicit entrypoint (also re-exported from main.py).
+entrypoint = "app:app"

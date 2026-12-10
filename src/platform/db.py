@@ -26,6 +26,7 @@ Base = declarative_base()
 DATABASE_URL = resolve_database_url()
 _IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
+# create_engine does not open a connection until first use / create_all.
 engine = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False} if _IS_SQLITE else {},

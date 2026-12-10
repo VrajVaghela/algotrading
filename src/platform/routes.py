@@ -59,9 +59,21 @@ def optional_auth(fn):
     return wrapper
 
 
-@platform_bp.record_once
-def on_load(state):
+_db_ready = False
+
+
+def ensure_db() -> None:
+    """Create tables lazily so import/build does not require a live DB."""
+    global _db_ready
+    if _db_ready:
+        return
     init_db()
+    _db_ready = True
+
+
+@platform_bp.before_app_request
+def _ensure_db_before_request():
+    ensure_db()
 
 
 @platform_bp.route("/auth/register", methods=["POST"])
