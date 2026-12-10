@@ -6,7 +6,6 @@ import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from pathlib import Path
 from typing import Any, Callable, Optional
 
 import jwt
@@ -15,6 +14,7 @@ from sqlalchemy.orm import Session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .db import User
+from .paths import writable_data_dir
 
 JWT_ALG = "HS256"
 TOKEN_HOURS = int(os.environ.get("JWT_HOURS", "72"))
@@ -25,7 +25,7 @@ _JWT_SECRET_CACHE: Optional[str] = None
 def get_jwt_secret() -> str:
     """Resolve JWT signing secret from env or a local persisted random file.
 
-    Never embeds a fixed fallback string in source. Production should set JWT_SECRET.
+    Never embeds a fixed fallback string in source. Prefer JWT_SECRET in production.
     """
     global _JWT_SECRET_CACHE
     if _JWT_SECRET_CACHE:
@@ -36,15 +36,13 @@ def get_jwt_secret() -> str:
         _JWT_SECRET_CACHE = env
         return _JWT_SECRET_CACHE
 
-    root = Path(__file__).resolve().parents[2]
-    path = root / "data" / ".jwt_secret"
+    path = writable_data_dir() / ".jwt_secret"
     try:
         if path.is_file():
             stored = path.read_text(encoding="utf-8").strip()
             if stored:
                 _JWT_SECRET_CACHE = stored
                 return _JWT_SECRET_CACHE
-        path.parent.mkdir(parents=True, exist_ok=True)
         generated = secrets.token_urlsafe(48)
         path.write_text(generated, encoding="utf-8")
         try:

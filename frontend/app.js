@@ -24,16 +24,19 @@ function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
-function authHeaders() {
-    const h = { 'Content-Type': 'application/json' };
+function authHeaders(hasJsonBody = true) {
+    const h = {};
+    if (hasJsonBody) h['Content-Type'] = 'application/json';
     if (state.token) h.Authorization = `Bearer ${state.token}`;
     return h;
 }
 
 async function api(path, options = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const hasJsonBody = method !== 'GET' && method !== 'HEAD';
     const res = await fetch(`${API_BASE}${path}`, {
         ...options,
-        headers: { ...authHeaders(), ...(options.headers || {}) },
+        headers: { ...authHeaders(hasJsonBody), ...(options.headers || {}) },
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {

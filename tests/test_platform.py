@@ -69,6 +69,23 @@ class TestDSLStrategy(unittest.TestCase):
             self.assertEqual(result.strategy_name, item["spec"]["name"])
 
 
+class TestPathsAndEntrypoint(unittest.TestCase):
+    def test_normalize_postgres_url(self):
+        from src.platform.paths import normalize_database_url
+
+        self.assertEqual(
+            normalize_database_url("postgres://u:p@h/db"),
+            "postgresql://u:p@h/db",
+        )
+
+    def test_flask_entrypoint(self):
+        from src.api_server import app as flask_app
+
+        self.assertTrue(hasattr(flask_app, "route"))
+        rules = {str(r) for r in flask_app.url_map.iter_rules()}
+        self.assertTrue(any("/api/auth/register" in r for r in rules))
+
+
 class TestAuthAndPaper(unittest.TestCase):
     def setUp(self):
         init_db()

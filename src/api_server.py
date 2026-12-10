@@ -6,6 +6,7 @@ Flask REST API for backtesting service and frontend.
 from __future__ import annotations
 
 from flask import Flask, g, jsonify, make_response, request, send_from_directory
+from werkzeug.middleware.proxy_fix import ProxyFix
 import os
 import re
 import secrets
@@ -22,6 +23,8 @@ from .performance import calculate_metrics, metrics_to_dict, PerformanceAnalyzer
 
 # Initialize Flask app
 app = Flask(__name__, static_folder='../frontend')
+# Grok Build / Vercel terminate TLS; honor X-Forwarded-* so secure cookies work.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
 
 # Same-origin by default; set CORS_ORIGINS=https://a.com,https://b.com only when needed.
@@ -269,15 +272,17 @@ def api_upload_file():
         key = f"anon:{set_cookie_sid}"
 
     try:
-        project_root = Path(__file__).parent.parent
+        from .platform.paths import project_root, writable_uploads_dir
+
+        root = project_root()
         safe_dir = "".join(c if c.isalnum() or c in "-_" else "_" for c in key)
-        uploads_dir = project_root / "uploads" / safe_dir
+        uploads_dir = writable_uploads_dir() / safe_dir
         uploads_dir.mkdir(parents=True, exist_ok=True)
 
         filepath = uploads_dir / "uploaded_data.csv"
         file.save(str(filepath))
 
-        loader = DataLoader(str(project_root))
+        loader = DataLoader(str(root))
         df = loader.load_csv(str(filepath))
         loader.validate_ohlcv(df)
         if len(df) > MAX_BACKTEST_ROWS:

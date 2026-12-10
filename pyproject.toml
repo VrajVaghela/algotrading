@@ -12,6 +12,7 @@ dependencies = [
   "SQLAlchemy",
   "PyJWT",
   "Werkzeug",
+  "psycopg2-binary",
 ]
 
 [tool.vercel]

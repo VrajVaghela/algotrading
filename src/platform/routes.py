@@ -79,6 +79,8 @@ def api_register():
         return jsonify({"success": True, "token": token, "user": user_to_dict(user)})
     except ValueError as e:
         return jsonify({"success": False, "error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Registration failed: {e}"}), 500
 
 
 @platform_bp.route("/auth/login", methods=["POST"])
@@ -91,6 +93,8 @@ def api_login():
         return jsonify({"success": True, "token": token, "user": user_to_dict(user)})
     except ValueError as e:
         return jsonify({"success": False, "error": str(e)}), 401
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Login failed: {e}"}), 500
 
 
 @platform_bp.route("/auth/me", methods=["GET"])

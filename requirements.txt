@@ -6,3 +6,4 @@ openpyxl
 SQLAlchemy
 PyJWT
 Werkzeug
+psycopg2-binary
