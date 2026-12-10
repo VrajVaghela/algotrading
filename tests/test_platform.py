@@ -83,10 +83,12 @@ class TestPathsAndEntrypoint(unittest.TestCase):
         )
 
     def test_flask_entrypoint(self):
+        from app import app as root_app
         from src.api_server import app as flask_app
         import app as root_app
         import main
 
+        self.assertIs(root_app, flask_app)
         self.assertTrue(hasattr(flask_app, "route"))
         self.assertIs(main.app, flask_app)
         self.assertIs(root_app.app, flask_app)
