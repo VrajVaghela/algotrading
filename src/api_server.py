@@ -3,12 +3,16 @@ API Server Module
 Flask REST API for backtesting service and frontend.
 """
 
-from flask import Flask, jsonify, request, send_from_directory
-from flask_cors import CORS
+from __future__ import annotations
+
+from flask import Flask, g, jsonify, make_response, request, send_from_directory
 import os
+import re
+import secrets
 import pandas as pd
 from pathlib import Path
 import traceback
+from typing import Optional
 
 from .data_loader import DataLoader, load_sample_data
 from .strategy import get_strategy, MACrossoverRSIStrategy
@@ -18,12 +22,58 @@ from .performance import calculate_metrics, metrics_to_dict, PerformanceAnalyzer
 
 # Initialize Flask app
 app = Flask(__name__, static_folder='../frontend')
-CORS(app)
+app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
 
-# Global data cache
-_data_cache = None
-_uploaded_file_path = None
-_last_backtest_result = None
+# Same-origin by default; set CORS_ORIGINS=https://a.com,https://b.com only when needed.
+_cors_origins = [
+    o.strip() for o in (os.environ.get("CORS_ORIGINS") or "").split(",") if o.strip()
+]
+if _cors_origins:
+    from flask_cors import CORS
+
+    CORS(app, origins=_cors_origins, supports_credentials=False)
+
+MAX_BACKTEST_ROWS = int(os.environ.get("MAX_BACKTEST_ROWS", "100000"))
+_DATA_SESSION_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
+
+# Per-scope data caches (never share one upload across all visitors)
+_data_cache_by_key: dict = {}
+_uploaded_path_by_key: dict = {}
+_default_data_cache = None
+_last_backtest_by_key: dict = {}
+
+
+def _data_scope_key() -> str:
+    """Isolate market data / uploads per authenticated user or anonymous session."""
+    user = getattr(g, "user", None)
+    if user is not None and getattr(user, "id", None) is not None:
+        return f"user:{user.id}"
+    header = (request.headers.get("X-Data-Session") or "").strip()
+    cookie = (request.cookies.get("data_session") or "").strip()
+    sid = header or cookie
+    if sid and _DATA_SESSION_RE.fullmatch(sid):
+        return f"anon:{sid}"
+    return "default"
+
+
+@app.before_request
+def _load_optional_user_for_data_scope():
+    """Attach bearer user when present so uploads/backtests scope correctly."""
+    g.user = None
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return
+    try:
+        from .platform.db import get_session
+        from .platform.auth import get_bearer_user
+
+        db = get_session()
+        try:
+            g.user = get_bearer_user(db)
+        finally:
+            db.close()
+    except Exception:
+        g.user = None
 
 
 def serialize_backtest_result(result: BacktestResult, metrics, initial_capital: float) -> dict:
@@ -119,64 +169,66 @@ except Exception as _platform_err:  # pragma: no cover
     print(f"Warning: platform routes not loaded: {_platform_err}")
 
 
+def _cap_rows(df: pd.DataFrame) -> pd.DataFrame:
+    if len(df) > MAX_BACKTEST_ROWS:
+        return df.iloc[-MAX_BACKTEST_ROWS:].reset_index(drop=True)
+    return df
+
+
 def get_data():
-    """Load and cache market data."""
-    global _data_cache
-    
-    global _data_cache, _uploaded_file_path
-    
-    if _data_cache is not None:
-        return _data_cache
-    
-    # Check for uploaded file first
+    """Load and cache market data, scoped per user / anonymous session."""
+    global _default_data_cache
+
+    key = _data_scope_key()
+    if key in _data_cache_by_key and _data_cache_by_key[key] is not None:
+        return _data_cache_by_key[key]
+
     project_root = Path(__file__).parent.parent
     loader = DataLoader(str(project_root))
-    
-    if _uploaded_file_path and os.path.exists(_uploaded_file_path):
+
+    uploaded = _uploaded_path_by_key.get(key)
+    if uploaded and os.path.exists(uploaded):
         try:
-            print(f"Loading uploaded data from {_uploaded_file_path}")
-            _data_cache = loader.load_csv(_uploaded_file_path)
-            # Validate
-            loader.validate_ohlcv(_data_cache)
-            return _data_cache
+            df = _cap_rows(loader.load_csv(uploaded))
+            loader.validate_ohlcv(df)
+            _data_cache_by_key[key] = df
+            return df
         except Exception as e:
-            print(f"Error loading uploaded file: {e}")
-            _data_cache = None # Fallback to other methods
-    
-    # Try to load from available data files
-    
-    # Check for data files
-    zip_files = list(project_root.glob('*.zip'))
-    excel_files = list(project_root.glob('*.xlsx'))
-    csv_files = list(project_root.glob('*.csv'))
-    
+            print(f"Error loading uploaded file for {key}: {e}")
+            _data_cache_by_key.pop(key, None)
+
+    # Shared built-in market data (not user uploads)
+    if _default_data_cache is not None:
+        _data_cache_by_key[key] = _default_data_cache
+        return _default_data_cache
+
+    zip_files = list(project_root.glob("*.zip"))
+    excel_files = list(project_root.glob("*.xlsx"))
+    csv_files = [p for p in project_root.glob("*.csv") if p.name != "reproduce_issue.csv"]
+
     try:
         if excel_files:
-            # Load Excel file
-            _data_cache = loader.load_excel(str(excel_files[0]))
+            _default_data_cache = loader.load_excel(str(excel_files[0]))
             print(f"Loaded data from {excel_files[0].name}")
         elif zip_files:
-            # Load from ZIP
-            _data_cache = loader.load_from_zip(str(zip_files[0]))
+            _default_data_cache = loader.load_from_zip(str(zip_files[0]))
             print(f"Loaded data from {zip_files[0].name}")
         elif csv_files:
-            # Load CSV
-            _data_cache = loader.load_csv(str(csv_files[0]))
+            _default_data_cache = loader.load_csv(str(csv_files[0]))
             print(f"Loaded data from {csv_files[0].name}")
         else:
-            # Use sample data
             print("No data files found, using synthetic sample data")
-            _data_cache = load_sample_data()
-        
-        # Validate data
-        loader.validate_ohlcv(_data_cache)
-        
+            _default_data_cache = load_sample_data()
+
+        loader.validate_ohlcv(_default_data_cache)
+        _default_data_cache = _cap_rows(_default_data_cache)
     except Exception as e:
         print(f"Error loading data: {e}")
         print("Falling back to sample data")
-        _data_cache = load_sample_data()
-    
-    return _data_cache
+        _default_data_cache = _cap_rows(load_sample_data())
+
+    _data_cache_by_key[key] = _default_data_cache
+    return _default_data_cache
 
 
 @app.route('/')
@@ -199,51 +251,67 @@ def health_check():
 
 @app.route('/api/upload', methods=['POST'])
 def api_upload_file():
-    """Handle CSV file upload."""
-    global _data_cache, _uploaded_file_path
-    
-    if 'file' not in request.files:
-        return jsonify({'success': False, 'error': 'No file part'}), 400
-        
-    file = request.files['file']
-    
-    if file.filename == '':
-        return jsonify({'success': False, 'error': 'No selected file'}), 400
-        
-    if file and file.filename.endswith('.csv'):
-        try:
-            # Save file to uploads directory
-            project_root = Path(__file__).parent.parent
-            uploads_dir = project_root / 'uploads'
-            uploads_dir.mkdir(exist_ok=True)
-            
-            filename = "uploaded_data.csv" # Fixed name to simplify
-            filepath = uploads_dir / filename
-            file.save(str(filepath))
-            
-            # Reset cache and set uploaded path
-            _data_cache = None
-            _uploaded_file_path = str(filepath)
-            
-            # Reload data to verify it works
-            df = get_data()
-            
-            return jsonify({
-                'success': True, 
-                'message': 'File uploaded successfully',
-                'data_info': {
-                    'filename': file.filename,
-                    'rows': len(df),
-                    'start_date': str(df['date'].min()),
-                    'end_date': str(df['date'].max())
-                }
-            })
-            
-        except Exception as e:
-            traceback.print_exc()
-            return jsonify({'success': False, 'error': str(e)}), 500
-            
-    return jsonify({'success': False, 'error': 'Invalid file type. Please upload a CSV.'}), 400
+    """Handle CSV file upload (scoped per user or anonymous data session)."""
+    if "file" not in request.files:
+        return jsonify({"success": False, "error": "No file part"}), 400
+
+    file = request.files["file"]
+    if file.filename == "":
+        return jsonify({"success": False, "error": "No selected file"}), 400
+
+    if not (file and file.filename.lower().endswith(".csv")):
+        return jsonify({"success": False, "error": "Invalid file type. Please upload a CSV."}), 400
+
+    key = _data_scope_key()
+    set_cookie_sid = None
+    if key == "default":
+        set_cookie_sid = secrets.token_urlsafe(18)
+        key = f"anon:{set_cookie_sid}"
+
+    try:
+        project_root = Path(__file__).parent.parent
+        safe_dir = "".join(c if c.isalnum() or c in "-_" else "_" for c in key)
+        uploads_dir = project_root / "uploads" / safe_dir
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+
+        filepath = uploads_dir / "uploaded_data.csv"
+        file.save(str(filepath))
+
+        loader = DataLoader(str(project_root))
+        df = loader.load_csv(str(filepath))
+        loader.validate_ohlcv(df)
+        if len(df) > MAX_BACKTEST_ROWS:
+            df = _cap_rows(df)
+            df.to_csv(filepath, index=False)
+
+        _uploaded_path_by_key[key] = str(filepath)
+        _data_cache_by_key[key] = df
+
+        payload = {
+            "success": True,
+            "message": "File uploaded successfully",
+            "data_info": {
+                "filename": os.path.basename(file.filename),
+                "rows": len(df),
+                "start_date": str(df["date"].min()),
+                "end_date": str(df["date"].max()),
+                "scoped": True,
+            },
+        }
+        resp = make_response(jsonify(payload))
+        if set_cookie_sid:
+            resp.set_cookie(
+                "data_session",
+                set_cookie_sid,
+                httponly=True,
+                samesite="Lax",
+                secure=request.is_secure,
+                max_age=60 * 60 * 24 * 30,
+            )
+        return resp
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
 
 
 @app.route('/api/run-backtest', methods=['POST', 'GET'])
@@ -261,85 +329,73 @@ def api_run_backtest():
         initial_capital: Starting capital (default: 100000)
         commission: Commission rate (default: 0.001)
     """
-    global _last_backtest_result
-    
     try:
-        # Get parameters
-        if request.method == 'POST':
+        if request.method == "POST":
             params = request.json or {}
         else:
             params = request.args
-        
-        strategy_name = params.get('strategy', 'ma_rsi')
-        fast_period = int(params.get('fast_period', 10))
-        slow_period = int(params.get('slow_period', 50))
-        rsi_period = int(params.get('rsi_period', 14))
-        rsi_oversold = int(params.get('rsi_oversold', 30))
-        rsi_overbought = int(params.get('rsi_overbought', 70))
-        adx_period = int(params.get('adx_period', 14))
-        adx_threshold = int(params.get('adx_threshold', 25))
-        signal_period = int(params.get('signal_period', 9))
-        std_dev = float(params.get('std_dev', 2.0))
-        initial_capital = float(params.get('initial_capital', 100000))
-        commission = float(params.get('commission', 0.001))
-        
-        
-        # Load data
+
+        strategy_name = params.get("strategy", "ma_rsi")
+        fast_period = int(params.get("fast_period", 10))
+        slow_period = int(params.get("slow_period", 50))
+        rsi_period = int(params.get("rsi_period", 14))
+        rsi_oversold = int(params.get("rsi_oversold", 30))
+        rsi_overbought = int(params.get("rsi_overbought", 70))
+        adx_period = int(params.get("adx_period", 14))
+        adx_threshold = int(params.get("adx_threshold", 25))
+        signal_period = int(params.get("signal_period", 9))
+        std_dev = float(params.get("std_dev", 2.0))
+        initial_capital = float(params.get("initial_capital", 100000))
+        commission = float(params.get("commission", 0.001))
+
         df = get_data()
-        
-        # Detect timeframe
+
         loader = DataLoader()
         timeframe = loader.detect_timeframe(df)
         print(f"Detected timeframe for API request: {timeframe}")
-        
-        # Create strategy
-        if strategy_name == 'ma_rsi':
+
+        if strategy_name == "ma_rsi":
             strategy = MACrossoverRSIStrategy(
                 fast_period=fast_period,
                 slow_period=slow_period,
                 rsi_period=rsi_period,
                 rsi_oversold=rsi_oversold,
                 rsi_overbought=rsi_overbought,
-                data_timeframe=timeframe
+                data_timeframe=timeframe,
             )
         else:
             strategy_params = {
-                'fast_period': fast_period,
-                'slow_period': slow_period,
-                'rsi_period': rsi_period,
-                'oversold': rsi_oversold,
-                'overbought': rsi_overbought,
-                'adx_period': adx_period,
-                'adx_threshold': adx_threshold,
-                # Aliases for specific strategies
-                'fast': fast_period,    # For MACD
-                'slow': slow_period,    # For MACD
-                'signal': signal_period,# For MACD
-                'period': fast_period,  # For Bollinger
-                'std_dev': std_dev,     # For Bollinger
-                'data_timeframe': timeframe
+                "fast_period": fast_period,
+                "slow_period": slow_period,
+                "rsi_period": rsi_period,
+                "oversold": rsi_oversold,
+                "overbought": rsi_overbought,
+                "adx_period": adx_period,
+                "adx_threshold": adx_threshold,
+                "fast": fast_period,
+                "slow": slow_period,
+                "signal": signal_period,
+                "period": fast_period,
+                "std_dev": std_dev,
+                "data_timeframe": timeframe,
             }
             strategy = get_strategy(strategy_name, **strategy_params)
-        
-        # Run backtest
+
         result = run_backtest(
             df=df,
             strategy=strategy,
             initial_capital=initial_capital,
-            commission=commission
+            commission=commission,
         )
-        
+
         metrics = calculate_metrics(result)
         response_data = serialize_backtest_result(result, metrics, initial_capital)
-        _last_backtest_result = response_data
+        _last_backtest_by_key[_data_scope_key()] = response_data
         return jsonify(response_data)
-        
+
     except Exception as e:
         traceback.print_exc()
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 400
+        return jsonify({"success": False, "error": str(e)}), 400
 
 
 @app.route('/api/strategies')
@@ -416,23 +472,24 @@ def api_data_info():
 @app.route('/api/chart-data')
 def api_chart_data():
     """Get data for the detailed chart."""
-    global _last_backtest_result
-    
-    if _last_backtest_result is None:
-        return jsonify({'success': False, 'error': 'No backtest run yet'}), 404
-        
-    return jsonify(_last_backtest_result)
+    payload = _last_backtest_by_key.get(_data_scope_key())
+    if payload is None:
+        return jsonify({"success": False, "error": "No backtest run yet"}), 404
+    return jsonify(payload)
 
 
-def run_server(host: str = '0.0.0.0', port: int = 5000, debug: bool = True):
-    """Run the Flask development server."""
+def run_server(host: str = "0.0.0.0", port: int = 5000, debug: Optional[bool] = None):
+    """Run the Flask server. Debug defaults off unless FLASK_DEBUG=1 / --debug."""
+    if debug is None:
+        debug = os.environ.get("FLASK_DEBUG", "").strip() in ("1", "true", "True", "yes")
     print(f"\n{'='*50}")
     print("  Algorithmic Trading Backtester")
     print(f"{'='*50}")
     print(f"\n  Server running at: http://localhost:{port}")
     print(f"  API docs: http://localhost:{port}/api/health")
+    print(f"  Debug: {debug}")
     print("\n  Press Ctrl+C to stop\n")
-    
+
     app.run(host=host, port=port, debug=debug)
 
 

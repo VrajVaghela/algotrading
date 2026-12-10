@@ -15,6 +15,15 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 function authHeaders() {
     const h = { 'Content-Type': 'application/json' };
     if (state.token) h.Authorization = `Bearer ${state.token}`;
@@ -62,9 +71,9 @@ function metric(label, value, positive) {
 function renderTrades(tbody, trades) {
     tbody.innerHTML = (trades || []).slice(0, 40).map(t => `
         <tr>
-            <td>${t.entry_date || ''}</td>
-            <td>${t.exit_date || ''}</td>
-            <td>${t.side || ''}</td>
+            <td>${escapeHtml(t.entry_date || '')}</td>
+            <td>${escapeHtml(t.exit_date || '')}</td>
+            <td>${escapeHtml(t.side || '')}</td>
             <td class="${(t.pnl || t.pnl_percent || 0) >= 0 ? 'pos' : 'neg'}">
                 ${t.pnl != null ? `₹${Number(t.pnl).toFixed(2)}` : ''}
                 ${t.pnl_percent != null ? ` (${Number(t.pnl_percent).toFixed(2)}%)` : ''}
@@ -102,7 +111,10 @@ function setSpec(spec, meta = {}) {
     state.currentSpec = spec;
     $('specPreview').textContent = JSON.stringify(spec, null, 2);
     $('specExplanation').textContent = meta.explanation || '';
-    $('specWarnings').innerHTML = (meta.warnings || []).map(w => `<li>${w}</li>`).join('');
+    $('specWarnings').innerHTML = (meta.warnings || []).map(w => `<li>${escapeHtml(w)}</li>`).join('');
+    if (meta.llm_disclosure) {
+        $('specWarnings').innerHTML += `<li class="muted">${escapeHtml(meta.llm_disclosure)}</li>`;
+    }
     const ready = !!spec;
     $('studioBacktestBtn').disabled = !ready;
     $('studioSaveBtn').disabled = !ready;
@@ -190,7 +202,11 @@ $('compileBtn').addEventListener('click', async () => {
         state.nlText = $('nlInput').value;
         const data = await api('/api/strategies/compile-nl', {
             method: 'POST',
-            body: JSON.stringify({ text: state.nlText, use_llm: true }),
+            body: JSON.stringify({
+                text: state.nlText,
+                // LLM spend requires sign-in; guests always get the rule-based compiler.
+                use_llm: !!state.token,
+            }),
         });
         setSpec(data.spec, data);
     } catch (e) {
@@ -257,12 +273,12 @@ async function loadLibrary() {
         const items = [...(data.builtin || []), ...(data.mine || []), ...(data.community || [])];
         $('libraryGrid').innerHTML = items.map(item => `
             <article class="strategy-card">
-                <h3>${item.name}</h3>
-                <div class="tags">${(item.tags || []).map(t => `<span class="tag">${t}</span>`).join('')}</div>
-                <p class="muted">${item.description || ''}</p>
+                <h3>${escapeHtml(item.name)}</h3>
+                <div class="tags">${(item.tags || []).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('')}</div>
+                <p class="muted">${escapeHtml(item.description || '')}</p>
                 <div class="row-actions">
-                    <button class="btn-secondary" data-use='${encodeURIComponent(JSON.stringify(item))}'>Use</button>
-                    <button class="btn-primary" data-bt='${encodeURIComponent(JSON.stringify(item))}'>Backtest</button>
+                    <button class="btn-secondary" data-use="${escapeHtml(encodeURIComponent(JSON.stringify(item)))}">Use</button>
+                    <button class="btn-primary" data-bt="${escapeHtml(encodeURIComponent(JSON.stringify(item)))}">Backtest</button>
                 </div>
             </article>
         `).join('');
@@ -283,7 +299,7 @@ async function loadLibrary() {
             });
         });
     } catch (e) {
-        $('libraryGrid').innerHTML = `<p class="muted">${e.message}</p>`;
+        $('libraryGrid').innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`;
     }
 }
 
@@ -309,7 +325,14 @@ if (uploadBtn) {
         fd.append('file', csvUpload.files[0]);
         setLoading(true);
         try {
-            const res = await fetch(`${API_BASE}/api/upload`, { method: 'POST', body: fd });
+            const headers = {};
+            if (state.token) headers.Authorization = `Bearer ${state.token}`;
+            const res = await fetch(`${API_BASE}/api/upload`, {
+                method: 'POST',
+                body: fd,
+                headers,
+                credentials: 'same-origin',
+            });
             const data = await res.json();
             if (!data.success) throw new Error(data.error || 'Upload failed');
             $('uploadStatus').textContent = `Using: ${data.data_info.filename} (${data.data_info.rows} rows)`;
@@ -337,8 +360,8 @@ if (backtestForm) {
             const tbody = $('tradesTableBody');
             tbody.innerHTML = (data.trades || []).slice(0, 50).map(t => `
                 <tr>
-                    <td>${t.entry_date}</td><td>${t.exit_date}</td><td>${t.side}</td>
-                    <td class="${t.pnl_percent >= 0 ? 'pos' : 'neg'}">${t.pnl_percent.toFixed(2)}%</td>
+                    <td>${escapeHtml(t.entry_date)}</td><td>${escapeHtml(t.exit_date)}</td><td>${escapeHtml(t.side)}</td>
+                    <td class="${t.pnl_percent >= 0 ? 'pos' : 'neg'}">${Number(t.pnl_percent).toFixed(2)}%</td>
                 </tr>`).join('');
             const labels = (data.equity_curve || []).map(p => p.date);
             const values = (data.equity_curve || []).map(p => p.equity);
@@ -369,8 +392,8 @@ function renderPaper(session) {
     }, null, 2);
     $('paperFills').innerHTML = (session.fills || []).slice().reverse().slice(0, 40).map(f => `
         <tr>
-            <td>${f.date || ''}</td>
-            <td>${f.action || ''}</td>
+            <td>${escapeHtml(f.date || '')}</td>
+            <td>${escapeHtml(f.action || '')}</td>
             <td>${f.close != null ? Number(f.close).toFixed(2) : ''}</td>
             <td>${f.equity != null ? Number(f.equity).toFixed(2) : ''}</td>
         </tr>

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta
+import secrets
+from datetime import datetime, timedelta, timezone
 from functools import wraps
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import jwt
@@ -14,9 +16,47 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from .db import User
 
-JWT_SECRET = os.environ.get("JWT_SECRET", "algotrading-dev-secret-change-me")
 JWT_ALG = "HS256"
 TOKEN_HOURS = int(os.environ.get("JWT_HOURS", "72"))
+
+_JWT_SECRET_CACHE: Optional[str] = None
+
+
+def get_jwt_secret() -> str:
+    """Resolve JWT signing secret from env or a local persisted random file.
+
+    Never embeds a fixed fallback string in source. Production should set JWT_SECRET.
+    """
+    global _JWT_SECRET_CACHE
+    if _JWT_SECRET_CACHE:
+        return _JWT_SECRET_CACHE
+
+    env = (os.environ.get("JWT_SECRET") or "").strip()
+    if env:
+        _JWT_SECRET_CACHE = env
+        return _JWT_SECRET_CACHE
+
+    root = Path(__file__).resolve().parents[2]
+    path = root / "data" / ".jwt_secret"
+    try:
+        if path.is_file():
+            stored = path.read_text(encoding="utf-8").strip()
+            if stored:
+                _JWT_SECRET_CACHE = stored
+                return _JWT_SECRET_CACHE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        generated = secrets.token_urlsafe(48)
+        path.write_text(generated, encoding="utf-8")
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+        _JWT_SECRET_CACHE = generated
+        return _JWT_SECRET_CACHE
+    except OSError:
+        # Ephemeral only when the filesystem cannot persist (tokens reset on restart).
+        _JWT_SECRET_CACHE = secrets.token_urlsafe(48)
+        return _JWT_SECRET_CACHE
 
 
 def hash_password(password: str) -> str:
@@ -28,17 +68,18 @@ def verify_password(password_hash: str, password: str) -> bool:
 
 
 def create_token(user: User) -> str:
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": user.id,
         "email": user.email,
-        "exp": datetime.utcnow() + timedelta(hours=TOKEN_HOURS),
-        "iat": datetime.utcnow(),
+        "exp": now + timedelta(hours=TOKEN_HOURS),
+        "iat": now,
     }
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
+    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALG)
 
 
 def decode_token(token: str) -> dict:
-    return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+    return jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALG])
 
 
 def register_user(db: Session, email: str, password: str, display_name: Optional[str] = None) -> User:

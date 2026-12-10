@@ -218,12 +218,19 @@ def compile_nl_rules(text: str) -> Tuple[Dict[str, Any], List[str], str]:
     return spec, warnings, explanation
 
 
+MAX_NL_CHARS = 4000
+MAX_LLM_DRAFT_CHARS = 8000
+
+
 def _llm_refine(text: str, draft: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Optional LLM refinement. Caller must gate auth / opt-in before invoking."""
     api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_API_KEY")
     if not api_key:
         return None
     model = os.environ.get("LLM_MODEL", "gpt-4o-mini")
     base = os.environ.get("LLM_API_BASE", "https://api.openai.com/v1")
+    safe_text = (text or "")[:MAX_NL_CHARS]
+    safe_draft = json.dumps(draft)[:MAX_LLM_DRAFT_CHARS]
     prompt = {
         "model": model,
         "temperature": 0,
@@ -241,7 +248,7 @@ def _llm_refine(text: str, draft: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             },
             {
                 "role": "user",
-                "content": f"Text:\n{text}\n\nDraft Spec:\n{json.dumps(draft)}",
+                "content": f"Text:\n{safe_text}\n\nDraft Spec:\n{safe_draft}",
             },
         ],
     }
@@ -263,11 +270,23 @@ def _llm_refine(text: str, draft: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 
 
-def compile_natural_language(text: str, use_llm: bool = True) -> Dict[str, Any]:
-    """Compile NL to validated Spec + metadata."""
+def compile_natural_language(text: str, use_llm: bool = False) -> Dict[str, Any]:
+    """Compile NL to validated Spec + metadata.
+
+    LLM refinement is opt-in. Callers must require authentication before setting
+    use_llm=True so API credits cannot be spent anonymously.
+    """
+    text = (text or "").strip()
+    if len(text) > MAX_NL_CHARS:
+        raise ValueError(f"Natural language text exceeds {MAX_NL_CHARS} characters")
     spec, warnings, explanation = compile_nl_rules(text)
     source = "rules"
+    llm_disclosure = None
     if use_llm:
+        llm_disclosure = (
+            "When LLM refinement is enabled, strategy text is sent to the configured "
+            "OpenAI-compatible provider. Do not include personal or confidential data."
+        )
         refined = _llm_refine(text, spec)
         if refined:
             try:
@@ -276,11 +295,14 @@ def compile_natural_language(text: str, use_llm: bool = True) -> Dict[str, Any]:
                 explanation = humanize_spec(spec)
             except DSLValidationError as e:
                 warnings.append(f"LLM Spec rejected ({e}); kept rules-based Spec.")
+        elif not (os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_API_KEY")):
+            warnings.append("LLM refinement skipped (no API key configured); used rules compiler.")
     return {
         "spec": spec,
         "warnings": warnings,
         "explanation": explanation,
         "compiler": source,
         "natural_language": text,
+        "llm_disclosure": llm_disclosure,
         "python_stub": None,  # filled by caller if requested
     }

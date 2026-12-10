@@ -143,6 +143,7 @@ def main():
     serve_parser = subparsers.add_parser('serve', help='Start web server')
     serve_parser.add_argument('--port', type=int, default=5000, help='Port number')
     serve_parser.add_argument('--host', default='0.0.0.0', help='Host address')
+    serve_parser.add_argument('--debug', action='store_true', help='Enable Flask debug mode')
     
     # Backtest command
     bt_parser = subparsers.add_parser('backtest', help='Run CLI backtest')
@@ -175,7 +176,7 @@ def main():
     args = parser.parse_args()
     
     if args.command == 'serve':
-        run_server(host=args.host, port=args.port)
+        run_server(host=args.host, port=args.port, debug=True if args.debug else None)
     elif args.command == 'backtest':
         run_cli_backtest(args)
     else:

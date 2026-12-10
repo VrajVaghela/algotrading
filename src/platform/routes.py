@@ -13,8 +13,12 @@ from .db import BacktestRun, PaperSession, StrategyRecord, get_session, init_db
 from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validate_spec
 from .dsl_strategy import DSLStrategy
 from .library import builtin_strategies, get_builtin
-from .nl import compile_natural_language
+from .nl import MAX_NL_CHARS, compile_natural_language
 from .paper import session_to_dict, start_paper_session, step_paper_session
+from .sanitize import sanitize_text
+
+MAX_PAPER_BARS_PER_STEP = 100
+MAX_LIBRARY_PUBLIC = 50
 
 platform_bp = Blueprint("platform", __name__, url_prefix="/api")
 
@@ -104,7 +108,7 @@ def api_library():
         g.db.query(StrategyRecord)
         .filter(StrategyRecord.is_public.is_(True))
         .order_by(StrategyRecord.updated_at.desc())
-        .limit(50)
+        .limit(MAX_LIBRARY_PUBLIC)
         .all()
     )
     for r in rows:
@@ -112,13 +116,13 @@ def api_library():
             {
                 "id": f"user_{r.id}",
                 "db_id": r.id,
-                "name": r.name,
-                "description": r.description,
+                "name": sanitize_text(r.name, 120),
+                "description": sanitize_text(r.description, 1000),
                 "tags": ["community"],
                 "source": "user",
                 "is_public": True,
                 "spec": r.spec(),
-                "natural_language": r.natural_language,
+                "natural_language": sanitize_text(r.natural_language, MAX_NL_CHARS),
             }
         )
     mine = []
@@ -127,19 +131,20 @@ def api_library():
             g.db.query(StrategyRecord)
             .filter_by(user_id=g.user.id)
             .order_by(StrategyRecord.updated_at.desc())
+            .limit(100)
             .all()
         ):
             mine.append(
                 {
                     "id": f"user_{r.id}",
                     "db_id": r.id,
-                    "name": r.name,
-                    "description": r.description,
+                    "name": sanitize_text(r.name, 120),
+                    "description": sanitize_text(r.description, 1000),
                     "tags": ["mine"],
                     "source": r.source,
                     "is_public": r.is_public,
                     "spec": r.spec(),
-                    "natural_language": r.natural_language,
+                    "natural_language": sanitize_text(r.natural_language, MAX_NL_CHARS),
                 }
             )
     return jsonify({"success": True, "builtin": builtins, "community": public_user, "mine": mine})
@@ -150,7 +155,14 @@ def api_library():
 def api_compile_nl():
     data = request.json or {}
     text = data.get("text") or data.get("natural_language") or ""
-    use_llm = bool(data.get("use_llm", True))
+    want_llm = bool(data.get("use_llm", False))
+    # LLM calls spend provider credits — require a signed-in user.
+    if want_llm and not g.user:
+        return jsonify({
+            "success": False,
+            "error": "Sign in required to use LLM refinement. Rule-based compile works without it.",
+        }), 401
+    use_llm = want_llm and bool(g.user)
     try:
         result = compile_natural_language(text, use_llm=use_llm)
         if data.get("include_python_stub"):
@@ -182,11 +194,11 @@ def api_save_strategy():
 
     rec = StrategyRecord(
         user_id=g.user.id,
-        name=data.get("name") or spec.get("name") or "Untitled",
-        description=data.get("description") or humanize_spec(spec),
-        source=data.get("source") or "dsl",
+        name=sanitize_text(data.get("name") or spec.get("name") or "Untitled", 120),
+        description=sanitize_text(data.get("description") or humanize_spec(spec), 1000),
+        source=sanitize_text(data.get("source") or "dsl", 32),
         spec_json=json.dumps(spec),
-        natural_language=data.get("natural_language"),
+        natural_language=sanitize_text(data.get("natural_language"), MAX_NL_CHARS) or None,
         is_public=bool(data.get("is_public", False)),
     )
     g.db.add(rec)
@@ -327,7 +339,7 @@ def api_paper_step(session_id: int):
     if not session:
         return jsonify({"success": False, "error": "Session not found"}), 404
     data = request.json or {}
-    bars = int(data.get("bars", 1))
+    bars = max(1, min(int(data.get("bars", 1)), MAX_PAPER_BARS_PER_STEP))
     try:
         payload = step_paper_session(g.db, session, get_data(), bars=bars)
         return jsonify({"success": True, "session": payload})

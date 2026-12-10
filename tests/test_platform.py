@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT))
 
 import os
 os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/test.db"
+os.environ["JWT_SECRET"] = "unit-test-jwt-secret-not-for-production"
 
 from src.platform.db import init_db, get_session, User, StrategyRecord
 from src.platform.dsl import validate_spec, DSLValidationError, default_spec
