@@ -1,0 +1,495 @@
+const API_BASE = window.location.origin;
+const state = {
+    token: localStorage.getItem('at_token') || null,
+    user: null,
+    currentSpec: null,
+    nlText: '',
+    paperSessionId: null,
+    paperTimer: null,
+    studioChart: null,
+    equityChart: null,
+    drawdownChart: null,
+    paperChart: null,
+    authMode: 'login',
+};
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function authHeaders(hasJsonBody = true) {
+    const h = {};
+    if (hasJsonBody) h['Content-Type'] = 'application/json';
+    if (state.token) h.Authorization = `Bearer ${state.token}`;
+    return h;
+}
+
+async function api(path, options = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const hasJsonBody = method !== 'GET' && method !== 'HEAD';
+    const res = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers: { ...authHeaders(hasJsonBody), ...(options.headers || {}) },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+        throw new Error(data.error || data.errors?.join('; ') || `Request failed (${res.status})`);
+    }
+    return data;
+}
+
+function setLoading(on) {
+    $('loadingOverlay').classList.toggle('hidden', !on);
+}
+
+function showMetrics(el, summary, metrics) {
+    const ret = summary?.total_return_pct ?? metrics?.returns?.total_return_pct ?? 0;
+    const sharpe = metrics?.risk?.sharpe_ratio ?? metrics?.sharpe_ratio ?? '—';
+    const dd = metrics?.risk?.max_drawdown_pct ?? metrics?.max_drawdown_pct ?? '—';
+    const wr = metrics?.trades?.win_rate ?? metrics?.win_rate ?? '—';
+    const trades = metrics?.trades?.total_trades ?? metrics?.total_trades ?? summary?.trades ?? '—';
+    el.innerHTML = [
+        metric('Return', `${Number(ret).toFixed(2)}%`, ret >= 0),
+        metric('Sharpe', sharpe === '—' ? '—' : Number(sharpe).toFixed(2)),
+        metric('Max DD', dd === '—' ? '—' : `${Number(dd).toFixed(2)}%`, Number(dd) >= 0),
+        metric('Win rate', wr === '—' ? '—' : `${Number(wr).toFixed(1)}%`),
+        metric('Trades', trades),
+        metric('Final', summary?.final_value != null ? `₹${Number(summary.final_value).toLocaleString()}` : '—'),
+    ].join('');
+}
+
+function metric(label, value, positive) {
+    let cls = '';
+    if (typeof positive === 'boolean') cls = positive ? 'pos' : 'neg';
+    return `<div class="metric-card"><div class="label">${label}</div><div class="value ${cls}">${value}</div></div>`;
+}
+
+function renderTrades(tbody, trades) {
+    tbody.innerHTML = (trades || []).slice(0, 40).map(t => `
+        <tr>
+            <td>${escapeHtml(t.entry_date || '')}</td>
+            <td>${escapeHtml(t.exit_date || '')}</td>
+            <td>${escapeHtml(t.side || '')}</td>
+            <td class="${(t.pnl || t.pnl_percent || 0) >= 0 ? 'pos' : 'neg'}">
+                ${t.pnl != null ? `₹${Number(t.pnl).toFixed(2)}` : ''}
+                ${t.pnl_percent != null ? ` (${Number(t.pnl_percent).toFixed(2)}%)` : ''}
+            </td>
+        </tr>
+    `).join('') || '<tr><td colspan="4">No trades</td></tr>';
+}
+
+function lineChart(canvas, labels, values, existing, color = '#2bbf9a') {
+    if (existing) existing.destroy();
+    return new Chart(canvas, {
+        type: 'line',
+        data: {
+            labels,
+            datasets: [{
+                data: values,
+                borderColor: color,
+                backgroundColor: color + '22',
+                fill: true,
+                tension: 0.2,
+                pointRadius: 0,
+            }],
+        },
+        options: {
+            plugins: { legend: { display: false } },
+            scales: {
+                x: { ticks: { maxTicksLimit: 6, color: '#8b9bb0' }, grid: { color: '#2a354255' } },
+                y: { ticks: { color: '#8b9bb0' }, grid: { color: '#2a354255' } },
+            },
+        },
+    });
+}
+
+function setSpec(spec, meta = {}) {
+    state.currentSpec = spec;
+    $('specPreview').textContent = JSON.stringify(spec, null, 2);
+    $('specExplanation').textContent = meta.explanation || '';
+    $('specWarnings').innerHTML = (meta.warnings || []).map(w => `<li>${escapeHtml(w)}</li>`).join('');
+    if (meta.llm_disclosure) {
+        $('specWarnings').innerHTML += `<li class="muted">${escapeHtml(meta.llm_disclosure)}</li>`;
+    }
+    const ready = !!spec;
+    $('studioBacktestBtn').disabled = !ready;
+    $('studioSaveBtn').disabled = !ready;
+    $('studioPaperBtn').disabled = !ready;
+    $('paperStartBtn').disabled = !ready;
+}
+
+/* Navigation */
+document.querySelectorAll('.nav-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+        document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+        btn.classList.add('active');
+        $(`view-${btn.dataset.view}`).classList.add('active');
+        if (btn.dataset.view === 'library') loadLibrary();
+    });
+});
+
+/* Auth */
+function refreshAuthUI() {
+    $('authStatus').textContent = state.user ? state.user.display_name || state.user.email : 'Guest';
+    $('authToggleBtn').textContent = state.user ? 'Sign out' : 'Sign in';
+}
+
+async function loadMe() {
+    if (!state.token) return;
+    try {
+        const data = await api('/api/auth/me');
+        state.user = data.user;
+    } catch {
+        state.token = null;
+        localStorage.removeItem('at_token');
+        state.user = null;
+    }
+    refreshAuthUI();
+}
+
+$('authToggleBtn').addEventListener('click', () => {
+    if (state.user) {
+        state.token = null;
+        state.user = null;
+        localStorage.removeItem('at_token');
+        refreshAuthUI();
+        return;
+    }
+    state.authMode = 'login';
+    $('authTitle').textContent = 'Sign in';
+    $('authNameWrap').classList.add('hidden');
+    $('authError').textContent = '';
+    $('authModal').classList.remove('hidden');
+});
+$('authCloseBtn').addEventListener('click', () => $('authModal').classList.add('hidden'));
+$('authModeBtn').addEventListener('click', () => {
+    state.authMode = state.authMode === 'login' ? 'register' : 'login';
+    $('authTitle').textContent = state.authMode === 'login' ? 'Sign in' : 'Create account';
+    $('authNameWrap').classList.toggle('hidden', state.authMode === 'login');
+    $('authModeBtn').textContent = state.authMode === 'login' ? 'Need an account?' : 'Have an account?';
+});
+$('authSubmitBtn').addEventListener('click', async () => {
+    try {
+        setLoading(true);
+        const body = {
+            email: $('authEmail').value,
+            password: $('authPassword').value,
+            display_name: $('authName').value,
+        };
+        const path = state.authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+        const data = await api(path, { method: 'POST', body: JSON.stringify(body) });
+        state.token = data.token;
+        state.user = data.user;
+        localStorage.setItem('at_token', state.token);
+        $('authModal').classList.add('hidden');
+        refreshAuthUI();
+    } catch (e) {
+        $('authError').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+});
+
+/* Studio */
+$('compileBtn').addEventListener('click', async () => {
+    try {
+        setLoading(true);
+        state.nlText = $('nlInput').value;
+        const data = await api('/api/strategies/compile-nl', {
+            method: 'POST',
+            body: JSON.stringify({
+                text: state.nlText,
+                // LLM spend requires sign-in; guests always get the rule-based compiler.
+                use_llm: !!state.token,
+            }),
+        });
+        setSpec(data.spec, data);
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
+
+$('studioBacktestBtn').addEventListener('click', async () => {
+    if (!state.currentSpec) return;
+    try {
+        setLoading(true);
+        const data = await api('/api/backtest/dsl', {
+            method: 'POST',
+            body: JSON.stringify({ spec: state.currentSpec, initial_capital: 100000 }),
+        });
+        showMetrics($('studioMetrics'), data.summary, data.metrics);
+        renderTrades($('studioTrades'), data.trades);
+        const labels = (data.equity_curve || []).map(p => p.date);
+        const values = (data.equity_curve || []).map(p => p.equity);
+        state.studioChart = lineChart($('studioEquityChart'), labels, values, state.studioChart);
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
+
+$('studioSaveBtn').addEventListener('click', async () => {
+    if (!state.token) {
+        $('authToggleBtn').click();
+        return;
+    }
+    try {
+        setLoading(true);
+        await api('/api/strategies', {
+            method: 'POST',
+            body: JSON.stringify({
+                spec: state.currentSpec,
+                natural_language: state.nlText || $('nlInput').value,
+                source: 'nl',
+                is_public: $('sharePublic').checked,
+            }),
+        });
+        alert('Strategy saved');
+        loadLibrary();
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
+
+$('studioPaperBtn').addEventListener('click', () => {
+    document.querySelector('[data-view="paper"]').click();
+    $('paperStartBtn').click();
+});
+
+/* Library */
+async function loadLibrary() {
+    try {
+        const data = await api('/api/library');
+        const items = [...(data.builtin || []), ...(data.mine || []), ...(data.community || [])];
+        $('libraryGrid').innerHTML = items.map(item => `
+            <article class="strategy-card">
+                <h3>${escapeHtml(item.name)}</h3>
+                <div class="tags">${(item.tags || []).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('')}</div>
+                <p class="muted">${escapeHtml(item.description || '')}</p>
+                <div class="row-actions">
+                    <button class="btn-secondary" data-use="${escapeHtml(encodeURIComponent(JSON.stringify(item)))}">Use</button>
+                    <button class="btn-primary" data-bt="${escapeHtml(encodeURIComponent(JSON.stringify(item)))}">Backtest</button>
+                </div>
+            </article>
+        `).join('');
+
+        $('libraryGrid').querySelectorAll('[data-use]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const item = JSON.parse(decodeURIComponent(btn.dataset.use));
+                setSpec(item.spec, { explanation: item.description });
+                document.querySelector('[data-view="studio"]').click();
+            });
+        });
+        $('libraryGrid').querySelectorAll('[data-bt]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const item = JSON.parse(decodeURIComponent(btn.dataset.bt));
+                setSpec(item.spec, { explanation: item.description });
+                document.querySelector('[data-view="studio"]').click();
+                $('studioBacktestBtn').click();
+            });
+        });
+    } catch (e) {
+        $('libraryGrid').innerHTML = `<p class="muted">${escapeHtml(e.message)}</p>`;
+    }
+}
+
+/* Classic backtest (preserved) */
+const backtestForm = $('backtestForm');
+const csvUpload = $('csvUpload');
+const uploadBtn = $('uploadBtn');
+const rsiPeriodSlider = $('rsiPeriod');
+
+if (rsiPeriodSlider) {
+    rsiPeriodSlider.addEventListener('input', e => { $('rsiPeriodValue').textContent = e.target.value; });
+}
+if (csvUpload) {
+    csvUpload.addEventListener('change', () => {
+        $('fileName').textContent = csvUpload.files[0]?.name || 'Upload CSV (optional)';
+        uploadBtn.disabled = !csvUpload.files.length;
+    });
+}
+if (uploadBtn) {
+    uploadBtn.addEventListener('click', async () => {
+        if (!csvUpload.files.length) return;
+        const fd = new FormData();
+        fd.append('file', csvUpload.files[0]);
+        setLoading(true);
+        try {
+            const headers = {};
+            if (state.token) headers.Authorization = `Bearer ${state.token}`;
+            const res = await fetch(`${API_BASE}/api/upload`, {
+                method: 'POST',
+                body: fd,
+                headers,
+                credentials: 'same-origin',
+            });
+            const data = await res.json();
+            if (!data.success) throw new Error(data.error || 'Upload failed');
+            $('uploadStatus').textContent = `Using: ${data.data_info.filename} (${data.data_info.rows} rows)`;
+        } catch (e) {
+            alert(e.message);
+        } finally {
+            setLoading(false);
+        }
+    });
+}
+if (backtestForm) {
+    backtestForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(backtestForm);
+        const params = Object.fromEntries(fd.entries());
+        params.commission = parseFloat(params.commission) / 100;
+        params.initial_capital = parseFloat(params.initial_capital);
+        params.fast_period = parseInt(params.fast_period, 10);
+        params.slow_period = parseInt(params.slow_period, 10);
+        params.rsi_period = parseInt(params.rsi_period, 10);
+        setLoading(true);
+        try {
+            const data = await api('/api/run-backtest', { method: 'POST', body: JSON.stringify(params) });
+            showMetrics($('classicMetrics'), data.summary, data.metrics);
+            const tbody = $('tradesTableBody');
+            tbody.innerHTML = (data.trades || []).slice(0, 50).map(t => `
+                <tr>
+                    <td>${escapeHtml(t.entry_date)}</td><td>${escapeHtml(t.exit_date)}</td><td>${escapeHtml(t.side)}</td>
+                    <td class="${t.pnl_percent >= 0 ? 'pos' : 'neg'}">${Number(t.pnl_percent).toFixed(2)}%</td>
+                </tr>`).join('');
+            const labels = (data.equity_curve || []).map(p => p.date);
+            const values = (data.equity_curve || []).map(p => p.equity);
+            state.equityChart = lineChart($('equityChart'), labels, values, state.equityChart);
+            const ddLabels = (data.drawdown || []).map(p => p.date);
+            const ddValues = (data.drawdown || []).map(p => p.drawdown_pct);
+            state.drawdownChart = lineChart($('drawdownChart'), ddLabels, ddValues, state.drawdownChart, '#e36d6d');
+        } catch (err) {
+            alert(err.message);
+        } finally {
+            setLoading(false);
+        }
+    });
+}
+
+/* Paper */
+function renderPaper(session) {
+    showMetrics($('paperMetrics'), {
+        total_return_pct: session.return_pct,
+        final_value: session.equity,
+    }, { trades: { total_trades: (session.fills || []).length, win_rate: 0 } });
+    $('paperLog').textContent = JSON.stringify({
+        id: session.id,
+        status: session.status,
+        bar_index: session.bar_index,
+        total_bars: session.total_bars,
+        position: session.position,
+    }, null, 2);
+    $('paperFills').innerHTML = (session.fills || []).slice().reverse().slice(0, 40).map(f => `
+        <tr>
+            <td>${escapeHtml(f.date || '')}</td>
+            <td>${escapeHtml(f.action || '')}</td>
+            <td>${f.close != null ? Number(f.close).toFixed(2) : ''}</td>
+            <td>${f.equity != null ? Number(f.equity).toFixed(2) : ''}</td>
+        </tr>
+    `).join('') || '<tr><td colspan="4">No fills yet</td></tr>';
+    const curve = session.equity_curve || [];
+    state.paperChart = lineChart(
+        $('paperEquityChart'),
+        curve.map(p => p.date),
+        curve.map(p => p.equity),
+        state.paperChart,
+        '#e8b84a'
+    );
+    const active = session.status === 'active';
+    $('paperStepBtn').disabled = !active;
+    $('paperStep10Btn').disabled = !active;
+    $('paperRunBtn').disabled = !active;
+    $('paperStopBtn').disabled = !active;
+}
+
+$('paperStartBtn').addEventListener('click', async () => {
+    if (!state.token) {
+        $('authToggleBtn').click();
+        return;
+    }
+    if (!state.currentSpec) {
+        alert('Compile or select a strategy Spec first');
+        return;
+    }
+    try {
+        setLoading(true);
+        if (state.paperTimer) {
+            clearInterval(state.paperTimer);
+            state.paperTimer = null;
+        }
+        const data = await api('/api/paper/start', {
+            method: 'POST',
+            body: JSON.stringify({ spec: state.currentSpec, initial_capital: 100000 }),
+        });
+        state.paperSessionId = data.session.id;
+        renderPaper(data.session);
+    } catch (e) {
+        alert(e.message);
+    } finally {
+        setLoading(false);
+    }
+});
+
+async function paperStep(bars) {
+    if (!state.paperSessionId) return;
+    const data = await api(`/api/paper/${state.paperSessionId}/step`, {
+        method: 'POST',
+        body: JSON.stringify({ bars }),
+    });
+    renderPaper(data.session);
+    if (data.session.status !== 'active' && state.paperTimer) {
+        clearInterval(state.paperTimer);
+        state.paperTimer = null;
+    }
+}
+
+$('paperStepBtn').addEventListener('click', async () => {
+    try { await paperStep(1); } catch (e) { alert(e.message); }
+});
+$('paperStep10Btn').addEventListener('click', async () => {
+    try { setLoading(true); await paperStep(10); } catch (e) { alert(e.message); } finally { setLoading(false); }
+});
+$('paperRunBtn').addEventListener('click', () => {
+    if (state.paperTimer) return;
+    state.paperTimer = setInterval(async () => {
+        try { await paperStep(5); } catch (e) {
+            clearInterval(state.paperTimer);
+            state.paperTimer = null;
+            alert(e.message);
+        }
+    }, 700);
+});
+$('paperStopBtn').addEventListener('click', async () => {
+    if (state.paperTimer) {
+        clearInterval(state.paperTimer);
+        state.paperTimer = null;
+    }
+    if (!state.paperSessionId) return;
+    try {
+        const data = await api(`/api/paper/${state.paperSessionId}/stop`, { method: 'POST', body: '{}' });
+        renderPaper(data.session);
+    } catch (e) {
+        alert(e.message);
+    }
+});
+
+document.addEventListener('DOMContentLoaded', async () => {
+    await loadMe();
+    refreshAuthUI();
+    // Seed a default example Spec so paper/backtest buttons can work after compile
+    $('nlInput').value = 'Buy BANKNIFTY when RSI is below 30 and price is above VWAP. Exit when RSI is above 65 or stop-loss hits 1.5%.';
+});

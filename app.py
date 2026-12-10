@@ -1,9 +1,8 @@
-"""Top-level Flask entrypoint for Grok Build / Vercel.
+"""Top-level Flask entrypoint for Grok Build / Vercel."""
 
-Hosts that scan the project root (or miss ``[tool.vercel] entrypoint``)
-resolve ``app`` here. ``main.py`` also re-exports the same object.
-"""
+from src.api_server import app as _flask_app
 
-from src.api_server import app
+# Explicit assignment so host AST detectors resolve a top-level `app`.
+app = _flask_app
 
 __all__ = ["app"]

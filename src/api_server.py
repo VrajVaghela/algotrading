@@ -21,8 +21,12 @@ from .backtest_engine import run_backtest, BacktestResult
 from .performance import calculate_metrics, metrics_to_dict, PerformanceAnalyzer
 
 
+# Prefer public/ (Vercel static convention) then frontend/ for local + publish packs.
+_ROOT = Path(__file__).resolve().parents[1]
+_STATIC = _ROOT / "public" if (_ROOT / "public" / "index.html").is_file() else _ROOT / "frontend"
+
 # Initialize Flask app
-app = Flask(__name__, static_folder='../frontend')
+app = Flask(__name__, static_folder=str(_STATIC))
 # Grok Build / Vercel terminate TLS; honor X-Forwarded-* so secure cookies work.
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))

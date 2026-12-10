@@ -9,8 +9,8 @@ __pycache__/
 data/
 uploads/
 *.db
-.brsi_out.txt
-.brsi_results.txt
+brsi_out.txt
+brsi_results.txt
 macd_out.txt
 macd_results.txt
 vwap_out.txt
@@ -21,4 +21,3 @@ docs/
 tests/
 scripts/
 *.csv
-!requirements.txt
