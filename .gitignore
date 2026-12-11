@@ -4,8 +4,23 @@ __pycache__/
 venv/
 .env
 data/
-uploads/uploaded_data.csv
+uploads/*
+!uploads/.gitkeep
 *.db
 .DS_Store
 .pytest_cache/
 __pycache__/
+
+# Bulky market dumps — keep out of publish packs (app uses sample/excel fallback)
+Equity_1min/
+futures_1_day/
+*.xlsx
+*.zip
+.pglite/
+brsi_*.txt
+macd_*.txt
+vwap_*.txt
+results.txt
+test_output.txt
+reproduce_*.csv
+reproduce_*.py

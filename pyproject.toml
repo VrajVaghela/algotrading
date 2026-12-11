@@ -1,0 +1,20 @@
+[project]
+name = "algotrader-studio"
+version = "0.1.0"
+description = "India-first algorithmic trading studio: NL strategies, DSL backtests, paper trading"
+requires-python = ">=3.11"
+dependencies = [
+  "pandas",
+  "numpy",
+  "flask",
+  "flask-cors",
+  "openpyxl",
+  "SQLAlchemy",
+  "PyJWT",
+  "Werkzeug",
+  "psycopg2-binary",
+]
+
+[tool.vercel]
+# Conventional app.py + explicit entrypoint (also re-exported from main.py).
+entrypoint = "app:app"

@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime
-from pathlib import Path
-from typing import Generator, Optional
+from typing import Generator
 
 from sqlalchemy import (
     Boolean,
@@ -21,21 +19,25 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
+from .paths import resolve_database_url, writable_data_dir
+
 Base = declarative_base()
 
-_DEFAULT_DB = Path(__file__).resolve().parents[2] / "data" / "algotrading.db"
-DATABASE_URL = os.environ.get("DATABASE_URL", f"sqlite:///{_DEFAULT_DB}")
+DATABASE_URL = resolve_database_url()
+_IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
+# create_engine does not open a connection until first use / create_all.
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {},
+    connect_args={"check_same_thread": False} if _IS_SQLITE else {},
+    pool_pre_ping=not _IS_SQLITE,
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 @event.listens_for(engine, "connect")
 def _set_sqlite_pragma(dbapi_connection, connection_record):
-    if DATABASE_URL.startswith("sqlite"):
+    if _IS_SQLITE:
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
@@ -106,8 +108,8 @@ class PaperSession(Base):
 
 
 def init_db() -> None:
-    if DATABASE_URL.startswith("sqlite"):
-        Path(_DEFAULT_DB).parent.mkdir(parents=True, exist_ok=True)
+    if _IS_SQLITE:
+        writable_data_dir()  # ensure parent exists
     Base.metadata.create_all(bind=engine)
 
 

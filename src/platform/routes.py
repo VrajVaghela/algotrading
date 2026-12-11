@@ -13,8 +13,12 @@ from .db import BacktestRun, PaperSession, StrategyRecord, get_session, init_db
 from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validate_spec
 from .dsl_strategy import DSLStrategy
 from .library import builtin_strategies, get_builtin
-from .nl import compile_natural_language
+from .nl import MAX_NL_CHARS, compile_natural_language
 from .paper import session_to_dict, start_paper_session, step_paper_session
+from .sanitize import sanitize_text
+
+MAX_PAPER_BARS_PER_STEP = 100
+MAX_LIBRARY_PUBLIC = 50
 
 platform_bp = Blueprint("platform", __name__, url_prefix="/api")
 
@@ -55,14 +59,30 @@ def optional_auth(fn):
     return wrapper
 
 
-@platform_bp.record_once
-def on_load(state):
+_db_ready = False
+
+
+def ensure_db() -> None:
+    """Create tables lazily so import/build does not require a live DB."""
+    global _db_ready
+    if _db_ready:
+        return
     init_db()
+    _db_ready = True
+
+
+@platform_bp.before_app_request
+def _ensure_db_before_request():
+    ensure_db()
 
 
 @platform_bp.route("/auth/register", methods=["POST"])
 @with_db
 def api_register():
+    from .rate_limit import AUTH_LIMITER, client_key
+
+    if not AUTH_LIMITER.allow(f"register:{client_key()}"):
+        return jsonify({"success": False, "error": "Too many attempts; try again shortly."}), 429
     data = request.json or {}
     try:
         user = register_user(
@@ -75,11 +95,17 @@ def api_register():
         return jsonify({"success": True, "token": token, "user": user_to_dict(user)})
     except ValueError as e:
         return jsonify({"success": False, "error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Registration failed: {e}"}), 500
 
 
 @platform_bp.route("/auth/login", methods=["POST"])
 @with_db
 def api_login():
+    from .rate_limit import AUTH_LIMITER, client_key
+
+    if not AUTH_LIMITER.allow(f"login:{client_key()}"):
+        return jsonify({"success": False, "error": "Too many attempts; try again shortly."}), 429
     data = request.json or {}
     try:
         user = authenticate(g.db, data.get("email", ""), data.get("password", ""))
@@ -87,6 +113,8 @@ def api_login():
         return jsonify({"success": True, "token": token, "user": user_to_dict(user)})
     except ValueError as e:
         return jsonify({"success": False, "error": str(e)}), 401
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Login failed: {e}"}), 500
 
 
 @platform_bp.route("/auth/me", methods=["GET"])
@@ -104,7 +132,7 @@ def api_library():
         g.db.query(StrategyRecord)
         .filter(StrategyRecord.is_public.is_(True))
         .order_by(StrategyRecord.updated_at.desc())
-        .limit(50)
+        .limit(MAX_LIBRARY_PUBLIC)
         .all()
     )
     for r in rows:
@@ -112,13 +140,13 @@ def api_library():
             {
                 "id": f"user_{r.id}",
                 "db_id": r.id,
-                "name": r.name,
-                "description": r.description,
+                "name": sanitize_text(r.name, 120),
+                "description": sanitize_text(r.description, 1000),
                 "tags": ["community"],
                 "source": "user",
                 "is_public": True,
                 "spec": r.spec(),
-                "natural_language": r.natural_language,
+                "natural_language": sanitize_text(r.natural_language, MAX_NL_CHARS),
             }
         )
     mine = []
@@ -127,19 +155,20 @@ def api_library():
             g.db.query(StrategyRecord)
             .filter_by(user_id=g.user.id)
             .order_by(StrategyRecord.updated_at.desc())
+            .limit(100)
             .all()
         ):
             mine.append(
                 {
                     "id": f"user_{r.id}",
                     "db_id": r.id,
-                    "name": r.name,
-                    "description": r.description,
+                    "name": sanitize_text(r.name, 120),
+                    "description": sanitize_text(r.description, 1000),
                     "tags": ["mine"],
                     "source": r.source,
                     "is_public": r.is_public,
                     "spec": r.spec(),
-                    "natural_language": r.natural_language,
+                    "natural_language": sanitize_text(r.natural_language, MAX_NL_CHARS),
                 }
             )
     return jsonify({"success": True, "builtin": builtins, "community": public_user, "mine": mine})
@@ -150,7 +179,14 @@ def api_library():
 def api_compile_nl():
     data = request.json or {}
     text = data.get("text") or data.get("natural_language") or ""
-    use_llm = bool(data.get("use_llm", True))
+    want_llm = bool(data.get("use_llm", False))
+    # LLM calls spend provider credits — require a signed-in user.
+    if want_llm and not g.user:
+        return jsonify({
+            "success": False,
+            "error": "Sign in required to use LLM refinement. Rule-based compile works without it.",
+        }), 401
+    use_llm = want_llm and bool(g.user)
     try:
         result = compile_natural_language(text, use_llm=use_llm)
         if data.get("include_python_stub"):
@@ -182,11 +218,11 @@ def api_save_strategy():
 
     rec = StrategyRecord(
         user_id=g.user.id,
-        name=data.get("name") or spec.get("name") or "Untitled",
-        description=data.get("description") or humanize_spec(spec),
-        source=data.get("source") or "dsl",
+        name=sanitize_text(data.get("name") or spec.get("name") or "Untitled", 120),
+        description=sanitize_text(data.get("description") or humanize_spec(spec), 1000),
+        source=sanitize_text(data.get("source") or "dsl", 32),
         spec_json=json.dumps(spec),
-        natural_language=data.get("natural_language"),
+        natural_language=sanitize_text(data.get("natural_language"), MAX_NL_CHARS) or None,
         is_public=bool(data.get("is_public", False)),
     )
     g.db.add(rec)
@@ -251,11 +287,17 @@ def _resolve_spec(db: Session, data: dict, user=None) -> dict:
 @optional_auth
 def api_backtest_dsl():
     """Run backtest for a DSL Spec using shared engine."""
+    from .rate_limit import BACKTEST_LIMITER, client_key
+
     # Import lazily to avoid circular imports with api_server helpers
     from ..api_server import get_data, serialize_backtest_result
     from ..backtest_engine import run_backtest
     from ..data_loader import DataLoader
     from ..performance import calculate_metrics
+
+    scope = f"user:{g.user.id}" if g.user else f"ip:{client_key()}"
+    if not BACKTEST_LIMITER.allow(f"dsl:{scope}"):
+        return jsonify({"success": False, "error": "Too many backtests; try again shortly."}), 429
 
     data = request.json or {}
     try:
@@ -327,7 +369,7 @@ def api_paper_step(session_id: int):
     if not session:
         return jsonify({"success": False, "error": "Session not found"}), 404
     data = request.json or {}
-    bars = int(data.get("bars", 1))
+    bars = max(1, min(int(data.get("bars", 1)), MAX_PAPER_BARS_PER_STEP))
     try:
         payload = step_paper_session(g.db, session, get_data(), bars=bars)
         return jsonify({"success": True, "session": payload})

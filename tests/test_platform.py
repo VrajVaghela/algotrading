@@ -1,6 +1,7 @@
 """Platform Phase 1 tests: DSL, NL, auth, paper."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 import os
 os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/test.db"
+os.environ["JWT_SECRET"] = "unit-test-jwt-secret-not-for-production"
 
 from src.platform.db import init_db, get_session, User, StrategyRecord
 from src.platform.dsl import validate_spec, DSLValidationError, default_spec
@@ -66,6 +68,40 @@ class TestDSLStrategy(unittest.TestCase):
             result = run_backtest(df, strategy, initial_capital=100000)
             self.assertGreater(len(result.equity_curve), 0)
             self.assertEqual(result.strategy_name, item["spec"]["name"])
+
+
+class TestPathsAndEntrypoint(unittest.TestCase):
+    def test_normalize_postgres_url(self):
+        from src.platform.paths import normalize_database_url
+
+        self.assertEqual(
+            normalize_database_url("postgres://u:p@h/db"),
+            "postgresql+psycopg2://u:p@h/db",
+        )
+        self.assertEqual(
+            normalize_database_url("postgresql://u:p@h/db"),
+            "postgresql+psycopg2://u:p@h/db",
+        )
+
+    def test_uploads_outside_project_tree(self):
+        from src.platform.paths import project_root, writable_uploads_dir
+
+        uploads = writable_uploads_dir().resolve()
+        root = project_root().resolve()
+        self.assertFalse(str(uploads).startswith(str(root) + os.sep) or uploads == root)
+
+    def test_flask_entrypoint(self):
+        import app as app_module
+        import main
+        from app import app as root_app
+        from src.api_server import app as flask_app
+
+        self.assertIs(root_app, flask_app)
+        self.assertIs(app_module.app, flask_app)
+        self.assertIs(main.app, flask_app)
+        self.assertTrue(hasattr(flask_app, "route"))
+        rules = {str(r) for r in flask_app.url_map.iter_rules()}
+        self.assertTrue(any("/api/auth/register" in r for r in rules))
 
 
 class TestAuthAndPaper(unittest.TestCase):
