@@ -1,0 +1,316 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-10T18:45:00.000Z",
+  "title": "Design System: AlgoTrader Studio",
+  "extensions": {
+    "colorMeta": {
+      "pin": {
+        "role": "primary",
+        "displayName": "Survey Pin",
+        "canonical": "#a8461f",
+        "tonalRamp": ["#261b16", "#431d0e", "#602d18", "#7d3d24", "#9a4c2c", "#b7552e", "#d55e2e", "#f2642c"]
+      },
+      "pin-hover": {
+        "role": "primary",
+        "displayName": "Pin Hover",
+        "canonical": "#8f3b18",
+        "tonalRamp": ["#261b16", "#431d0e", "#602d18", "#7d3d24", "#8f3b18", "#b7552e", "#d55e2e", "#f2642c"]
+      },
+      "pin-soft": {
+        "role": "primary",
+        "displayName": "Pin Soft",
+        "canonical": "rgba(168, 70, 31, 0.14)",
+        "tonalRamp": ["#261b16", "#431d0e", "#602d18", "#7d3d24", "#9a4c2c", "#b7552e", "#d55e2e", "#f2642c"]
+      },
+      "olive": {
+        "role": "secondary",
+        "displayName": "Olive Chrome",
+        "canonical": "#3f5a32",
+        "tonalRamp": ["#1b2616", "#304326", "#466039", "#5c7d4d", "#729a5e", "#85b76d", "#97d57a", "#a9f286"]
+      },
+      "olive-deep": {
+        "role": "secondary",
+        "displayName": "Olive Deep",
+        "canonical": "#2f4426",
+        "tonalRamp": ["#1b2616", "#2f4326", "#456039", "#5b7d4d", "#719a5f", "#84b76d", "#96d57b", "#a7f287"]
+      },
+      "olive-soft": {
+        "role": "secondary",
+        "displayName": "Olive Soft",
+        "canonical": "#d5e0cf",
+        "tonalRamp": ["#1b2616", "#304326", "#466039", "#5c7d4d", "#729a5e", "#85b76d", "#97d57a", "#d5e0cf"]
+      },
+      "olive-ink": {
+        "role": "neutral",
+        "displayName": "Olive Ink",
+        "canonical": "#f4f7f2",
+        "tonalRamp": ["#1b2616", "#304326", "#466039", "#5c7d4d", "#85b76d", "#c5d4c0", "#e2ebe0", "#f4f7f2"]
+      },
+      "contour": {
+        "role": "tertiary",
+        "displayName": "Contour Blue",
+        "canonical": "#2f4a6e",
+        "tonalRamp": ["#161d26", "#1e2e43", "#2d4360", "#3e597d", "#4d6e9a", "#5780b7", "#6092d5", "#67a2f2"]
+      },
+      "contour-soft": {
+        "role": "tertiary",
+        "displayName": "Contour Soft",
+        "canonical": "rgba(47, 74, 110, 0.14)",
+        "tonalRamp": ["#161d26", "#1e2e43", "#2d4360", "#3e597d", "#4d6e9a", "#5780b7", "#6092d5", "#67a2f2"]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Map Paper",
+        "canonical": "#e6ebe6",
+        "tonalRamp": ["#252625", "#424342", "#5e605e", "#7b7d7b", "#979a97", "#b4b7b4", "#d0d5d0", "#edf2ed"]
+      },
+      "paper-elev": {
+        "role": "neutral",
+        "displayName": "Elevated Sheet",
+        "canonical": "#f3f6f3",
+        "tonalRamp": ["#252625", "#424342", "#5e605e", "#7b7d7b", "#979a97", "#b4b7b4", "#d0d5d0", "#f3f6f3"]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#1b2b24",
+        "tonalRamp": ["#182620", "#2b4338", "#3f6052", "#547d6b", "#689a84", "#79b79c", "#89d5b3", "#98f2ca"]
+      },
+      "ink-soft": {
+        "role": "neutral",
+        "displayName": "Ink Soft",
+        "canonical": "#3d5248",
+        "tonalRamp": ["#182620", "#2b4338", "#3f6052", "#547d6b", "#689a84", "#79b79c", "#89d5b3", "#98f2ca"]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "#3f5349",
+        "tonalRamp": ["#182620", "#2b4338", "#3f6052", "#547d6b", "#689a84", "#79b79c", "#89d5b3", "#98f2ca"]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Line",
+        "canonical": "#b7c4bb",
+        "tonalRamp": ["#232624", "#3f4340", "#5a605c", "#767d78", "#919a94", "#acb7b0", "#c7d5cb", "#e2f2e7"]
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Line Strong",
+        "canonical": "#8fa093",
+        "tonalRamp": ["#232624", "#3f4340", "#5a605c", "#767d78", "#8fa093", "#acb7b0", "#c7d5cb", "#e2f2e7"]
+      },
+      "surface-white": {
+        "role": "neutral",
+        "displayName": "Surface White",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#252625", "#424342", "#5e605e", "#7b7d7b", "#979a97", "#b4b7b4", "#d0d5d0", "#ffffff"]
+      },
+      "spec-ink": {
+        "role": "neutral",
+        "displayName": "Spec Ink",
+        "canonical": "#d7e4db",
+        "tonalRamp": ["#182620", "#2b4338", "#3f6052", "#547d6b", "#689a84", "#89d5b3", "#d7e4db", "#edf5ef"]
+      },
+      "ok": {
+        "role": "neutral",
+        "displayName": "Ok",
+        "canonical": "#2f6b45",
+        "tonalRamp": ["#16261c", "#1f432c", "#2f6041", "#407d56", "#4f9a6a", "#59b77c", "#62d58c", "#6af29c"]
+      },
+      "danger": {
+        "role": "neutral",
+        "displayName": "Danger",
+        "canonical": "#a63d2f",
+        "tonalRamp": ["#261816", "#431a15", "#602821", "#7d382f", "#9a453a", "#b74d3f", "#d55442", "#f25944"]
+      },
+      "warn": {
+        "role": "neutral",
+        "displayName": "Warn",
+        "canonical": "#9a6b1f",
+        "tonalRamp": ["#262016", "#432f0f", "#60451a", "#7d5c26", "#9a712f", "#b78431", "#d59632", "#f2a830"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Brand name in the olive header." },
+      "headline": { "displayName": "Headline", "purpose": "Panel titles across Studio, Library, Classic, Paper." },
+      "title": { "displayName": "Title", "purpose": "Library strategy card titles." },
+      "body": { "displayName": "Body", "purpose": "Workspace copy and muted support lines." },
+      "label": { "displayName": "Label", "purpose": "Uppercase form and metric labels." },
+      "metric": { "displayName": "Metric", "purpose": "Survey cell numerals with tabular figures." },
+      "mono": { "displayName": "Mono", "purpose": "Spec JSON well and NL textarea." }
+    },
+    "shadows": [
+      {
+        "name": "instrument-lift",
+        "value": "0 10px 28px rgba(27, 43, 36, 0.10)",
+        "purpose": "Sticky topbar and auth modal card lift."
+      },
+      {
+        "name": "sheet-catchlight",
+        "value": "0 1px 0 rgba(255, 255, 255, 0.55) inset",
+        "purpose": "Inset highlight on work panels."
+      },
+      {
+        "name": "focus-pin",
+        "value": "0 0 0 3px rgba(196, 92, 42, 0.35)",
+        "purpose": "Shared focus-visible and field focus ring."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-button",
+        "value": "background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease",
+        "purpose": "Primary/secondary/ghost button state transitions."
+      },
+      {
+        "name": "flap",
+        "value": "0.45s cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Cascade update on metric values and trade rows."
+      },
+      {
+        "name": "chart-draw",
+        "value": "550ms easeOutQuart",
+        "purpose": "Contour equity chart reveal; disabled under prefers-reduced-motion."
+      },
+      {
+        "name": "spin",
+        "value": "0.75s linear infinite",
+        "purpose": "Loading spinner rotation."
+      }
+    ],
+    "breakpoints": [
+      { "name": "stack", "value": "960px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Survey-pin vermillion CTA for Compile and other primary actions.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">Compile to Spec</button>",
+      "css": ".ds-btn-primary { background: var(--pin, #a8461f); color: #fff; padding: 0.6rem 0.95rem; font-family: var(--font, Barlow, sans-serif); font-weight: 600; border: 1px solid transparent; border-radius: 6px; cursor: pointer; transition: background 0.15s ease, transform 0.12s ease; } .ds-btn-primary:hover:not(:disabled) { background: #8f3b18; } .ds-btn-primary:active:not(:disabled) { transform: translateY(1px); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(196, 92, 42, 0.35); } .ds-btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "White sheet button for Backtest, Save, Upload.",
+      "html": "<button class=\"ds-btn-secondary\" type=\"button\">Backtest Spec</button>",
+      "css": ".ds-btn-secondary { background: #fff; color: var(--ink, #1b2b24); padding: 0.6rem 0.95rem; font-family: var(--font, Barlow, sans-serif); font-weight: 600; border: 1px solid var(--line-strong, #8fa093); border-radius: 6px; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease; } .ds-btn-secondary:hover:not(:disabled) { border-color: var(--contour, #2f4a6e); color: var(--contour, #2f4a6e); } .ds-btn-secondary:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(196, 92, 42, 0.35); }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Low-emphasis action for tertiary and auth controls.",
+      "html": "<button class=\"ds-btn-ghost\" type=\"button\">Sign in</button>",
+      "css": ".ds-btn-ghost { background: transparent; color: var(--ink-soft, #3d5248); padding: 0.6rem 0.95rem; font-family: var(--font, Barlow, sans-serif); font-weight: 600; border: 1px solid var(--line, #b7c4bb); border-radius: 6px; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease; } .ds-btn-ghost:hover { border-color: var(--line-strong, #8fa093); color: var(--ink, #1b2b24); } .ds-btn-ghost:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(196, 92, 42, 0.35); }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "White field with strong line stroke and contour focus.",
+      "html": "<label class=\"ds-field\"><span class=\"ds-field-label\">Email</span><input class=\"ds-input\" type=\"email\" placeholder=\"you@example.com\"></label>",
+      "css": ".ds-field { display: block; } .ds-field-label { display: block; font-size: 0.8rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-soft, #3d5248); font-family: var(--font, Barlow, sans-serif); } .ds-input { width: 100%; margin-top: 0.25rem; background: #fff; color: var(--ink, #1b2b24); border: 1px solid var(--line-strong, #8fa093); border-radius: 6px; padding: 0.65rem 0.75rem; font: inherit; caret-color: var(--pin, #a8461f); } .ds-input:focus { border-color: var(--contour, #2f4a6e); box-shadow: 0 0 0 3px rgba(196, 92, 42, 0.35); outline: none; }"
+    },
+    {
+      "name": "Top Nav Tabs",
+      "kind": "nav",
+      "refersTo": "nav-tab-active",
+      "description": "Olive-chrome tabs with vermillion diamond pin on the active view.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Primary\"><button type=\"button\" class=\"ds-nav-tab\">Library</button><button type=\"button\" class=\"ds-nav-tab is-active\">Studio</button><button type=\"button\" class=\"ds-nav-tab\">Paper</button></nav>",
+      "css": ".ds-nav { display: flex; gap: 0.15rem; background: var(--olive, #3f5a32); padding: 0.5rem; } .ds-nav-tab { position: relative; background: transparent; border: none; color: rgba(244, 247, 242, 0.78); padding: 0.55rem 0.85rem; border-radius: 6px; font-family: var(--font, Barlow, sans-serif); font-weight: 500; cursor: pointer; } .ds-nav-tab:hover { color: #fff; background: rgba(255, 255, 255, 0.08); } .ds-nav-tab.is-active { color: #fff; background: rgba(0, 0, 0, 0.18); font-weight: 600; } .ds-nav-tab.is-active::after { content: \"\"; position: absolute; left: 50%; bottom: 0.2rem; width: 8px; height: 8px; transform: translateX(-50%); background: var(--pin, #a8461f); clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%); } .ds-nav-tab:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(196, 92, 42, 0.35); }"
+    },
+    {
+      "name": "Strategy Tag",
+      "kind": "chip",
+      "refersTo": "tag",
+      "description": "Contour-outlined Library strategy tag.",
+      "html": "<span class=\"ds-tag\">RSI</span>",
+      "css": ".ds-tag { display: inline-block; font-size: 0.7rem; font-weight: 600; color: var(--contour, #2f4a6e); border: 1px solid rgba(47, 74, 110, 0.3); border-radius: 3px; padding: 0.12rem 0.45rem; letter-spacing: 0.02em; font-family: var(--font, Barlow, sans-serif); }"
+    },
+    {
+      "name": "Work Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "Elevated map-paper work container for NL/Spec or Results.",
+      "html": "<section class=\"ds-panel\"><h2 class=\"ds-panel-title\">Results</h2><p class=\"ds-panel-muted\">Metrics and contour equity after a backtest.</p></section>",
+      "css": ".ds-panel { background: var(--paper-elev, #f3f6f3); border: 1px solid var(--line, #b7c4bb); border-radius: 6px; padding: 1.5rem 1.5rem 1rem; box-shadow: 0 1px 0 rgba(255, 255, 255, 0.55) inset; color: var(--ink, #1b2b24); font-family: var(--font, Barlow, sans-serif); } .ds-panel-title { margin: 0 0 0.5rem; font-family: var(--font-display, \"Barlow Semi Condensed\", sans-serif); font-size: 1.35rem; font-weight: 650; letter-spacing: 0.01em; } .ds-panel-muted { color: var(--muted, #3f5349); font-size: 0.95rem; margin: 0; max-width: 62ch; }"
+    },
+    {
+      "name": "Metric Survey Cell",
+      "kind": "custom",
+      "refersTo": "metric-card",
+      "description": "Square survey tile for backtest metrics with cascade flap.",
+      "html": "<div class=\"ds-metric\"><div class=\"ds-metric-label\">Sharpe</div><div class=\"ds-metric-value pos\">1.42</div></div>",
+      "css": ".ds-metric { background: #fff; border: 1px solid var(--line, #b7c4bb); border-top: 1px solid var(--contour, #2f4a6e); border-radius: 0; padding: 0.65rem 0.7rem; } .ds-metric-label { color: var(--muted, #3f5349); font-size: 0.7rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; font-family: var(--font, Barlow, sans-serif); } .ds-metric-value { font-family: var(--font-display, \"Barlow Semi Condensed\", sans-serif); font-size: 1.25rem; font-weight: 650; margin-top: 0.15rem; font-variant-numeric: tabular-nums; } .ds-metric-value.pos { color: var(--ok, #2f6b45); } .ds-metric-value.neg { color: var(--danger, #a63d2f); } @keyframes ds-flap { 0% { opacity: 0.35; transform: translateY(0.35em); filter: blur(1px); } 100% { opacity: 1; transform: none; filter: none; } } .ds-metric.cascade .ds-metric-value { animation: ds-flap 0.45s cubic-bezier(0.16, 1, 0.3, 1); }"
+    },
+    {
+      "name": "Auth Card",
+      "kind": "card",
+      "refersTo": "auth-card",
+      "description": "Square elevated sign-in sheet with olive top rule.",
+      "html": "<div class=\"ds-auth-card\"><h2 class=\"ds-auth-title\">Sign in</h2><button class=\"ds-btn-primary\" type=\"button\">Continue</button></div>",
+      "css": ".ds-auth-card { width: min(420px, 92vw); background: var(--paper-elev, #f3f6f3); border: 1px solid var(--line, #b7c4bb); border-top: 4px solid var(--olive, #3f5a32); border-radius: 0; padding: 1.5rem; box-shadow: 0 10px 28px rgba(27, 43, 36, 0.10); font-family: var(--font, Barlow, sans-serif); color: var(--ink, #1b2b24); } .ds-auth-title { margin: 0 0 1rem; font-family: var(--font-display, \"Barlow Semi Condensed\", sans-serif); font-weight: 650; } .ds-btn-primary { background: var(--pin, #a8461f); color: #fff; padding: 0.6rem 0.95rem; font-weight: 600; border: 1px solid transparent; border-radius: 6px; cursor: pointer; } .ds-btn-primary:hover { background: #8f3b18; } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(196, 92, 42, 0.35); }"
+    },
+    {
+      "name": "Spec Ink Well",
+      "kind": "custom",
+      "refersTo": "panel",
+      "description": "Dark inspectable Strategy Spec JSON well.",
+      "html": "<pre class=\"ds-spec-box\">{\n  \"symbol\": \"BANKNIFTY\",\n  \"rules\": []\n}</pre>",
+      "css": ".ds-spec-box { background: #1b2b24; color: #d7e4db; border: 1px solid var(--olive-deep, #2f4426); border-radius: 6px; padding: 0.9rem; overflow: auto; max-height: 280px; font-family: var(--mono, \"Barlow Semi Condensed\", ui-monospace, monospace); font-size: 0.82rem; line-height: 1.45; font-variant-numeric: tabular-nums; margin: 0; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Survey Contour Desk",
+    "overview": "AlgoTrader Studio’s Operate shell reads as a working survey desk, not a dashboard costume. Cool cartographic paper carries a quiet contour-blue hairline grid; a committed olive header band holds brand and wayfinding; vermillion appears only as the survey pin and pressable primary actions. Equity and related series are drawn as surveyed relief—stroke-led isolines and a true curve—never as decorative topography wallpaper.\n\nDensity stays desk-session calm: two work columns on Studio, shared chrome across Studio / Library / Classic / Paper, panels with hairline borders and restrained elevation. The system rejects teal glass, glow stacks, and AI-dashboard chrome; map metaphor serves encoding and wayfinding, not wilderness decoration.",
+    "keyCharacteristics": [
+      "Cool map-paper ground with 48px contour-blue hairline ticks",
+      "Olive committed header chrome with diamond survey-pin brand mark",
+      "Vermillion reserved for active-tab pin and primary buttons",
+      "Barlow + Barlow Semi Condensed; tabular metric numerals",
+      "Contour-blue equity isolines as the signature Results move",
+      "Soft 6px corners on chrome; square metric survey cells and auth card"
+    ],
+    "rules": [
+      {
+        "name": "The Survey Pin Rule",
+        "body": "Vermillion appears only on the active-tab pin and primary pressable actions—never as large fills, hero washes, or decorative accents.",
+        "section": "colors"
+      },
+      {
+        "name": "The Contour Encodes Rule",
+        "body": "Contour blue marks data relief (equity isolines, chart ticks, field focus)—it does not wallpaper the shell as a costume topo map.",
+        "section": "colors"
+      },
+      {
+        "name": "The Condensed Numerals Rule",
+        "body": "Metric values and Spec/NL work text use Barlow Semi Condensed with tabular numbers so scanned figures stay aligned like a survey sheet.",
+        "section": "typography"
+      },
+      {
+        "name": "The Restrained Elevation Rule",
+        "body": "One soft shadow for chrome/modal lift; panels stay hairline-edged sheets. No stacked glows or glass blur.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep the olive header committed across Studio, Library, Classic, and Paper.",
+      "Do reserve vermillion for the active survey pin and primary buttons.",
+      "Do encode equity as contour isolines + true curve on map-paper Results.",
+      "Do use Barlow Semi Condensed for brand, panel titles, and metric numerals with tabular figures.",
+      "Do prefer hairline borders and tonal sheet elevation over heavy shadows."
+    ],
+    "donts": [
+      "Don't dress the shell in teal glass, purple glow, or multi-layer neon dashboard chrome.",
+      "Don't use contour blue as full-bleed decorative topography unrelated to data or focus.",
+      "Don't scatter vermillion fills, badges, or promo chips outside pin + primary.",
+      "Don't round metric survey cells or the auth card—those stay square by system.",
+      "Don't invent capabilities (live brokerage, marketplace, SSO) in visual chrome the product does not ship."
+    ]
+  }
+}
