@@ -64,12 +64,31 @@ function showMetrics(el, summary, metrics) {
         metric('Trades', trades),
         metric('Final', summary?.final_value != null ? `₹${Number(summary.final_value).toLocaleString()}` : '—'),
     ].join('');
+    // Survey Contour raise: cascade cell updates like fixed flap cells
+    requestAnimationFrame(() => {
+        el.querySelectorAll('.metric-card').forEach((card, i) => {
+            card.style.animationDelay = `${i * 45}ms`;
+            card.classList.add('cascade');
+        });
+    });
 }
 
-function metric(label, value, positive) {
+function metric(label, value, positive, placeholder = false) {
     let cls = '';
     if (typeof positive === 'boolean') cls = positive ? 'pos' : 'neg';
-    return `<div class="metric-card"><div class="label">${label}</div><div class="value ${cls}">${value}</div></div>`;
+    const ph = placeholder ? ' is-placeholder' : '';
+    return `<div class="metric-card${ph}"><div class="label">${label}</div><div class="value ${cls}">${value}</div></div>`;
+}
+
+function showPlaceholderMetrics(el) {
+    el.innerHTML = [
+        metric('Return', '—.—%', false, true),
+        metric('Sharpe', '—.—', false, true),
+        metric('Max DD', '—.—%', false, true),
+        metric('Win rate', '—.—%', false, true),
+        metric('Trades', '—', false, true),
+        metric('Final', '₹—', false, true),
+    ].join('');
 }
 
 function renderTrades(tbody, trades) {
@@ -84,28 +103,85 @@ function renderTrades(tbody, trades) {
             </td>
         </tr>
     `).join('') || '<tr><td colspan="4">No trades</td></tr>';
+    requestAnimationFrame(() => {
+        tbody.querySelectorAll('tr').forEach((row, i) => {
+            row.style.animationDelay = `${i * 30}ms`;
+            row.classList.add('cascade');
+        });
+    });
 }
 
-function lineChart(canvas, labels, values, existing, color = '#2bbf9a') {
+function contourBands(values, color) {
+    if (!values?.length) return [];
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const span = Math.max(max - min, 1);
+    // Surveyed relief: stroke-led isolines + light ground fill under the true curve
+    const steps = [0.25, 0.5, 0.75];
+    const bands = steps.map((t, i) => {
+        const level = min + span * t;
+        return {
+            data: values.map(() => level),
+            borderColor: `${color}${['66', '88', 'aa'][i]}`,
+            backgroundColor: 'transparent',
+            fill: false,
+            tension: 0,
+            pointRadius: 0,
+            borderWidth: 1,
+            borderDash: [4, 4],
+        };
+    });
+    bands.push({
+        data: values,
+        borderColor: color,
+        backgroundColor: `${color}14`,
+        fill: true,
+        tension: 0,
+        pointRadius: 0,
+        borderWidth: 2.25,
+    });
+    return bands;
+}
+
+function revealContourChart(emptyId, canvas) {
+    const empty = emptyId ? $(emptyId) : null;
+    if (empty) empty.classList.add('hidden');
+    canvas.classList.remove('hidden');
+}
+
+function lineChart(canvas, labels, values, existing, color = '#2f4a6e') {
     if (existing) existing.destroy();
+    const datasets = values?.length > 2
+        ? contourBands(values, color)
+        : [{
+            data: values,
+            borderColor: color,
+            backgroundColor: 'transparent',
+            fill: false,
+            tension: 0,
+            pointRadius: 0,
+            borderWidth: 2,
+        }];
     return new Chart(canvas, {
         type: 'line',
-        data: {
-            labels,
-            datasets: [{
-                data: values,
-                borderColor: color,
-                backgroundColor: color + '22',
-                fill: true,
-                tension: 0.2,
-                pointRadius: 0,
-            }],
-        },
+        data: { labels, datasets },
         options: {
             plugins: { legend: { display: false } },
             scales: {
-                x: { ticks: { maxTicksLimit: 6, color: '#8b9bb0' }, grid: { color: '#2a354255' } },
-                y: { ticks: { color: '#8b9bb0' }, grid: { color: '#2a354255' } },
+                x: {
+                    ticks: { maxTicksLimit: 6, color: '#3f5349', font: { family: 'Barlow Semi Condensed', weight: '600' } },
+                    grid: { color: 'rgba(47, 74, 110, 0.08)' },
+                    border: { color: '#b7c4bb' },
+                },
+                y: {
+                    ticks: { color: '#3f5349', font: { family: 'Barlow Semi Condensed', weight: '600' } },
+                    grid: { color: 'rgba(47, 74, 110, 0.12)', lineWidth: 1 },
+                    border: { color: '#b7c4bb' },
+                },
+            },
+            animation: {
+                duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 550,
+                easing: 'easeOutQuart',
             },
         },
     });
@@ -232,6 +308,7 @@ $('studioBacktestBtn').addEventListener('click', async () => {
         renderTrades($('studioTrades'), data.trades);
         const labels = (data.equity_curve || []).map(p => p.date);
         const values = (data.equity_curve || []).map(p => p.equity);
+        revealContourChart('studioContourEmpty', $('studioEquityChart'));
         state.studioChart = lineChart($('studioEquityChart'), labels, values, state.studioChart);
     } catch (e) {
         alert(e.message);
@@ -372,7 +449,7 @@ if (backtestForm) {
             state.equityChart = lineChart($('equityChart'), labels, values, state.equityChart);
             const ddLabels = (data.drawdown || []).map(p => p.date);
             const ddValues = (data.drawdown || []).map(p => p.drawdown_pct);
-            state.drawdownChart = lineChart($('drawdownChart'), ddLabels, ddValues, state.drawdownChart, '#e36d6d');
+            state.drawdownChart = lineChart($('drawdownChart'), ddLabels, ddValues, state.drawdownChart, '#a63d2f');
         } catch (err) {
             alert(err.message);
         } finally {
@@ -402,13 +479,20 @@ function renderPaper(session) {
             <td>${f.equity != null ? Number(f.equity).toFixed(2) : ''}</td>
         </tr>
     `).join('') || '<tr><td colspan="4">No fills yet</td></tr>';
+    requestAnimationFrame(() => {
+        $('paperFills').querySelectorAll('tr').forEach((row, i) => {
+            row.style.animationDelay = `${i * 30}ms`;
+            row.classList.add('cascade');
+        });
+    });
     const curve = session.equity_curve || [];
+    $('paperEquityChart').classList.remove('hidden');
     state.paperChart = lineChart(
         $('paperEquityChart'),
         curve.map(p => p.date),
         curve.map(p => p.equity),
         state.paperChart,
-        '#e8b84a'
+        '#a8461f'
     );
     const active = session.status === 'active';
     $('paperStepBtn').disabled = !active;
@@ -491,6 +575,9 @@ $('paperStopBtn').addEventListener('click', async () => {
 document.addEventListener('DOMContentLoaded', async () => {
     await loadMe();
     refreshAuthUI();
+    showPlaceholderMetrics($('studioMetrics'));
+    showPlaceholderMetrics($('classicMetrics'));
+    showPlaceholderMetrics($('paperMetrics'));
     // Seed a default example Spec so paper/backtest buttons can work after compile
     $('nlInput').value = 'Buy BANKNIFTY when RSI is below 30 and price is above VWAP. Exit when RSI is above 65 or stop-loss hits 1.5%.';
 });
