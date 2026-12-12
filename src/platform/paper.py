@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from ..backtest_engine import BacktestEngine, Position
 from .db import PaperSession
 from .dsl_strategy import DSLStrategy
+from .risk import RiskConfig
 
 
 def _serialize_position(pos: Optional[Position]) -> Optional[dict]:
@@ -76,13 +77,17 @@ def step_paper_session(
     spec = json.loads(session.spec_json)
     strategy = DSLStrategy(spec=spec)
     signals_df = strategy.generate_signals(df.copy())
+    risk = RiskConfig.from_spec(spec)
 
     engine = BacktestEngine(
         initial_capital=session.initial_capital,
         commission=session.commission,
         slippage=session.slippage,
-        position_size=float((spec.get("sizing") or {}).get("value", 95)) / 100.0,
-        allow_short=bool((spec.get("constraints") or {}).get("allow_short", False)),
+        position_size=risk.position_size,
+        allow_short=risk.allow_short,
+        stop_loss_pct=risk.stop_loss_pct,
+        take_profit_pct=risk.take_profit_pct,
+        max_drawdown_pct=risk.max_drawdown_pct,
     )
 
     # Restore engine state from session

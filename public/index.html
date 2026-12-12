@@ -16,12 +16,13 @@
                 <div class="brand-mark" aria-hidden="true"></div>
                 <div>
                     <div class="brand-name">AlgoTrader Studio</div>
-                    <div class="brand-sub">India-first · NL → DSL · Backtest · Paper</div>
+                    <div class="brand-sub">India-first · NL → DSL · Research · Paper</div>
                 </div>
             </div>
             <nav class="nav-tabs" id="navTabs" aria-label="Primary">
                 <button type="button" class="nav-tab active" data-view="studio">Studio</button>
                 <button type="button" class="nav-tab" data-view="library">Library</button>
+                <button type="button" class="nav-tab" data-view="research">Research</button>
                 <button type="button" class="nav-tab" data-view="classic">Classic</button>
                 <button type="button" class="nav-tab" data-view="paper">Paper</button>
             </nav>
@@ -54,6 +55,11 @@
                     <p class="muted">Write in plain English. We compile a safe Strategy Spec you can edit, backtest, save, and paper trade.</p>
                     <label for="nlInput">Natural language</label>
                     <textarea id="nlInput" rows="6" placeholder="Buy BANKNIFTY when RSI is below 30 and price is above VWAP. Exit when RSI is above 65 or stop-loss hits 1.5%."></textarea>
+                    <div class="risk-grid">
+                        <label>Stop loss % <input type="number" id="riskStop" value="1.5" step="0.1"></label>
+                        <label>Take profit % <input type="number" id="riskTake" value="3" step="0.1"></label>
+                        <label>Max DD kill % <input type="number" id="riskMaxDd" value="25" step="0.5"></label>
+                    </div>
                     <div class="row-actions">
                         <button type="button" class="btn-primary" id="compileBtn">Compile to Spec</button>
                         <button type="button" class="btn-secondary" id="studioBacktestBtn" disabled>Backtest Spec</button>
@@ -92,8 +98,47 @@
             <section class="view" id="view-library">
                 <div class="panel full">
                     <h2>Unique strategies</h2>
-                    <p class="muted">Curated India-first recipes plus your saved and community strategies.</p>
+                    <p class="muted">Curated India-first recipes plus your saved and community strategies. Fork, like, and filter by tag.</p>
+                    <div class="row-actions">
+                        <input type="search" id="libraryQuery" placeholder="Search strategies…">
+                        <input type="text" id="libraryTag" placeholder="Tag filter e.g. rsi">
+                        <button type="button" class="btn-secondary" id="libraryRefreshBtn">Refresh</button>
+                    </div>
                     <div class="library-grid" id="libraryGrid"></div>
+                </div>
+            </section>
+
+            <!-- RESEARCH -->
+            <section class="view" id="view-research">
+                <div class="panel">
+                    <h2>Parameter search</h2>
+                    <p class="muted">Grid-search Spec indicator params. Uses the current Studio Spec.</p>
+                    <label>Param grid (JSON)
+                        <textarea id="optGrid" rows="4">{"rsi.period": [10, 14, 21]}</textarea>
+                    </label>
+                    <p class="muted">Keys like <code>rsi.period</code>, <code>fast_ma.period</code>, <code>slow_ma.period</code></p>
+                    <div class="row-actions">
+                        <button type="button" class="btn-primary" id="optimizeBtn">Run optimize</button>
+                        <button type="button" class="btn-secondary" id="walkForwardBtn">Walk-forward</button>
+                        <button type="button" class="btn-secondary" id="compareBtn">Compare top builtins</button>
+                    </div>
+                    <label>Watchlist symbols (comma-separated)
+                        <input type="text" id="watchSymbols" value="BANKNIFTY,NIFTY,FINNIFTY">
+                    </label>
+                    <div class="row-actions">
+                        <button type="button" class="btn-secondary" id="createWatchBtn">Save watchlist</button>
+                        <button type="button" class="btn-ghost" id="runWatchBtn">Run Spec on watchlist</button>
+                    </div>
+                    <pre class="spec-box" id="researchOut">Research output…</pre>
+                </div>
+                <div class="panel">
+                    <h2>Ranked results</h2>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Name / Params</th><th>Sharpe</th><th>Return %</th><th>Max DD</th><th>Trades</th></tr></thead>
+                            <tbody id="researchTable"></tbody>
+                        </table>
+                    </div>
                 </div>
             </section>
 
@@ -150,7 +195,29 @@
             <section class="view" id="view-paper">
                 <div class="panel">
                     <h2>Paper trading</h2>
-                    <p class="muted">Same DSL execution path as backtest, stepped through historical bars as a simulated live feed. Sign in required.</p>
+                    <p class="muted">Same DSL execution path as backtest. Use CSV replay or a live India market-data adapter (Yahoo delayed by default; Kite/Angel when credentials are set). Sign in required.</p>
+                    <div class="form-row paper-data-row">
+                        <label>
+                            Data source
+                            <select id="paperDataSource">
+                                <option value="csv">CSV / upload replay</option>
+                                <option value="live">Live India feed</option>
+                            </select>
+                        </label>
+                        <label>
+                            Symbol
+                            <input id="paperSymbol" type="text" value="RELIANCE" placeholder="NSE symbol e.g. RELIANCE">
+                        </label>
+                        <label>
+                            Provider
+                            <select id="paperProvider">
+                                <option value="auto">Auto</option>
+                                <option value="yahoo">Yahoo (free/delayed)</option>
+                                <option value="kite">Zerodha Kite</option>
+                                <option value="angel">Angel One</option>
+                            </select>
+                        </label>
+                    </div>
                     <div class="row-actions">
                         <button type="button" class="btn-primary" id="paperStartBtn">Start from current Spec</button>
                         <button type="button" class="btn-secondary" id="paperStepBtn" disabled>Step 1 bar</button>

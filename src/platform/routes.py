@@ -10,14 +10,25 @@ from flask import Blueprint, g, jsonify, request
 from sqlalchemy.orm import Session
 
 from .auth import authenticate, create_token, get_bearer_user, register_user, user_to_dict
-from .db import BacktestRun, PaperSession, StrategyRecord, get_session, init_db
+from .compare import compare_strategies
+from .db import (
+    BacktestRun,
+    PaperSession,
+    StrategyLike,
+    StrategyRecord,
+    Watchlist,
+    get_session,
+    init_db,
+)
 from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validate_spec
 from .dsl_strategy import DSLStrategy
-from .library import builtin_strategies, get_builtin
+from .library import builtin_strategies, filter_library, get_builtin
 from .nl import MAX_NL_CHARS, compile_natural_language
 from .marketdata.base import MarketDataError
 from .marketdata.service import MarketDataRequest, load_market_frame, provider_status
+from .optimize import run_grid_search, walk_forward
 from .paper import session_to_dict, start_paper_session, step_paper_session
+from .risk import RiskConfig, merge_risk_into_spec
 from .sanitize import sanitize_text
 
 MAX_PAPER_BARS_PER_STEP = 100
@@ -129,29 +140,40 @@ def api_me():
 @platform_bp.route("/library", methods=["GET"])
 @optional_auth
 def api_library():
-    builtins = builtin_strategies()
+    tag = request.args.get("tag")
+    q = request.args.get("q")
+    builtins = filter_library(builtin_strategies(), tag=tag, q=q)
+    # Attach like counts for builtins
+    for b in builtins:
+        likes = g.db.query(StrategyLike).filter_by(target_key=b["id"]).count()
+        b["likes"] = likes
+
     public_user = []
     rows = (
         g.db.query(StrategyRecord)
         .filter(StrategyRecord.is_public.is_(True))
-        .order_by(StrategyRecord.updated_at.desc())
+        .order_by(StrategyRecord.likes_count.desc(), StrategyRecord.updated_at.desc())
         .limit(MAX_LIBRARY_PUBLIC)
         .all()
     )
     for r in rows:
-        public_user.append(
-            {
-                "id": f"user_{r.id}",
-                "db_id": r.id,
-                "name": sanitize_text(r.name, 120),
-                "description": sanitize_text(r.description, 1000),
-                "tags": ["community"],
-                "source": "user",
-                "is_public": True,
-                "spec": r.spec(),
-                "natural_language": sanitize_text(r.natural_language, MAX_NL_CHARS),
-            }
-        )
+        tags = json.loads(r.tags_json or "[]") or ["community"]
+        item = {
+            "id": f"user_{r.id}",
+            "db_id": r.id,
+            "name": sanitize_text(r.name, 120),
+            "description": sanitize_text(r.description, 1000),
+            "tags": tags,
+            "source": "user",
+            "is_public": True,
+            "spec": r.spec(),
+            "natural_language": sanitize_text(r.natural_language, MAX_NL_CHARS),
+            "likes": r.likes_count or 0,
+            "forked_from": r.forked_from,
+        }
+        public_user.append(item)
+    public_user = filter_library(public_user, tag=tag, q=q)
+
     mine = []
     if g.user:
         for r in (
@@ -161,19 +183,23 @@ def api_library():
             .limit(100)
             .all()
         ):
+            tags = json.loads(r.tags_json or "[]") or ["mine"]
             mine.append(
                 {
                     "id": f"user_{r.id}",
                     "db_id": r.id,
                     "name": sanitize_text(r.name, 120),
                     "description": sanitize_text(r.description, 1000),
-                    "tags": ["mine"],
+                    "tags": tags,
                     "source": r.source,
                     "is_public": r.is_public,
                     "spec": r.spec(),
                     "natural_language": sanitize_text(r.natural_language, MAX_NL_CHARS),
+                    "likes": r.likes_count or 0,
+                    "forked_from": r.forked_from,
                 }
             )
+        mine = filter_library(mine, tag=tag, q=q)
     return jsonify({"success": True, "builtin": builtins, "community": public_user, "mine": mine})
 
 
@@ -219,6 +245,7 @@ def api_save_strategy():
     except DSLValidationError as e:
         return jsonify({"success": False, "errors": e.errors}), 400
 
+    tags = data.get("tags") or []
     rec = StrategyRecord(
         user_id=g.user.id,
         name=sanitize_text(data.get("name") or spec.get("name") or "Untitled", 120),
@@ -227,6 +254,8 @@ def api_save_strategy():
         spec_json=json.dumps(spec),
         natural_language=sanitize_text(data.get("natural_language"), MAX_NL_CHARS) or None,
         is_public=bool(data.get("is_public", False)),
+        tags_json=json.dumps(tags),
+        forked_from=data.get("forked_from"),
     )
     g.db.add(rec)
     g.db.commit()
@@ -352,11 +381,18 @@ def api_backtest_dsl():
     except (ValueError, DSLValidationError, KeyError, MarketDataError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
+    if data.get("risk"):
+        try:
+            spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
+        except DSLValidationError as e:
+            return jsonify({"success": False, "error": str(e), "errors": e.errors}), 400
+
     timeframe = DataLoader().detect_timeframe(df)
     strategy = DSLStrategy(spec=spec, data_timeframe=timeframe)
     initial_capital = float(data.get("initial_capital", 100000))
     commission = float(data.get("commission", 0.001))
-    result = run_backtest(df, strategy, initial_capital=initial_capital, commission=commission)
+    risk = RiskConfig.from_spec(spec)
+    result = run_backtest(df, strategy, initial_capital=initial_capital, commission=commission, risk=risk)
     metrics = calculate_metrics(result)
     payload = serialize_backtest_result(result, metrics, initial_capital)
 
@@ -463,3 +499,251 @@ def api_paper_stop(session_id: int):
     session.status = "stopped"
     g.db.commit()
     return jsonify({"success": True, "session": session_to_dict(session)})
+
+
+# --- Phase 2: research, watchlists, marketplace ---
+
+
+@platform_bp.route("/research/optimize", methods=["POST"])
+@optional_auth
+def api_optimize():
+    from ..api_server import get_data
+
+    data = request.json or {}
+    try:
+        spec = _resolve_spec(g.db, data, g.user)
+        if data.get("risk"):
+            spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
+        grid = data.get("param_grid") or {}
+        result = run_grid_search(
+            get_data(),
+            spec,
+            grid,
+            initial_capital=float(data.get("initial_capital", 100000)),
+            commission=float(data.get("commission", 0.001)),
+            objective=data.get("objective", "sharpe_ratio"),
+            max_candidates=int(data.get("max_candidates", 40)),
+        )
+        return jsonify({"success": True, **result})
+    except (ValueError, DSLValidationError, KeyError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@platform_bp.route("/research/walk-forward", methods=["POST"])
+@optional_auth
+def api_walk_forward():
+    from ..api_server import get_data
+
+    data = request.json or {}
+    try:
+        spec = _resolve_spec(g.db, data, g.user)
+        if data.get("risk"):
+            spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
+        result = walk_forward(
+            get_data(),
+            spec,
+            n_windows=int(data.get("n_windows", 4)),
+            train_ratio=float(data.get("train_ratio", 0.7)),
+            mode=data.get("mode", "rolling"),
+            param_grid=data.get("param_grid"),
+            initial_capital=float(data.get("initial_capital", 100000)),
+            commission=float(data.get("commission", 0.001)),
+            objective=data.get("objective", "sharpe_ratio"),
+        )
+        return jsonify({"success": True, **result})
+    except (ValueError, DSLValidationError, KeyError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@platform_bp.route("/research/compare", methods=["POST"])
+@optional_auth
+def api_compare():
+    from ..api_server import get_data
+
+    data = request.json or {}
+    items = data.get("strategies") or data.get("items") or []
+    if len(items) < 2:
+        return jsonify({"success": False, "error": "Provide at least 2 strategies to compare"}), 400
+    try:
+        result = compare_strategies(
+            get_data(),
+            items,
+            initial_capital=float(data.get("initial_capital", 100000)),
+            commission=float(data.get("commission", 0.001)),
+        )
+        return jsonify({"success": True, **result})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@platform_bp.route("/watchlists", methods=["GET"])
+@auth_required
+def api_watchlists():
+    rows = (
+        g.db.query(Watchlist)
+        .filter_by(user_id=g.user.id)
+        .order_by(Watchlist.updated_at.desc())
+        .all()
+    )
+    return jsonify({
+        "success": True,
+        "watchlists": [
+            {"id": w.id, "name": w.name, "symbols": w.symbols()}
+            for w in rows
+        ],
+    })
+
+
+@platform_bp.route("/watchlists", methods=["POST"])
+@auth_required
+def api_create_watchlist():
+    data = request.json or {}
+    name = (data.get("name") or "").strip() or "My Watchlist"
+    symbols = data.get("symbols") or ["BANKNIFTY", "NIFTY", "FINNIFTY"]
+    symbols = [str(s).upper().strip() for s in symbols if str(s).strip()]
+    wl = Watchlist(user_id=g.user.id, name=name, symbols_json=json.dumps(symbols))
+    g.db.add(wl)
+    g.db.commit()
+    g.db.refresh(wl)
+    return jsonify({"success": True, "watchlist": {"id": wl.id, "name": wl.name, "symbols": wl.symbols()}})
+
+
+@platform_bp.route("/watchlists/<int:watchlist_id>", methods=["PUT"])
+@auth_required
+def api_update_watchlist(watchlist_id: int):
+    wl = g.db.query(Watchlist).filter_by(id=watchlist_id, user_id=g.user.id).first()
+    if not wl:
+        return jsonify({"success": False, "error": "Not found"}), 404
+    data = request.json or {}
+    if data.get("name"):
+        wl.name = data["name"].strip()
+    if "symbols" in data:
+        symbols = [str(s).upper().strip() for s in (data.get("symbols") or []) if str(s).strip()]
+        wl.symbols_json = json.dumps(symbols)
+    g.db.commit()
+    return jsonify({"success": True, "watchlist": {"id": wl.id, "name": wl.name, "symbols": wl.symbols()}})
+
+
+@platform_bp.route("/watchlists/<int:watchlist_id>/run", methods=["POST"])
+@auth_required
+def api_watchlist_run(watchlist_id: int):
+    """Run Spec against each symbol label (metrics on shared loaded dataset tagged by symbol)."""
+    from ..api_server import get_data
+    from ..backtest_engine import run_backtest
+    from ..performance import calculate_metrics
+
+    wl = g.db.query(Watchlist).filter_by(id=watchlist_id, user_id=g.user.id).first()
+    if not wl:
+        return jsonify({"success": False, "error": "Not found"}), 404
+    data = request.json or {}
+    try:
+        spec = _resolve_spec(g.db, data, g.user)
+        if data.get("risk"):
+            spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
+    except (ValueError, DSLValidationError, KeyError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+    df = get_data()
+    risk = RiskConfig.from_spec(spec)
+    # Phase 2: single shared OHLC series; report per watchlist symbol as labeled runs
+    # (multi-file symbol routing lands with live/marketdata adapters in Phase 3)
+    base_result = run_backtest(
+        df,
+        DSLStrategy(spec=spec),
+        initial_capital=float(data.get("initial_capital", 100000)),
+        commission=float(data.get("commission", 0.001)),
+        risk=risk,
+    )
+    metrics = calculate_metrics(base_result)
+    per_symbol = []
+    for sym in wl.symbols():
+        per_symbol.append({
+            "symbol": sym,
+            "note": "Shared historical series until per-symbol feeds are connected",
+            "metrics": {
+                "total_return_pct": float(base_result.total_return_pct),
+                "sharpe_ratio": float(metrics.sharpe_ratio or 0),
+                "max_drawdown_pct": float(metrics.max_drawdown_pct or 0),
+                "total_trades": int(metrics.total_trades),
+            },
+        })
+    return jsonify({
+        "success": True,
+        "watchlist_id": wl.id,
+        "spec_name": spec.get("name"),
+        "results": per_symbol,
+    })
+
+
+@platform_bp.route("/library/<path:target_id>/fork", methods=["POST"])
+@auth_required
+def api_fork_strategy(target_id: str):
+    data = request.json or {}
+    try:
+        if target_id.startswith("user_"):
+            sid = int(target_id.split("_", 1)[1])
+            src = g.db.query(StrategyRecord).filter_by(id=sid).first()
+            if not src or (src.user_id != g.user.id and not src.is_public):
+                return jsonify({"success": False, "error": "Not found"}), 404
+            spec = src.spec()
+            name = data.get("name") or f"{src.name} (fork)"
+            desc = src.description
+            nl = src.natural_language
+            tags = json.loads(src.tags_json or "[]")
+        else:
+            item = get_builtin(target_id)
+            spec = item["spec"]
+            name = data.get("name") or f"{item['name']} (fork)"
+            desc = item.get("description")
+            nl = None
+            tags = list(item.get("tags") or [])
+        rec = StrategyRecord(
+            user_id=g.user.id,
+            name=name,
+            description=desc or humanize_spec(spec),
+            source="fork",
+            spec_json=json.dumps(spec),
+            natural_language=nl,
+            is_public=False,
+            tags_json=json.dumps(tags),
+            forked_from=target_id,
+        )
+        g.db.add(rec)
+        g.db.commit()
+        g.db.refresh(rec)
+        return jsonify({
+            "success": True,
+            "strategy": {
+                "id": rec.id,
+                "name": rec.name,
+                "spec": spec,
+                "forked_from": target_id,
+            },
+        })
+    except (KeyError, ValueError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@platform_bp.route("/library/<path:target_id>/like", methods=["POST"])
+@auth_required
+def api_like_strategy(target_id: str):
+    existing = (
+        g.db.query(StrategyLike)
+        .filter_by(user_id=g.user.id, target_key=target_id)
+        .first()
+    )
+    if existing:
+        return jsonify({"success": True, "liked": True, "already": True})
+
+    g.db.add(StrategyLike(user_id=g.user.id, target_key=target_id))
+    if target_id.startswith("user_"):
+        try:
+            sid = int(target_id.split("_", 1)[1])
+            rec = g.db.query(StrategyRecord).filter_by(id=sid).first()
+            if rec:
+                rec.likes_count = (rec.likes_count or 0) + 1
+        except ValueError:
+            pass
+    g.db.commit()
+    likes = g.db.query(StrategyLike).filter_by(target_key=target_id).count()
+    return jsonify({"success": True, "liked": True, "likes": likes})

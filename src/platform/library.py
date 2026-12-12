@@ -127,6 +127,8 @@ def builtin_strategies() -> List[Dict[str, Any]]:
         item["spec"] = validate_spec(item["spec"])
         item["source"] = "builtin"
         item["is_public"] = True
+        item["likes"] = item.get("likes", 0)
+        item["forks"] = item.get("forks", 0)
     return catalog
 
 
@@ -135,3 +137,18 @@ def get_builtin(strategy_id: str) -> Dict[str, Any]:
         if item["id"] == strategy_id:
             return item
     raise KeyError(f"Unknown builtin strategy: {strategy_id}")
+
+
+def filter_library(items: List[Dict[str, Any]], tag: str = None, q: str = None) -> List[Dict[str, Any]]:
+    out = items
+    if tag:
+        tag_l = tag.lower()
+        out = [i for i in out if tag_l in [t.lower() for t in (i.get("tags") or [])]]
+    if q:
+        ql = q.lower()
+        out = [
+            i for i in out
+            if ql in (i.get("name") or "").lower()
+            or ql in (i.get("description") or "").lower()
+        ]
+    return out
