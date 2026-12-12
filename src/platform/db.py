@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     create_engine,
     event,
+    text,
 )
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
@@ -103,14 +104,34 @@ class PaperSession(Base):
     equity_json = Column(Text, default="[]")
     commission = Column(Float, default=0.001)
     slippage = Column(Float, default=0.0005)
+    # Market-data binding for the session (csv replay vs live India feed)
+    meta_json = Column(Text, default="{}")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def meta(self) -> dict:
+        try:
+            return json.loads(self.meta_json or "{}")
+        except json.JSONDecodeError:
+            return {}
+
+
+def _migrate_sqlite_columns() -> None:
+    """Add columns introduced after Phase 1 without wiping existing DBs."""
+    if not DATABASE_URL.startswith("sqlite"):
+        return
+    with engine.begin() as conn:
+        rows = conn.execute(text("PRAGMA table_info(paper_sessions)")).fetchall()
+        existing = {r[1] for r in rows}
+        if "meta_json" not in existing:
+            conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN meta_json TEXT DEFAULT '{}'"))
 
 
 def init_db() -> None:
     if _IS_SQLITE:
         writable_data_dir()  # ensure parent exists
     Base.metadata.create_all(bind=engine)
+    _migrate_sqlite_columns()
 
 
 def get_db() -> Generator[Session, None, None]:

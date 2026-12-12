@@ -34,8 +34,11 @@ def start_paper_session(
     initial_capital: float = 100000.0,
     commission: float = 0.001,
     slippage: float = 0.0005,
+    market_meta: Optional[Dict[str, Any]] = None,
 ) -> PaperSession:
     strategy = DSLStrategy(spec=spec)
+    meta = dict(market_meta or {})
+    meta.setdefault("bars_at_start", len(df))
     session = PaperSession(
         user_id=user_id,
         strategy_id=strategy_id,
@@ -51,6 +54,7 @@ def start_paper_session(
         equity_json="[]",
         commission=commission,
         slippage=slippage,
+        meta_json=json.dumps(meta),
     )
     db.add(session)
     db.commit()
@@ -63,6 +67,8 @@ def step_paper_session(
     session: PaperSession,
     df: pd.DataFrame,
     bars: int = 1,
+    *,
+    exhaust_completes: bool = True,
 ) -> Dict[str, Any]:
     if session.status != "active":
         raise ValueError(f"Session is {session.status}")
@@ -95,9 +101,12 @@ def step_paper_session(
     start = session.bar_index
     end = min(len(signals_df), start + max(1, bars))
     if start >= len(signals_df):
-        session.status = "completed"
-        db.commit()
-        return session_to_dict(session, total_bars=len(signals_df))
+        if exhaust_completes:
+            session.status = "completed"
+            db.commit()
+        out = session_to_dict(session, total_bars=len(signals_df))
+        out["waiting_for_bar"] = not exhaust_completes
+        return out
 
     for idx in range(start, end):
         row = signals_df.iloc[idx]
@@ -135,13 +144,14 @@ def step_paper_session(
         if traded:
             fills.append({**point, "action": traded, "position": _serialize_position(engine.position)})
 
-    session.bar_index = end
-    session.cash = engine.cash
-    session.equity = engine._calculate_equity(float(signals_df.iloc[end - 1]["close"]))
-    session.position_json = json.dumps(_serialize_position(engine.position))
-    session.fills_json = json.dumps(fills)
-    session.equity_json = json.dumps(equity_hist[-500:])  # cap storage
-    if end >= len(signals_df):
+    if end > start:
+        session.bar_index = end
+        session.cash = engine.cash
+        session.equity = engine._calculate_equity(float(signals_df.iloc[end - 1]["close"]))
+        session.position_json = json.dumps(_serialize_position(engine.position))
+        session.fills_json = json.dumps(fills)
+        session.equity_json = json.dumps(equity_hist[-500:])  # cap storage
+    if end >= len(signals_df) and exhaust_completes:
         # Flatten remaining position at end
         if engine.position is not None:
             last = signals_df.iloc[-1]
@@ -164,10 +174,14 @@ def step_paper_session(
         session.status = "completed"
     db.commit()
     db.refresh(session)
-    return session_to_dict(session, total_bars=len(signals_df))
+    out = session_to_dict(session, total_bars=len(signals_df))
+    if not exhaust_completes and session.bar_index >= len(signals_df):
+        out["waiting_for_bar"] = True
+    return out
 
 
 def session_to_dict(session: PaperSession, total_bars: Optional[int] = None) -> Dict[str, Any]:
+    meta = session.meta() if hasattr(session, "meta") else json.loads(session.meta_json or "{}")
     return {
         "id": session.id,
         "strategy_name": session.strategy_name,
@@ -182,5 +196,6 @@ def session_to_dict(session: PaperSession, total_bars: Optional[int] = None) -> 
         "position": json.loads(session.position_json or "null"),
         "fills": json.loads(session.fills_json or "[]")[-50:],
         "equity_curve": json.loads(session.equity_json or "[]")[-200:],
+        "market_data": meta,
         "created_at": session.created_at.isoformat() if session.created_at else None,
     }

@@ -7,3 +7,6 @@ SQLAlchemy
 PyJWT
 Werkzeug
 psycopg2-binary
+requests
+yfinance
+pyotp
