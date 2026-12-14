@@ -76,7 +76,8 @@ class BacktestEngine:
                  allow_short: bool = False,
                  stop_loss_pct: Optional[float] = None,
                  take_profit_pct: Optional[float] = None,
-                 max_drawdown_pct: Optional[float] = None):
+                 max_drawdown_pct: Optional[float] = None,
+                 share_sizer=None):
         """
         Initialize backtesting engine.
         
@@ -89,6 +90,7 @@ class BacktestEngine:
             stop_loss_pct: Close long if adverse move >= this % from entry
             take_profit_pct: Close long if favorable move >= this % from entry
             max_drawdown_pct: Flatten and halt new entries if equity DD from peak >= this %
+            share_sizer: Optional (equity, price, bar_iloc) -> shares for dynamic sizing
         """
         self.initial_capital = initial_capital
         self.commission = commission
@@ -98,6 +100,7 @@ class BacktestEngine:
         self.stop_loss_pct = stop_loss_pct
         self.take_profit_pct = take_profit_pct
         self.max_drawdown_pct = max_drawdown_pct
+        self.share_sizer = share_sizer
         
         # State
         self.cash = initial_capital
@@ -106,6 +109,7 @@ class BacktestEngine:
         self.equity_history: List[Dict] = []
         self.halted = False
         self.peak_equity = initial_capital
+        self._bar_iloc = 0
     
     def run(self, df: pd.DataFrame, strategy: BaseStrategy) -> BacktestResult:
         """
@@ -130,7 +134,8 @@ class BacktestEngine:
         signals_df = strategy.generate_signals(df.copy())
         
         # Iterate through each bar
-        for idx, row in signals_df.iterrows():
+        for bar_i, (idx, row) in enumerate(signals_df.iterrows()):
+            self._bar_iloc = bar_i
             date = row['date']
             close = row['close']
             signal = row['signal']
@@ -211,6 +216,7 @@ class BacktestEngine:
             'take_profit_pct': self.take_profit_pct,
             'max_drawdown_pct': self.max_drawdown_pct,
             'halted': self.halted,
+            'dynamic_sizing': self.share_sizer is not None,
         }
         
         return BacktestResult(
@@ -232,15 +238,28 @@ class BacktestEngine:
             entry_price = price * (1 + self.slippage)
         else:
             entry_price = price * (1 - self.slippage)
-        
-        # Calculate position size
-        available_capital = self.cash * self.position_size
-        commission_cost = available_capital * self.commission
-        capital_for_shares = available_capital - commission_cost
-        shares = capital_for_shares / entry_price
-        
-        # Deduct from cash
-        self.cash -= (shares * entry_price + commission_cost)
+
+        equity = self._calculate_equity(price)
+        if self.share_sizer is not None:
+            shares = float(self.share_sizer(equity, price, self._bar_iloc))
+            shares = max(0.0, shares)
+            # Cap by cash after commission so we never go negative
+            if entry_price > 0:
+                max_affordable = self.cash / (entry_price * (1 + self.commission))
+                shares = min(shares, max_affordable)
+            if shares <= 0:
+                return
+            commission_cost = shares * entry_price * self.commission
+            self.cash -= shares * entry_price + commission_cost
+        else:
+            # Percent-of-equity path
+            available_capital = self.cash * self.position_size
+            commission_cost = available_capital * self.commission
+            capital_for_shares = available_capital - commission_cost
+            shares = capital_for_shares / entry_price if entry_price > 0 else 0.0
+            if shares <= 0:
+                return
+            self.cash -= shares * entry_price + commission_cost
         
         # Create position
         self.position = Position(
@@ -326,12 +345,17 @@ def run_backtest(df: pd.DataFrame,
     Returns:
         BacktestResult
     """
+    share_sizer = None
     if risk is not None:
         position_size = getattr(risk, 'position_size', position_size)
         allow_short = getattr(risk, 'allow_short', allow_short)
         stop_loss_pct = getattr(risk, 'stop_loss_pct', stop_loss_pct)
         take_profit_pct = getattr(risk, 'take_profit_pct', take_profit_pct)
         max_drawdown_pct = getattr(risk, 'max_drawdown_pct', max_drawdown_pct)
+        if hasattr(risk, 'share_sizer'):
+            share_sizer = risk.share_sizer(df)
+        else:
+            share_sizer = getattr(risk, 'share_sizer_fn', None)
 
     engine = BacktestEngine(
         initial_capital=initial_capital,
@@ -342,5 +366,6 @@ def run_backtest(df: pd.DataFrame,
         stop_loss_pct=stop_loss_pct,
         take_profit_pct=take_profit_pct,
         max_drawdown_pct=max_drawdown_pct,
+        share_sizer=share_sizer,
     )
     return engine.run(df, strategy)
