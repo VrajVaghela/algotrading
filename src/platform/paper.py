@@ -88,6 +88,7 @@ def step_paper_session(
         stop_loss_pct=risk.stop_loss_pct,
         take_profit_pct=risk.take_profit_pct,
         max_drawdown_pct=risk.max_drawdown_pct,
+        share_sizer=risk.share_sizer(df),
     )
 
     # Restore engine state from session
@@ -114,6 +115,7 @@ def step_paper_session(
         return out
 
     for idx in range(start, end):
+        engine._bar_iloc = idx
         row = signals_df.iloc[idx]
         date = row["date"]
         close = float(row["close"])

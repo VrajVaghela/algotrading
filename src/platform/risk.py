@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
+
+import pandas as pd
+
+from .sizing import build_share_sizer, normalize_annual_vol
 
 
 @dataclass
@@ -12,23 +16,42 @@ class RiskConfig:
     take_profit_pct: Optional[float] = None
     max_drawdown_pct: Optional[float] = None
     position_size: float = 0.95
-    sizing_mode: str = "percent_equity"  # percent_equity | risk_percent | fixed_shares
+    sizing_mode: str = "percent_equity"  # percent_equity | risk_percent | fixed_shares | volatility_target
     sizing_value: float = 95.0
     allow_short: bool = False
+    atr_period: int = 14
+    atr_stop_mult: float = 2.0
+    max_leverage: float = 1.0
+    target_annual_vol: float = 0.20
 
     @classmethod
     def from_spec(cls, spec: Dict[str, Any]) -> "RiskConfig":
         constraints = spec.get("constraints") or {}
         sizing = spec.get("sizing") or {}
         mode = sizing.get("mode") or "percent_equity"
-        value = float(sizing.get("value", 95))
+        value = float(sizing.get("value", 95 if mode == "percent_equity" else (20 if mode == "volatility_target" else 1)))
+        atr_period = int(sizing.get("atr_period", 14))
+        atr_stop_mult = float(sizing.get("atr_stop_mult", 2.0))
+        max_leverage = float(sizing.get("max_leverage", 1.0))
+
         if mode == "percent_equity":
             pos = max(0.01, min(1.0, value / 100.0 if value > 1 else value))
+            target_vol = 0.20
+        elif mode == "volatility_target":
+            target_vol = normalize_annual_vol(value)
+            # Engine falls back to position_size only if sizer unavailable; keep modest
+            pos = min(1.0, max_leverage)
         elif mode == "risk_percent":
-            # Engine still uses fraction of equity; risk_% used when stop known
-            pos = max(0.01, min(1.0, (value * 2) / 100.0))  # coarse default exposure
+            # Dynamic share sizer; coarse fallback exposure for callers that only read position_size
+            pos = max(0.01, min(1.0, (value * 2) / 100.0 if value <= 50 else 0.5))
+            target_vol = 0.20
+        elif mode == "fixed_shares":
+            pos = 0.95
+            target_vol = 0.20
         else:
             pos = 0.95
+            target_vol = 0.20
+
         return cls(
             stop_loss_pct=_opt_float(constraints.get("stop_loss_pct")),
             take_profit_pct=_opt_float(constraints.get("take_profit_pct")),
@@ -37,6 +60,22 @@ class RiskConfig:
             sizing_mode=mode,
             sizing_value=value,
             allow_short=bool(constraints.get("allow_short", False)),
+            atr_period=atr_period,
+            atr_stop_mult=atr_stop_mult,
+            max_leverage=max_leverage,
+            target_annual_vol=target_vol,
+        )
+
+    def share_sizer(self, df: pd.DataFrame) -> Optional[Callable[[float, float, int], float]]:
+        """Bar-aware share calculator for dynamic sizing modes; None → percent equity."""
+        return build_share_sizer(
+            self.sizing_mode,
+            self.sizing_value,
+            df,
+            stop_loss_pct=self.stop_loss_pct,
+            atr_period=self.atr_period,
+            atr_stop_mult=self.atr_stop_mult,
+            max_leverage=self.max_leverage,
         )
 
 
@@ -61,6 +100,9 @@ def merge_risk_into_spec(spec: Dict[str, Any], risk: Dict[str, Any]) -> Dict[str
         sizing["mode"] = risk["sizing_mode"]
     if "sizing_value" in risk and risk["sizing_value"] is not None:
         sizing["value"] = risk["sizing_value"]
+    for key in ("atr_period", "atr_stop_mult", "max_leverage", "target_annual_vol"):
+        if key in risk and risk[key] is not None:
+            sizing[key] = risk[key]
     out["constraints"] = constraints
     out["sizing"] = sizing
     return out
