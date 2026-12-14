@@ -195,7 +195,35 @@
             <section class="view" id="view-paper">
                 <div class="panel">
                     <h2>Paper trading</h2>
-                    <p class="muted">Same DSL execution path as backtest. Use CSV replay or a live India market-data adapter (Yahoo delayed by default; Kite/Angel when credentials are set). Sign in required.</p>
+                    <p class="muted">Same DSL execution path as backtest. Paper (simulated fills) is the default. Live broker orders require server opt-in plus credentials — never hardcoded.</p>
+                    <div class="broker-status" id="brokerStatus" aria-live="polite">
+                        <span class="broker-status-dot" id="brokerStatusDot" data-state="unknown"></span>
+                        <span id="brokerStatusText">Checking broker connection…</span>
+                    </div>
+                    <div class="form-row paper-data-row">
+                        <label>
+                            Execution mode
+                            <select id="paperExecMode">
+                                <option value="paper" selected>Paper (simulated)</option>
+                                <option value="live">Live broker</option>
+                            </select>
+                        </label>
+                        <label>
+                            Broker
+                            <select id="paperBroker">
+                                <option value="auto">Auto</option>
+                                <option value="kite">Zerodha Kite</option>
+                                <option value="angel">Angel One</option>
+                            </select>
+                        </label>
+                        <label class="paper-confirm-live hidden" id="paperConfirmLiveWrap">
+                            Confirm live
+                            <span class="confirm-live-row">
+                                <input type="checkbox" id="paperConfirmLive">
+                                <span>I understand real orders will be placed</span>
+                            </span>
+                        </label>
+                    </div>
                     <div class="form-row paper-data-row">
                         <label>
                             Data source
@@ -209,7 +237,7 @@
                             <input id="paperSymbol" type="text" value="RELIANCE" placeholder="NSE symbol e.g. RELIANCE">
                         </label>
                         <label>
-                            Provider
+                            Market data
                             <select id="paperProvider">
                                 <option value="auto">Auto</option>
                                 <option value="yahoo">Yahoo (free/delayed)</option>
@@ -218,6 +246,7 @@
                             </select>
                         </label>
                     </div>
+                    <p class="live-warning hidden" id="paperLiveWarning">Live mode places real orders at your broker when the strategy signals. Paper remains available anytime — switch back to Paper to stay simulated.</p>
                     <div class="row-actions">
                         <button type="button" class="btn-primary" id="paperStartBtn">Start from current Spec</button>
                         <button type="button" class="btn-secondary" id="paperStepBtn" disabled>Step 1 bar</button>
