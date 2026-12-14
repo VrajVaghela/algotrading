@@ -504,7 +504,59 @@ if (backtestForm) {
     });
 }
 
-/* Paper */
+/* Paper / live broker */
+function syncPaperExecModeUI() {
+    const live = ($('paperExecMode')?.value || 'paper') === 'live';
+    $('paperConfirmLiveWrap')?.classList.toggle('hidden', !live);
+    $('paperLiveWarning')?.classList.toggle('hidden', !live);
+    if (!live && $('paperConfirmLive')) $('paperConfirmLive').checked = false;
+}
+
+function renderBrokerStatus(payload) {
+    const dot = $('brokerStatusDot');
+    const text = $('brokerStatusText');
+    if (!dot || !text) return;
+    const liveOn = !!payload.live_enabled;
+    const ready = (payload.brokers || []).filter(b => b.ready);
+    const selected = payload.selected_broker;
+    let stateName = 'paper';
+    let label = 'Execution: Paper (default). Live routing disabled on server.';
+    if (liveOn && ready.length) {
+        stateName = 'live-ready';
+        label = `Live ready via ${selected || ready.map(b => b.id).join('/')}. Paper still default until you opt in.`;
+    } else if (liveOn) {
+        stateName = 'warn';
+        label = 'BROKER_LIVE_ENABLED is on, but no broker credentials are configured.';
+    } else if (ready.length) {
+        stateName = 'creds';
+        label = `Credentials present (${ready.map(b => b.id).join(', ')}); set BROKER_LIVE_ENABLED=1 to allow live.`;
+    }
+    dot.dataset.state = stateName;
+    text.textContent = label;
+}
+
+async function refreshBrokerStatus() {
+    try {
+        const data = await api('/api/broker/status');
+        renderBrokerStatus(data);
+        return data;
+    } catch (e) {
+        const dot = $('brokerStatusDot');
+        const text = $('brokerStatusText');
+        if (dot) dot.dataset.state = 'error';
+        if (text) text.textContent = `Broker status unavailable: ${e.message}`;
+        return null;
+    }
+}
+
+$('paperExecMode')?.addEventListener('change', syncPaperExecModeUI);
+syncPaperExecModeUI();
+refreshBrokerStatus();
+
+document.querySelector('[data-view="paper"]')?.addEventListener('click', () => {
+    refreshBrokerStatus();
+});
+
 function renderPaper(session) {
     showMetrics($('paperMetrics'), {
         total_return_pct: session.return_pct,
@@ -513,16 +565,19 @@ function renderPaper(session) {
     $('paperLog').textContent = JSON.stringify({
         id: session.id,
         status: session.status,
+        execution_mode: session.execution_mode,
+        broker: session.broker,
         bar_index: session.bar_index,
         total_bars: session.total_bars,
         position: session.position,
         market_data: session.market_data,
         waiting_for_bar: session.waiting_for_bar,
+        broker_errors: session.broker_errors,
     }, null, 2);
     $('paperFills').innerHTML = (session.fills || []).slice().reverse().slice(0, 40).map(f => `
         <tr>
             <td>${escapeHtml(f.date || '')}</td>
-            <td>${escapeHtml(f.action || '')}</td>
+            <td>${escapeHtml(f.action || '')}${f.broker?.order_id ? ` · ${escapeHtml(f.broker.order_id)}` : ''}</td>
             <td>${f.close != null ? Number(f.close).toFixed(2) : ''}</td>
             <td>${f.equity != null ? Number(f.equity).toFixed(2) : ''}</td>
         </tr>
@@ -558,6 +613,12 @@ $('paperStartBtn').addEventListener('click', async () => {
         alert('Compile or select a strategy Spec first');
         return;
     }
+    const executionMode = $('paperExecMode')?.value || 'paper';
+    const confirmLive = !!$('paperConfirmLive')?.checked;
+    if (executionMode === 'live' && !confirmLive) {
+        alert('Check “I understand real orders will be placed” to start a live session.');
+        return;
+    }
     try {
         setLoading(true);
         if (state.paperTimer) {
@@ -569,6 +630,9 @@ $('paperStartBtn').addEventListener('click', async () => {
             body: JSON.stringify({
                 spec: applyRiskToSpec(state.currentSpec),
                 initial_capital: 100000,
+                execution_mode: executionMode,
+                confirm_live: confirmLive,
+                broker: $('paperBroker')?.value || 'auto',
                 data_source: $('paperDataSource')?.value || 'csv',
                 symbol: ($('paperSymbol')?.value || 'RELIANCE').trim(),
                 provider: $('paperProvider')?.value || 'auto',
@@ -578,6 +642,7 @@ $('paperStartBtn').addEventListener('click', async () => {
         });
         state.paperSessionId = data.session.id;
         renderPaper(data.session);
+        refreshBrokerStatus();
     } catch (e) {
         alert(e.message);
     } finally {

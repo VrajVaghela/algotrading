@@ -9,6 +9,7 @@ India-first algorithmic trading platform: describe strategies in natural languag
 - **Shared execution engine** for classic strategies, DSL backtests, and paper sessions
 - **Auth** (register/login JWT) with per-user strategies, runs, and paper accounts
 - **India market data adapters** — CSV replay, Yahoo (free/delayed), Zerodha Kite, Angel One
+- **Broker paper → live** — same DSL/paper session path; Zerodha/Angel orders only with explicit opt-in
 - **Risk controls** — stop-loss, take-profit, max-drawdown kill-switch
 - **Research** — parameter grid search, walk-forward validation, strategy compare, watchlists
 - **Library marketplace** — fork, like, and tag filters
@@ -76,6 +77,26 @@ Studio Paper view also exposes **Data source / Symbol / Provider** selectors. AP
 
 See `.env.example` and `docs/superpowers/specs/2026-12-10-india-live-marketdata.md`.
 
+## Broker execution (paper → live)
+
+Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.
+
+| Gate | Requirement |
+|------|-------------|
+| Default mode | `BROKER_EXECUTION_MODE=paper` (or unset) |
+| Server kill-switch | `BROKER_LIVE_ENABLED=1` |
+| Credentials | Kite and/or Angel env vars (same as market data) |
+| Session opt-in | `execution_mode=live` + `confirm_live=true` on start |
+
+```bash
+export BROKER_LIVE_ENABLED=1
+export BROKER_PROVIDER=kite   # or angel | auto
+export KITE_API_KEY=...
+export KITE_ACCESS_TOKEN=...
+```
+
+Studio **Paper** view shows execution mode, broker, connection status, and a confirm checkbox for live. See `docs/superpowers/specs/2026-12-15-broker-paper-to-live.md`.
+
 ## API highlights
 
 | Endpoint | Purpose |
@@ -84,7 +105,8 @@ See `.env.example` and `docs/superpowers/specs/2026-12-10-india-live-marketdata.
 | `POST /api/strategies/compile-nl` | NL → Spec |
 | `GET /api/library` | Builtin + community + mine |
 | `POST /api/backtest/dsl` | Backtest a Spec (CSV or live frame) |
-| `POST /api/paper/start` + `/step` | Paper trading session |
+| `POST /api/paper/start` + `/step` | Paper / live trading session |
+| `GET /api/broker/status` | Live routing readiness (no secret values) |
 | `GET /api/marketdata/providers` | Adapter readiness (no secret values) |
 | `GET\|POST /api/marketdata/ohlcv` | Normalized India OHLCV |
 | `POST /api/run-backtest` | Classic named strategies |
@@ -97,7 +119,7 @@ See `.env.example` and `docs/superpowers/specs/2026-12-10-india-live-marketdata.
 ## Tests
 
 ```bash
-python3 -m unittest tests.test_platform tests.test_marketdata tests.test_phase2 -v
+python3 -m unittest tests.test_platform tests.test_marketdata tests.test_phase2 tests.test_broker -v
 ```
 
 ## Design
@@ -105,3 +127,4 @@ python3 -m unittest tests.test_platform tests.test_marketdata tests.test_phase2 
 - Phase 1: `docs/superpowers/specs/2026-12-09-platform-phase1-design.md`
 - Phase 2: `docs/superpowers/specs/2026-12-10-platform-phase2-design.md`
 - Market data: `docs/superpowers/specs/2026-12-10-india-live-marketdata.md`
+- Broker paper→live: `docs/superpowers/specs/2026-12-15-broker-paper-to-live.md`

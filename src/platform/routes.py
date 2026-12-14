@@ -24,6 +24,9 @@ from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validat
 from .dsl_strategy import DSLStrategy
 from .library import builtin_strategies, filter_library, get_builtin
 from .nl import MAX_NL_CHARS, compile_natural_language
+from .broker.base import BrokerError
+from .broker.factory import choose_broker, require_live_allowed
+from .broker.service import broker_status
 from .marketdata.base import MarketDataError
 from .marketdata.service import MarketDataRequest, load_market_frame, provider_status
 from .optimize import run_grid_search, walk_forward
@@ -339,6 +342,13 @@ def api_marketdata_providers():
     return jsonify({"success": True, **provider_status()})
 
 
+@platform_bp.route("/broker/status", methods=["GET"])
+def api_broker_status():
+    """Paper/live readiness and broker credential presence (no secret values)."""
+    probe = str(request.args.get("probe") or "").lower() in ("1", "true", "yes")
+    return jsonify({"success": True, **broker_status(probe=probe)})
+
+
 @platform_bp.route("/marketdata/ohlcv", methods=["GET", "POST"])
 def api_marketdata_ohlcv():
     data = request.json if request.method == "POST" else (request.args.to_dict() or {})
@@ -419,11 +429,30 @@ def api_backtest_dsl():
 @auth_required
 def api_paper_start():
     data = request.json or {}
+    execution_mode = str(data.get("execution_mode") or "paper").strip().lower()
+    confirm_live = bool(data.get("confirm_live"))
+    broker_req = data.get("broker") or data.get("broker_provider")
     try:
+        require_live_allowed(execution_mode=execution_mode, confirm_live=confirm_live)
         spec = _resolve_spec(g.db, data, g.user)
         df, market_meta = _load_frame_for_request(data, spec=spec)
-    except (ValueError, DSLValidationError, KeyError, MarketDataError) as e:
+    except (ValueError, DSLValidationError, KeyError, MarketDataError, BrokerError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
+
+    market_meta = dict(market_meta or {})
+    market_meta["execution_mode"] = "live" if execution_mode == "live" else "paper"
+    if execution_mode == "live":
+        try:
+            resolved_broker = choose_broker(broker_req)
+        except BrokerError as e:
+            return jsonify({"success": False, "error": str(e)}), 400
+        market_meta["broker"] = resolved_broker
+        market_meta["resolved_broker"] = resolved_broker
+        market_meta["broker_product"] = str(data.get("broker_product") or "CNC").upper()
+        market_meta["confirm_live"] = True
+    else:
+        market_meta["broker"] = None
+        market_meta["resolved_broker"] = None
 
     session = start_paper_session(
         g.db,
@@ -464,7 +493,7 @@ def api_paper_step(session_id: int):
             exhaust_completes=not live,
         )
         return jsonify({"success": True, "session": payload})
-    except (ValueError, MarketDataError) as e:
+    except (ValueError, MarketDataError, BrokerError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
 
