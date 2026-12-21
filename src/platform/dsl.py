@@ -245,6 +245,8 @@ class {name}Strategy(DSLStrategy):
 
 def humanize_spec(spec: Dict[str, Any]) -> str:
     if "forecast" in spec:
+        if spec.get("execution", {}).get("execution_session") == "intraday_open_close":
+            return f"Simulated MIS at later bar closes. Exit before {spec['execution']['deadline']} IST."
         if spec["forecast"]["rules"][0]["type"] == "pair_spread":
             method = spec["forecast"]["rules"][0].get("params", {}).get("method", "ols")
             return f"Daily {method} spread. Joint legs, simulated borrow, {fill_timing(spec)} only."

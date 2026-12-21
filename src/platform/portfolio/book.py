@@ -42,7 +42,9 @@ class PortfolioBook:
         price = self.marks[s]
         qty = abs(delta)
         side = "BUY" if delta > 0 else "SELL"
-        fill = price * (1 + math.copysign(self.config.slippage + self.config.half_spread, delta))
+        execution = self.config.spec["execution"]
+        impact = execution.get("close_impact" if self.positions[s] else "open_impact", self.config.slippage)
+        fill = price * (1 + math.copysign(impact + self.config.half_spread, delta))
         if self.ledger:
             ledger = (
                 self.ledger
@@ -52,9 +54,7 @@ class PortfolioBook:
             costs = ledger.charge(side, fill, qty, day, s, isin=s)
         else:
             costs = {"commission": fill * qty * self.config.commission}
-        costs.update(
-            slippage=price * qty * self.config.slippage, half_spread=price * qty * self.config.half_spread
-        )
+        costs.update(slippage=price * qty * impact, half_spread=price * qty * self.config.half_spread)
         return fill, costs
 
     def batch(self, targets, day, leverage, *, freeze=False):
@@ -120,7 +120,9 @@ class PortfolioBook:
         state = self.state
         old = self.positions[s]
         price, costs = self.quote(s, delta, day, commit=True)
-        action = ("BUY" if delta > 0 else "SHORT") if old * delta >= 0 else ("COVER" if delta > 0 else "SELL")
+        action = (
+            ("BUY" if delta > 0 else "SHORT") if old * delta >= 0 else ("COVER" if delta > 0 else "SELL")
+        )
         qty = abs(delta)
         flow = -delta * self.marks[s] - sum(costs.values())
         state["cash"] += flow

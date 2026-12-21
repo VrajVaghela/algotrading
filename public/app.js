@@ -205,9 +205,22 @@ function setSpec(spec, meta = {}) {
     state.studioSheet = null;
     $('forecastCharts').hidden = true;
     $('forecastStatus').textContent = '';
+    const intraday = spec?.execution?.execution_session === 'intraday_open_close';
+    $('gapControls').hidden = !intraday;
+    for (const id of ['forecastWeights','forecastFdm','forecastCapital','forecastVol','estimateScalar']) {
+        $(id).disabled = intraday;
+    }
+    if (intraday) {
+        $('gapDeadline').value = spec.execution.deadline;
+        $('gapEntry').value = spec.execution.open_impact * 10000;
+        $('gapExit').value = spec.execution.close_impact * 10000;
+        $('gapBudget').value = spec.sizing.value <= 1 ? spec.sizing.value * 100 : spec.sizing.value;
+        $('gapShort').checked = !!spec.constraints.allow_short;
+        $('gapShort').disabled = spec.forecast.rules[0].type === 'buy_on_gap';
+    }
     if (spec?.forecast) {
         $('forecastSymbols').value = spec.universe.symbols.join(',');
-        if (spec.universe.symbols.length > 1) $('forecastSource').value = 'yahoo';
+        if (intraday || spec.universe.symbols.length > 1) $('forecastSource').value = 'yahoo';
         $('forecastRules').value = JSON.stringify(spec.forecast.rules, null, 2);
         $('forecastWeights').value = spec.forecast.weights_method ?? 'equal';
         $('forecastFdm').value = spec.forecast.fdm ?? 'auto';
@@ -216,10 +229,10 @@ function setSpec(spec, meta = {}) {
         $('forecastCapital').value = spec.execution.capital_mode ?? 'compounding';
         $('paperExecMode').value = 'paper';
     }
-    $('fillTiming').disabled = !spec;
+    $('fillTiming').disabled = !spec || intraday;
     $('fillTiming').value = spec?.execution?.fill ?? (!spec || spec.version === 2 ? 'next_open' : 'same_close');
     $('fillWarning').hidden = $('fillTiming').value !== 'same_close';
-    $('costPreset').disabled = !spec || $('fillTiming').value === 'same_close';
+    $('costPreset').disabled = !spec || intraday || $('fillTiming').value === 'same_close';
     $('costPreset').value = spec?.execution?.cost_preset || '';
     $('costPreview').hidden = !$('costPreset').value;
     $('costResult').textContent = '';
@@ -232,7 +245,7 @@ function setSpec(spec, meta = {}) {
     }
     const ready = !!spec;
     $('studioBacktestBtn').disabled = !ready;
-    $('studioReport').disabled = !ready || !!(spec?.forecast && spec.universe.symbols.length > 1);
+    $('studioReport').disabled = !ready || intraday || !!(spec?.forecast && spec.universe.symbols.length > 1);
     $('studioSaveBtn').disabled = !ready;
     const noPaper = !ready || (spec.forecast && spec.execution.capital_mode === 'fixed');
     $('studioPaperBtn').disabled = !!noPaper;
@@ -242,6 +255,10 @@ function setSpec(spec, meta = {}) {
 function forecastData(spec) {
     if (!spec?.forecast) return {};
     const source = $('forecastSource').value;
+    if (spec.execution?.execution_session === 'intraday_open_close') {
+        if (source !== 'yahoo') throw new Error('Select Yahoo intraday history for MIS replay.');
+        return {source, timeframe:spec.universe.timeframe, lookback:1500};
+    }
     if (!source) throw new Error('Choose daily history under Forecast calibration & replay.');
     if (spec.universe.symbols.length > 1 && source === 'csv') throw new Error('Choose Yahoo for independent instruments.');
     return {source, timeframe:'1d', lookback:500, symbol:spec.universe.symbols[0]};
@@ -292,7 +309,17 @@ $('previewForecast').addEventListener('click', async () => {
             sizing:{mode:'volatility_target', value:Number($('forecastVol').value)/100, max_leverage:1},
             execution:{fill, capital_mode:$('forecastCapital').value, cost_preset:$('costPreset').value || undefined},
         });
-        const data = await api(symbols.length > 1 ? '/api/backtest/dsl' : '/api/forecast/preview', {
+        const gap = rules.some(r => ['buy_on_gap','opening_momentum'].includes(r.type));
+        if (gap) {
+            if ($('gapControls').hidden) throw new Error('Load an intraday template to set costs and deadline.');
+            spec.universe.timeframe = state.currentSpec.universe.timeframe;
+            spec.forecast = {rules};
+            spec.constraints.allow_short = !!$('gapShort').checked;
+            spec.sizing = {mode:'percent_equity',value:Number($('gapBudget').value)/100};
+            spec.execution = {...state.currentSpec.execution, deadline:$('gapDeadline').value,
+                open_impact:Number($('gapEntry').value)/10000, close_impact:Number($('gapExit').value)/10000};
+        }
+        const data = await api(gap || symbols.length > 1 ? '/api/backtest/dsl' : '/api/forecast/preview', {
             method:'POST', body:JSON.stringify({spec,...forecastData(spec)}),
         });
         setSpec(data.spec, data);
@@ -796,10 +823,17 @@ $('previewFees').addEventListener('click', async () => {
     }
 });
 
+function intradayFill(fill) {
+    const cost = Object.values(fill.costs).reduce((a,b) => a+b,0);
+    return `${fill.symbol} ${fill.action}: observed ${fill.decision_date.slice(0,16).replace('T',' ')} IST → ` +
+        `filled ${fill.date.slice(0,16).replace('T',' ')} IST · costs ₹${reportNumber(cost)}`;
+}
+
 function showFillSummary(data) {
     if (data.portfolio) {
         const last = data.portfolio.history.at(-1);
-        const detail = Object.values(last.detail)[0];
+        const detail = Object.values(last.detail)[0] || {};
+        const gap = data.spec.execution.execution_session === 'intraday_open_close';
         state.studioSheet = data.tearsheet;
         $('studioReport').disabled = !data.tearsheet;
         $('fillSummary').textContent = [
@@ -809,6 +843,7 @@ function showFillSummary(data) {
             detail.units != null && `Spread ${reportNumber(detail.units)} units · z ${reportNumber(detail.z)} · daily ₹/unit σ ${reportNumber(detail.unit_vol)}`,
             detail.units != null && Object.entries(last.detail).map(([s,d]) => `${s}: ${d.position} → ${d.target}`).join(', '),
             detail.reason, detail.fill_status,
+            ...(gap ? data.fills.slice(-2).map(intradayFill) : []),
             `${Object.keys(last.pending_intent).length} pending legs`, ...(data.warnings || [])
         ].filter(Boolean).join(' · ');
         return;
@@ -1125,6 +1160,7 @@ function renderPaper(session) {
         position: session.position,
         market_data: session.market_data,
         waiting_for_bar: session.waiting_for_bar,
+        alerts: session.market_data?.alerts,
         pending_intent: session.pending_intent,
         pending_order: session.pending_order,
         reconciliation_error: session.reconciliation_error,
@@ -1139,7 +1175,7 @@ function renderPaper(session) {
     $('paperFills').innerHTML = (session.fills || []).slice().reverse().slice(0, 40).map(f => `
         <tr>
             <td>${escapeHtml(f.date || '')}</td>
-            <td>${escapeHtml(f.action || '')}${f.broker?.order_id ? ` · ${escapeHtml(f.broker.order_id)}` : ''}</td>
+            <td>${escapeHtml(f.product === 'MIS' && f.exit_at ? intradayFill(f) : f.action || '')}${f.broker?.order_id ? ` · ${escapeHtml(f.broker.order_id)}` : ''}</td>
             <td>${(f.price ?? f.close) != null ? Number(f.price ?? f.close).toFixed(2) : ''}</td>
             <td>${f.equity != null ? Number(f.equity).toFixed(2) : ''}</td>
         </tr>

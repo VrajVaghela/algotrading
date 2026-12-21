@@ -209,6 +209,13 @@ backtest or start paper. The basket requires independent daily prices, uses
 one gross budget and rejects incomplete rebalances. Shorts are simulated
 borrow only. See [signals and rounding](docs/superpowers/specs/2026-12-22-mean-reversion.md).
 
+**Intraday replay:** load Buy on gap or Opening momentum in Studio, or
+compile “opening gap momentum TCS INFY short”. The templates use adjusted
+Yahoo 60-minute bars and simulated MIS. Preview to apply impact and deadline
+edits. The signal observes the 09:15 IST open; simulated fills use a later
+bar close. A missed exit leaves visible exposure and blocks entries. See
+[session timing and costs](docs/superpowers/specs/2026-12-22-intraday-gaps.md).
+
 ## Portfolio weights
 
 Use **Portfolio → Preview weights** with a forecast system and a list of

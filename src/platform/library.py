@@ -156,8 +156,20 @@ def builtin_strategies() -> List[Dict[str, Any]]:
                 "constraints":{"allow_short":True},
                 "forecast":{"rules":[{"type":"pair_spread","params":{"method":"kalman","window":60}}]}},
     })
+    for kind,name in (("buy_on_gap","Buy on gap"),("opening_momentum","Opening gap momentum")):
+        catalog.append({
+            "id":"builtin_"+kind, "name":name, "tags":["forecast","intraday","india"],
+            "description":"60m simulated MIS. Observe the open; use a later bar close. No scheduled or live orders.",
+            "spec":{"version":2, "name":name, "universe":{"symbols":["INFY","TCS"],"timeframe":"60m"},
+                    "constraints":{"allow_short":False},
+                    "forecast":{"rules":[{"type":kind}]},
+                    "sizing":{"mode":"percent_equity","value":80},
+                    "execution":{"execution_session":"intraday_open_close","product":"MIS",
+                                 "fill":"next_close","open_impact":.001,"close_impact":.0005,
+                                 "deadline":"15:10","cost_preset":"india_mis"}},
+        })
     for item in catalog:
-        item["spec"]["execution"] = {"fill": "next_open"}
+        item["spec"].setdefault("execution", {"fill": "next_open"})
         item["spec"] = validate_spec(item["spec"])
         item["source"] = "builtin"
         item["is_public"] = True

@@ -67,7 +67,8 @@ class Fills(unittest.TestCase):
     def test_defaults_and_legacy_golden(self):
         self.assertEqual(compile_natural_language("Buy when RSI below 30")["spec"]["execution"]["fill"], "next_open")
         for item in builtin_strategies():
-            self.assertEqual(item["spec"]["execution"]["fill"], "next_open")
+            intraday = item["id"] in ("builtin_buy_on_gap", "builtin_opening_momentum")
+            self.assertEqual(item["spec"]["execution"]["fill"], "next_close" if intraday else "next_open")
         self.assertEqual(validate_spec(spec(None, version=2))["execution"]["fill"], "next_open")
         for invalid in ("instant", "same_close"):
             with self.assertRaises(ValueError):

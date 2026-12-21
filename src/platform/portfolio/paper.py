@@ -7,9 +7,11 @@ import pandas as pd
 
 from .. import limits
 from ..data.panel import align_panel
+from ..forecast.spec import gap_rule
 from ..web import json_safe
 from .book import PortfolioBook
-from .runner import PortfolioReplay, PortfolioSpec
+from .intraday import validate_panel
+from .runner import PortfolioSpec, replay_for
 from .weights import check_portfolio_work
 
 
@@ -19,6 +21,9 @@ def initialize(meta, panel, config):
     if sorted(panel.symbols) != sorted(config.instruments) or panel.shared_series:
         raise ValueError("Expected independent series per instrument")
     check_portfolio_work(panel, config.method, len(config.spec["forecast"]["rules"]))
+    if gap_rule(config.spec):
+        validate_panel(panel, config)
+        meta.update(execution_session="intraday_open_close", alerts=[], scheduled_eligible=False)
     book = PortfolioBook(config)
     meta.update(
         portfolio_config=asdict(config),
@@ -79,13 +84,14 @@ def step_owned(db, session, panel, bars, exhaust_completes, lease):
     total = len(panel.index)
     end = min(total, session.bar_index + bars)
     if not exhaust_completes:
-        while end > session.bar_index and not bar_is_complete(panel.index[end - 1], "1d"):
+        timeframe = config.spec["universe"].get("timeframe", "1d")
+        while end > session.bar_index and not bar_is_complete(panel.index[end - 1], timeframe):
             end -= 1
     history = json.loads(session.equity_json)
     fills = json.loads(session.fills_json)
     waiting = end == session.bar_index
     if not waiting:
-        replay = PortfolioReplay(panel, config, state)
+        replay = replay_for(panel, config, state)
         for i in range(session.bar_index, end):
             point = replay.step(i)
             history.append(point)
@@ -98,6 +104,10 @@ def step_owned(db, session, panel, bars, exhaust_completes, lease):
     meta.update(
         pending_intent=state["pending"], bars=total, peak_equity=state["peak"], halted=state["halted"]
     )
+    if gap_rule(config.spec):
+        meta["alerts"] = list(state.get("alerts", []))
+        if exhaust_completes and end == total and any(state["positions"].values()) and not meta["alerts"]:
+            meta["alerts"].append("Open MIS exposure at sample end; scheduled exit not observed")
     limits.remaining()
     commit_owned_session(
         db,
