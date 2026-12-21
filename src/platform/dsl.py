@@ -214,6 +214,15 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
                 errors.append(f"constraints.{key} must be a number")
     spec["constraints"] = constraints
 
+    if "protection" in spec:
+        from .portfolio_risk.protection import Protection
+        try:
+            if (not forecast or len(spec["universe"]["symbols"]) != 1
+                    or spec["universe"].get("timeframe", "1d") != "1d"):
+                raise ValueError("Protection requires a single daily v2 forecast in simulation")
+            Protection(spec["protection"])
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+            errors.append(str(exc))
     if forecast and not errors:
         from .forecast.spec import validate_forecast
         from .marketdata.base import MarketDataError

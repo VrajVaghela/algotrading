@@ -208,6 +208,8 @@ function setSpec(spec, meta = {}) {
     $('forecastCharts').hidden = true;
     $('forecastStatus').textContent = '';
     const intraday = spec?.execution?.execution_session === 'intraday_open_close';
+    $('forecastProtection').value = spec?.protection ? JSON.stringify(spec.protection, null, 2) : '';
+    $('forecastProtection').disabled = intraday;
     const seasonal = seasonalRules.includes(spec?.forecast?.rules[0]?.type);
     $('seasonalControls').hidden = !seasonal;
     $('seasonalResults').innerHTML = '';
@@ -322,6 +324,7 @@ $('previewForecast').addEventListener('click', async () => {
             execution:{fill, capital_mode:$('forecastCapital').value, cost_preset:$('costPreset').value || undefined},
         });
         const gap = rules.some(r => ['buy_on_gap','opening_momentum'].includes(r.type));
+        if ($('forecastProtection').value.trim()) spec.protection = JSON.parse($('forecastProtection').value);
         if (gap) {
             if ($('gapControls').hidden) throw new Error('Load an intraday template to set costs and deadline.');
             spec.universe.timeframe = state.currentSpec.universe.timeframe;
@@ -348,6 +351,61 @@ $('previewForecast').addEventListener('click', async () => {
 
 /* Shared strategy and simulated paper reports */
 const reportNumber = (n, factor = 1) => Number.isFinite(n) ? (n * factor).toFixed(2) : '—';
+
+let adviceRequest = 0;
+function resetAdvice() {
+    adviceRequest++;
+    state.volTarget = null;
+    $('useAdvice').disabled = true;
+    $('adviceStatus').textContent = '';
+    $('stopGuidance').textContent = '';
+}
+$('adviceFields').addEventListener('input', resetAdvice);
+$('getAdvice').addEventListener('click', async () => {
+    resetAdvice();
+    const request = adviceRequest;
+    try {
+        const body = {profile:$('volProfile').value, negative_skew:!!$('volSkew').checked,
+            personal_cap:Number($('volCap').value)/100};
+        if ($('volRun').value) {
+            body.significance_id = Number($('volRun').value);
+            body.shrinkage = $('volShrink').value;
+        } else body.expected_sr = Number($('volSharpe').value);
+        const data = await api('/api/risk/vol-target-advice', {method:'POST',body:JSON.stringify(body)});
+        if (request !== adviceRequest) return;
+        $('adviceStatus').textContent = `Annual target ${reportNumber(data.target,100)}% at net Sharpe ${reportNumber(data.expected_sr)}. ${data.adjustments.join(' ')}`;
+        $('stopGuidance').textContent = 'Table 38 · stop distance in daily volatility units → approximate round trips/year: ' +
+            Object.entries(data.turnover).map(([x,n]) => `${x}× → ${n}`).join(' · ');
+        state.volTarget = data.target;
+        $('useAdvice').disabled = !(data.target > 0);
+    } catch (e) {
+        if (request === adviceRequest) $('adviceStatus').textContent = e.message;
+    }
+});
+$('useAdvice').addEventListener('click', () => {
+    if (!(state.volTarget > 0)) return;
+    $('forecastVol').value = Number((state.volTarget * 100).toPrecision(12));
+    $('useAdvice').disabled = true;
+    $('adviceStatus').textContent += ' Copied. Preview a daily forecast in Studio to use it.';
+});
+
+$('previewCppi').addEventListener('click', async () => {
+    $('cppiResults').innerHTML = '';
+    $('cppiStatus').textContent = '';
+    try {
+        const body = {returns:JSON.parse($('cppiReturns').value), drawdown:Number($('cppiDrawdown').value)/100,
+            multiplier:Number($('cppiMultiplier').value), leverage:Number($('cppiLeverage').value)};
+        const data = await api('/api/risk/cppi-preview', {method:'POST',body:JSON.stringify(body)});
+        $('cppiStatus').textContent = `Final equity ₹${reportNumber(data.final.equity)}. ${data.warnings.join(' ')}`;
+        const rows = [...data.history, data.final].map((p,i) => `<tr><th>${i}</th>
+            <td>${reportNumber(p.equity)}</td><td>${reportNumber(p.peak)}</td><td>${reportNumber(p.floor)}</td>
+            <td>${reportNumber(p.exposure)}</td><td>${p.breached ? 'Breach' : '—'}</td></tr>`).join('');
+        $('cppiResults').innerHTML = `<table><thead><tr><th>Step</th><th>Equity</th><th>Peak</th>
+            <th>Floor</th><th>Next exposure</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+    } catch (e) {
+        $('cppiStatus').textContent = e.message;
+    }
+});
 
 function clearRiskScenario() {
     $('riskStatus').textContent = '';
@@ -812,6 +870,9 @@ $('authToggleBtn').addEventListener('click', () => {
         localStorage.removeItem('at_token');
         loadPortfolio({});
         clearRiskScenario();
+        resetAdvice();
+        $('cppiResults').innerHTML = '';
+        $('cppiStatus').textContent = '';
         for (const el of document.querySelectorAll('#view-risk textarea, #view-risk input')) el.value = el.defaultValue;
         clearPortfolioReport();
         selectRows('portfolioSaved', []);

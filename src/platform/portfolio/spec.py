@@ -61,6 +61,8 @@ class PortfolioSpec:
         }:
             raise ValueError("Unknown portfolio settings")
         system = validate_spec(spec)
+        if "protection" in system:
+            raise ValueError("Use a separately funded single-strategy account for protection")
         if "forecast" not in system:
             raise ValueError("Portfolios require a directional v2 forecast")
         if risk:

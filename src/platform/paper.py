@@ -1229,6 +1229,8 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
             meta["engine_state"] = dict(observations=json_safe(df.iloc[:end].to_dict("records")),
                                         shares=point["shares"], pending=replay.pending, cash=engine.cash,
                                         peak=engine.peak_equity, capital=point["detail"]["capital"])
+            if replay.protection:
+                meta["engine_state"]["protection"] = json_safe(replay.protection.state)
         meta.update(predicate_edges=replay.edges, pending_intent=replay.pending,
                     fill=replay.timing, execution_warnings=replay.warnings,
                     last_mark=replay.last_mark, last_dd=replay.last_dd)
