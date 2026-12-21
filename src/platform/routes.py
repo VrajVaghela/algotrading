@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Optional
 
 from flask import Blueprint, g, jsonify, request
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from .auth import authenticate, create_token, get_bearer_user, register_user, user_to_dict
 from .compare import compare_strategies
+from .data.panel import panel_for_request, validate_symbols
 from .db import (
     BacktestRun,
     PaperSession,
@@ -355,6 +357,38 @@ def _frame_for_session(session: PaperSession):
 @platform_bp.route("/marketdata/providers", methods=["GET"])
 def api_marketdata_providers():
     return jsonify({"success": True, **provider_status()})
+
+
+def _requested_panel(symbols, data, *, spec=None, replay=False):
+    req = MarketDataRequest.from_mapping({"lookback": 500, **data}, spec=spec)
+    return panel_for_request(symbols, req, watchlist_replay=replay)
+
+
+@platform_bp.route("/marketdata/panel", methods=["POST"])
+@optional_auth
+@rate_limited
+@limits.bounded
+def api_marketdata_panel():
+    data = request.json
+    if not isinstance(data, dict) or ("symbols" in data) == ("watchlist_id" in data):
+        return json_error("Supply either symbols or watchlist_id.")
+    symbols = data.get("symbols")
+    if "watchlist_id" in data:
+        if not g.user:
+            return json_error("Authentication required", 401)
+        if type(data["watchlist_id"]) is not int:
+            return json_error("watchlist_id must be an integer.")
+        watchlist = g.db.query(Watchlist).filter_by(id=data["watchlist_id"], user_id=g.user.id).first()
+        if not watchlist:
+            return json_error("Watchlist not found", 404)
+        symbols = watchlist.symbols()
+    try:
+        panel = _requested_panel(symbols, data)
+    except (ValueError, MarketDataError) as exc:
+        return json_error(exc)
+    return jsonify(success=True, symbols=panel.symbols, index=panel.index.map(lambda t: t.isoformat()).tolist(),
+                   close=panel.close.to_dict("list"), available=panel.available.to_dict("list"),
+                   tradable=panel.tradable.to_dict("list"), meta=panel.meta, shared_series=False)
 
 
 @platform_bp.route("/broker/status", methods=["GET"])
@@ -880,9 +914,13 @@ def api_watchlists():
 @auth_required
 def api_create_watchlist():
     data = request.json or {}
+    if not isinstance(data, dict) or not isinstance(data.get("name", ""), str):
+        return json_error("Expected an object with a watchlist name and symbols.")
     name = (data.get("name") or "").strip() or "My Watchlist"
-    symbols = data.get("symbols") or ["BANKNIFTY", "NIFTY", "FINNIFTY"]
-    symbols = [str(s).upper().strip() for s in symbols if str(s).strip()]
+    try:
+        symbols = validate_symbols(data.get("symbols", ["BANKNIFTY", "NIFTY", "FINNIFTY"]))
+    except ValueError as exc:
+        return json_error(exc)
     wl = Watchlist(user_id=g.user.id, name=name, symbols_json=json.dumps(symbols))
     g.db.add(wl)
     g.db.commit()
@@ -897,10 +935,15 @@ def api_update_watchlist(watchlist_id: int):
     if not wl:
         return jsonify({"success": False, "error": "Not found"}), 404
     data = request.json or {}
+    if not isinstance(data, dict) or not isinstance(data.get("name", ""), str):
+        return json_error("Expected an object with a watchlist name and symbols.")
     if data.get("name"):
         wl.name = data["name"].strip()
     if "symbols" in data:
-        symbols = [str(s).upper().strip() for s in (data.get("symbols") or []) if str(s).strip()]
+        try:
+            symbols = validate_symbols(data["symbols"])
+        except ValueError as exc:
+            return json_error(exc)
         wl.symbols_json = json.dumps(symbols)
     g.db.commit()
     return jsonify({"success": True, "watchlist": {"id": wl.id, "name": wl.name, "symbols": wl.symbols()}})
@@ -908,9 +951,10 @@ def api_update_watchlist(watchlist_id: int):
 
 @platform_bp.route("/watchlists/<int:watchlist_id>/run", methods=["POST"])
 @auth_required
+@rate_limited
+@limits.bounded
 def api_watchlist_run(watchlist_id: int):
-    """Run Spec against each symbol label (metrics on shared loaded dataset tagged by symbol)."""
-    from ..api_server import get_data
+    """Run independent single-asset simulations, not a portfolio or a ranking of shared data."""
     from ..backtest_engine import run_backtest
     from ..performance import calculate_metrics
 
@@ -918,50 +962,64 @@ def api_watchlist_run(watchlist_id: int):
     if not wl:
         return jsonify({"success": False, "error": "Not found"}), 404
     data = request.json or {}
+    if not isinstance(data, dict):
+        return json_error("Expected a JSON object.")
     try:
+        if "strategy_id" in data:
+            if type(data["strategy_id"]) is not int:
+                return json_error("strategy_id must be an integer.")
+            if not g.db.query(StrategyRecord).filter_by(id=data["strategy_id"], user_id=g.user.id).first():
+                return json_error("Strategy not found", 404)
         spec = _resolve_spec(g.db, data, g.user)
         if data.get("risk"):
             spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
-    except (ValueError, DSLValidationError, KeyError) as e:
-        return jsonify({"success": False, "error": str(e)}), 400
+        capital = float(data.get("initial_capital", 100000))
+        costs = {k: float(data[k]) for k in ("commission", "slippage", "half_spread") if k in data}
+        if not math.isfinite(capital) or capital <= 0 or any(not 0 <= x < 1 for x in costs.values()):
+            raise ValueError("Use positive capital and non-negative costs below 1.")
+        panel = _requested_panel(wl.symbols(), data, spec=spec, replay=True)
+    except (TypeError, ValueError, KeyError, MarketDataError) as exc:
+        return json_error(exc)
 
-    df = get_data()
-    risk = RiskConfig.from_spec(spec)
-    try:
-        risk.bind_frame_cadence(
-            df,
-            spec=spec,
-            meta=_csv_dataset_meta(),
-            request_timeframe=data.get("timeframe"),
-        )
-    except ValueError as e:
-        return jsonify({"success": False, "error": str(e)}), 400
-    # Phase 2: single shared OHLC series; report per watchlist symbol as labeled runs
-    # (multi-file symbol routing lands with live/marketdata adapters in Phase 3)
-    base_result = run_backtest(
-        df,
-        DSLStrategy(spec=spec),
-        initial_capital=float(data.get("initial_capital", 100000)),
-        commission=float(data.get("commission", 0.001)),
-        risk=risk,
-    )
-    metrics = calculate_metrics(base_result)
+    warnings = ["Shared CSV replay: results are not independent instrument histories."] if panel.shared_series else []
     per_symbol = []
-    for sym in wl.symbols():
-        per_symbol.append({
-            "symbol": sym,
-            "note": "Shared historical series until per-symbol feeds are connected",
-            "metrics": {
-                "total_return_pct": float(base_result.total_return_pct),
+    for sym in panel.symbols:
+        limits.remaining()
+        meta = panel.meta[sym]
+        row = {"symbol": sym, "provider": meta["resolved_provider"], "market_data": meta,
+               "note": warnings[0] if warnings else None}
+        per_symbol.append(row)
+        if "error" in meta:
+            row["error"] = meta["error"]
+            continue
+        try:
+            df = panel.frame(sym)
+            if panel.available[sym].sum() != len(df) or not panel.tradable[sym].any():
+                raise ValueError("Invalid OHLC or no eligible bars; inspect market data quality.")
+            risk = RiskConfig.from_spec(spec)
+            if "half_spread" in costs:
+                risk.half_spread = costs["half_spread"]
+            risk.bind_frame_cadence(df, spec=spec, meta=meta, request_timeframe=data.get("timeframe"))
+            result = run_backtest(df, DSLStrategy(spec=spec), initial_capital=capital, risk=risk, **costs)
+            metrics = calculate_metrics(result)
+            row["metrics"] = {
+                "total_return_pct": float(result.total_return_pct),
                 "sharpe_ratio": float(metrics.sharpe_ratio or 0),
                 "max_drawdown_pct": float(metrics.max_drawdown_pct or 0),
                 "total_trades": int(metrics.total_trades),
-            },
-        })
+            }
+        except (ValueError, KeyError, ArithmeticError) as exc:
+            row["error"] = str(exc)
+    if all("error" in row for row in per_symbol):
+        status = 503 if any(info.get("status") == 503 for info in panel.meta.values()) else 422
+        return jsonify(success=False, error="No watchlist simulation succeeded.", results=per_symbol,
+                       warnings=warnings, shared_series=panel.shared_series), status
     return jsonify({
         "success": True,
         "watchlist_id": wl.id,
         "spec_name": spec.get("name"),
+        "shared_series": panel.shared_series,
+        "warnings": warnings,
         "results": per_symbol,
     })
 

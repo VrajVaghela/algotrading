@@ -89,6 +89,15 @@ adjustment history is unknown. Provider data can be revised and current membersh
 introduce survivorship bias. See `.env.example`, the [adapter guide](docs/superpowers/specs/2026-12-10-india-live-marketdata.md)
 and [history contract](docs/superpowers/specs/2026-12-22-market-history.md).
 
+In Research, choose a watchlist history provider to run the current Spec independently
+for each symbol. The table identifies the provider and shows any symbol errors. Explicit
+CSV replay is labelled as shared; it is not a cross-sectional comparison.
+
+`POST /api/marketdata/panel` with `{"symbols":["INFY","TCS"],"provider":"yahoo","lookback":500}`
+returns a sorted IST index and per-symbol closes, availability, signal eligibility and metadata.
+Missing observations are null, never filled. An authenticated owner's `watchlist_id` can replace
+`symbols`. See the [panel contract](docs/superpowers/specs/2026-12-22-market-panels.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.
@@ -142,6 +151,7 @@ See [the integration contract](docs/superpowers/specs/2026-12-22-execution-gate.
 | `POST /api/research/walk-forward` | Walk-forward validation |
 | `POST /api/research/compare` | Side-by-side strategy compare |
 | `GET/POST /api/watchlists` | Multi-symbol watchlists |
+| `POST /api/watchlists/<id>/run` | Independent simulations or explicitly shared CSV replay |
 | `POST /api/library/<id>/fork` · `/like` | Marketplace fork & like |
 
 ## Tests

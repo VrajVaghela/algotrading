@@ -1,0 +1,222 @@
+"""Offline panel alignment, causal history and owner-scoped watchlist runs."""
+
+import math
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import pandas as pd
+
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{tempfile.mkdtemp()}/panel.db")
+
+from causality import assert_prefix_invariant
+from src.api_server import app
+from src.backtest_engine import run_backtest
+from src.platform import limits
+from src.platform.auth import create_token, register_user
+from src.platform.data.panel import load_panel
+from src.platform.data.synthetic import cointegrated_pair, gbm_panel, ou_process, random_walk, trend
+from src.platform.db import get_session, init_db
+from src.platform.dsl import default_spec
+from src.platform.dsl_strategy import DSLStrategy
+from src.platform.marketdata.base import MarketDataError
+
+
+def bars(n=12, slope=1., start="2001-01-01"):
+    price = 100. + np.arange(n) * slope
+    return pd.DataFrame(dict(date=pd.bdate_range(start, periods=n), open=price, close=price,
+                             high=price + 1, low=price - 1, volume=1000.))
+
+
+def spec():
+    return default_spec(indicators=[], entry={"long": "close > 0"}, exit={"long": "false"})
+
+
+class Align(unittest.TestCase):
+    def test_union_missing_gap_and_native_frame(self):
+        series = bars()
+        panel = load_panel(["A", "B", "C"], frames={"A": series, "B": series.drop([0, 4])})
+        self.assertEqual(panel.symbols, ["A", "B", "C"])
+        self.assertEqual(str(panel.index.tz), "Asia/Kolkata")
+        self.assertTrue(panel.index.is_monotonic_increasing)
+        self.assertTrue(panel.close.C.isna().all())
+        self.assertFalse(panel.available.C.any())
+        self.assertIn("error", panel.meta["C"])
+        self.assertEqual(len(panel.frame("B")), 10)
+        self.assertTrue(panel.returns().B.iloc[4:6].isna().all())
+        self.assertAlmostEqual(panel.returns().A.iloc[5], 105/104 - 1)
+        self.assertFalse(panel.tradable.B.iloc[4])
+        with self.assertRaises(limits.InsufficientData):
+            load_panel(["A", "B"], frames={})
+
+    def test_budget_and_validation(self):
+        for symbols in ([], ["a", " A "], "NIFTY", [False], [""]):
+            with self.assertRaises(ValueError):
+                load_panel(symbols, frames={})
+        with self.assertRaises(limits.LimitExceeded):
+            load_panel(["A", "B"], lookback=5000, frames={
+                "A": bars(2500), "B": bars(2501, start="2015-01-01")})
+        with self.assertRaises(ValueError):
+            load_panel(["A", "B"], source="csv")
+        with patch.dict(os.environ, MARKET_DATA_PROVIDER="csv", MARKET_DATA_SOURCE="auto"):
+            with self.assertRaises(ValueError):
+                load_panel(["A", "B"])
+
+    def test_prefix_positions_with_new_symbols_and_missing_dates(self):
+        def run(data):
+            a = data.drop(index=data.index[2::4])
+            frames = {"A": a, "B": data}
+            if len(data) > 8:
+                frames["C"] = data.iloc[8:]
+            panel = load_panel(list(frames), frames=frames)
+            result = run_backtest(panel.frame("A"), DSLStrategy(spec()))
+            # Equity records are captured before legacy end liquidation.
+            history = result.equity_curve.set_index("date")[["position_value", "cash", "equity"]]
+            return panel.available[["A", "B"]].join(history)
+        assert_prefix_invariant(run, bars(), [2, 3, 5, 8, 10])
+
+    def test_seeded_fixtures_and_ou_coefficient(self):
+        for generator in (trend, random_walk, ou_process, cointegrated_pair, gbm_panel):
+            path = generator(100, seed=9)
+            np.testing.assert_array_equal(path, generator(100, seed=9))
+            np.testing.assert_array_equal(path[:20], generator(20, seed=9))
+            self.assertFalse(np.array_equal(path, generator(100, seed=10)))
+        path = ou_process(30, theta=.05, mu=0, initial=1, sigma=0)
+        theta = (path[0] - path[1]) / path[0]
+        self.assertAlmostEqual(math.log(2)/theta, 13.86, places=2)
+        self.assertTrue((gbm_panel(100, seed=5) > 0).all())
+
+
+class API(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_db()
+        cls.client = app.test_client()
+        with get_session() as db:
+            cls.headers, cls.other = [
+                {"Authorization": f"Bearer {create_token(register_user(db, email, 'secret12'))}"}
+                for email in ("panel-owner@example.com", "panel-other@example.com")]
+        created = cls.client.post("/api/watchlists", headers=cls.headers,
+                                  json={"symbols": ["INFY", "TCS", "MISSING"]})
+        cls.wid = created.json["watchlist"]["id"]
+        cls.path = f"/api/watchlists/{cls.wid}/run"
+
+    def setUp(self):
+        def fetch(symbol, **kwargs):
+            if symbol == "MISSING":
+                raise MarketDataError("Unknown instrument")
+            return bars() if symbol == "INFY" else bars(slope=-1.).drop(2)
+        self.fetch = self.enterContext(patch("src.platform.marketdata.yahoo.YahooIndiaAdapter.fetch_ohlcv",
+                                             side_effect=fetch))
+
+    def test_panel_and_real_runs(self):
+        response = self.client.post("/api/marketdata/panel", headers=self.headers,
+                                    json={"watchlist_id": self.wid, "provider": "yahoo"})
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json
+        self.assertIn("+05:30", data["index"][0])
+        self.assertIsNone(data["close"]["TCS"][2])
+        self.assertFalse(data["available"]["TCS"][2])
+        self.assertIn("error", data["meta"]["MISSING"])
+        self.assertEqual(data["meta"]["TCS"]["resolved_provider"], "yahoo")
+        response = self.client.post(self.path, headers=self.headers, json={"provider": "yahoo", "spec": spec()})
+        self.assertEqual(response.status_code, 200, response.text)
+        up, down, error = response.json["results"]
+        self.assertEqual(up["provider"], "yahoo")
+        self.assertGreater(up["metrics"]["total_return_pct"], 0)
+        self.assertLess(down["metrics"]["total_return_pct"], 0)
+        self.assertIn("error", error)
+        self.assertNotIn("metrics", error)
+        self.assertFalse(response.json["shared_series"])
+
+    def test_scope_caps_and_insufficient_data(self):
+        for path, body, headers, status in (
+            (self.path, {"spec": spec()}, self.other, 404),
+            (self.path, {"spec": spec()}, {}, 401),
+            ("/api/marketdata/panel", {"watchlist_id": self.wid}, self.other, 404),
+            ("/api/marketdata/panel", {"watchlist_id": self.wid}, {}, 401),
+            ("/api/marketdata/panel", {"symbols": ["INFY"], "lookback": 5001}, {}, 413),
+            ("/api/marketdata/panel", {"symbols": [str(i) for i in range(26)]}, {}, 413),
+            ("/api/marketdata/panel", {"symbols": ["INFY", "TCS"], "source": "csv"}, {}, 400),
+            ("/api/marketdata/panel", {"symbols": []}, {}, 400),
+            ("/api/watchlists", {"symbols": "AB"}, self.headers, 400),
+        ):
+            response = self.client.post(path, json=body, headers=headers)
+            self.assertEqual(response.status_code, status, response.text)
+        self.fetch.assert_not_called()
+        result = self.client.post("/api/marketdata/panel", json={"symbols": ["MISSING"], "provider": "yahoo"})
+        self.assertEqual(result.status_code, 422)
+
+    def test_csv_replay_is_explicit(self):
+        with patch("src.api_server.get_data", return_value=bars()), \
+                patch.dict(os.environ, MARKET_DATA_PROVIDER="csv", MARKET_DATA_SOURCE="auto"):
+            implicit = self.client.post(self.path, json={"spec": spec()}, headers=self.headers)
+            self.assertEqual(implicit.status_code, 400)
+            result = self.client.post(self.path, json={"spec": spec(), "source": "csv"}, headers=self.headers)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertTrue(result.json["shared_series"])
+            self.assertTrue(result.json["warnings"])
+            self.assertEqual(result.json["results"][0]["provider"], "csv")
+
+    def test_all_provider_failures_are_visible(self):
+        self.fetch.side_effect = limits.ProviderUnavailable("Feed offline")
+        response = self.client.post(self.path, headers=self.headers, json={"provider": "yahoo", "spec": spec()})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual([row["error"] for row in response.json["results"]], ["Feed offline"] * 3)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Studio rendering")
+    def test_served_watchlist_success_warning_and_error(self):
+        with self.client.get("/") as page:
+            self.assertIn('id="watchProvider"', page.text)
+            self.assertIn('id="watchNotice"', page.text)
+        with self.client.get("/app.js") as response:
+            script = response.text
+        # Execute the served click handler against a small in-memory DOM, without external data.
+        harness = """
+        const assert = require('node:assert/strict');
+        const window = {location:{origin:''}}, localStorage = {getItem: () => 'test'};
+        const elements = {};
+        const document = {
+            addEventListener(){}, querySelectorAll: () => [], querySelector: () => null,
+            getElementById: id => elements[id] ??= {
+                addEventListener(key, fn){ this[key] = fn; }, classList:{toggle(){}},
+                dataset:{}, options:[], value:''
+            }
+        };
+        let result, sent;
+        async function fetch(url, options) {
+            if (url === '/api/broker/status') return {ok:true, json:async () => ({})};
+            sent = JSON.parse(options.body);
+            return {ok:result.success, json:async () => result};
+        }
+        """
+        checks = """
+        (async () => {
+            state.currentSpec = {}; state.watchlistId = 1;
+            $('watchProvider').value = 'csv';
+            result = {success:true, warnings:['Shared replay'], results:[
+                {symbol:'INFY', provider:'csv', metrics:{total_return_pct:3}},
+                {symbol:'TCS', provider:'csv', error:'<unavailable>'}
+            ]};
+            await $('runWatchBtn').click();
+            assert.equal(sent.source, 'csv');
+            assert.match($('researchTable').innerHTML, /INFY · csv/);
+            assert.match($('researchTable').innerHTML, /3\\.00/);
+            assert.match($('researchTable').innerHTML, /TCS · csv: &lt;unavailable&gt;/);
+            assert.equal($('watchNotice').hidden, false);
+            assert.equal($('watchNotice').textContent, 'Shared replay');
+            $('watchProvider').value = 'yahoo';
+            result = {success:false, error:'Provider busy'};
+            await $('runWatchBtn').click();
+            assert.equal(sent.provider, 'yahoo');
+            assert.equal(sent.source, 'live');
+            assert.equal($('watchNotice').textContent, 'Provider busy');
+            assert.doesNotMatch($('researchTable').innerHTML, /INFY/);
+        })();
+        """
+        subprocess.run(["node", "--unhandled-rejections=strict"], input=harness + script + checks,
+                       text=True, check=True, timeout=10)
