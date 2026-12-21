@@ -25,13 +25,13 @@ def round_block(value):
     return int(math.copysign(math.floor(abs(value)+.5), value))
 
 
-def basket_target(weights, prices, budget):
+def basket_target(weights, prices, budget, *, long_only=False):
     """One gross budget for both sides. Never volatility-scale individual legs."""
     if (not _finite(budget) or budget < 0 or not weights or
             any(not _finite(prices.get(s)) or prices[s] <= 0 for s in weights) or
             not all(_finite(w) for w in weights.values()) or
-            abs(math.fsum(weights.values())) > 1e-9):
-        raise ValueError("Expected a neutral basket, positive prices and a finite gross budget")
+            (min(weights.values()) < 0 if long_only else abs(math.fsum(weights.values())) > 1e-9)):
+        raise ValueError("Expected valid basket weights, positive prices and a finite gross budget")
     gross = math.fsum(abs(w) for w in weights.values())
     if gross and not math.isclose(gross,1.):
         raise ValueError("Basket must be flat or have unit gross")
@@ -40,6 +40,8 @@ def basket_target(weights, prices, budget):
     tolerance = max((prices[s] for s,w in weights.items() if w),default=0.)
     accepted = not gross or (min(targets.values()) < 0 < max(targets.values())
                              and abs(residual) <= tolerance+1e-9)
+    if long_only:
+        accepted = not gross or any(targets.values())
     return {"accepted":accepted, "targets":targets, "residual":residual, "tolerance":tolerance}
 
 

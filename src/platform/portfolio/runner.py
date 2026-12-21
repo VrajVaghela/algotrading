@@ -14,7 +14,7 @@ from ..risk import RiskConfig
 from ..web import json_safe
 from .book import PortfolioBook
 from .checks import check_target
-from .grouped import NeutralBasket
+from .grouped import Basket
 from .idm import idm
 from .intraday import IntradayReplay
 from .spec import PortfolioSpec
@@ -99,7 +99,7 @@ class PortfolioReplay:
         check_portfolio_work(panel, config.method, len(settings["rules"]))
         self.filters = {}
         rule = basket_rule(self.spec)
-        self.group = NeutralBasket(panel, config, rule) if rule else None
+        self.group = Basket(panel, config, rule) if rule else None
         if spread := spread_rule(self.spec):
             self.group = Spread(panel, config, spread)
         if self.group:

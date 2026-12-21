@@ -216,6 +216,15 @@ edits. The signal observes the 09:15 IST open; simulated fills use a later
 bar close. A missed exit leaves visible exposure and blocks entries. See
 [session timing and costs](docs/superpowers/specs/2026-12-22-intraday-gaps.md).
 
+**Research → Momentum scan** compares past and subsequent daily returns
+across 49 horizon pairs (`POST /api/research/momentum-scan`). At least
+the final 20% stays out of training. Compare rolling gross Sharpe proxies
+with `/api/research/regime-report`. Neither report configures a trade.
+For paper replay, load a Studio momentum template or compile “time series
+momentum TCS lookback 250 hold 25” or “xs momentum top 1 skip 21 TCS INFY
+RELIANCE”. The latter uses 25 overlapping daily tranches. See
+[spacing, ranks and limitations](docs/superpowers/specs/2026-12-22-momentum.md).
+
 ## Portfolio weights
 
 Use **Portfolio → Preview weights** with a forecast system and a list of

@@ -14,6 +14,7 @@ from ..dsl_strategy import _compute_indicators, predicate_values
 from ..marketdata.base import ist
 from ..sizing import DAILY_VOL_DIVISOR
 from ..strategies.mean_reversion import reversion, settings
+from ..strategies.momentum import time_series
 from .vol import ewma_vol
 
 
@@ -121,6 +122,22 @@ class BandReversion(LinearReversion):
     units = "forecast points"
     band = True
     fixed_scale = True
+
+
+@register
+class TimeMomentum(ForecastRule):
+    type = "ts_momentum"
+    fields = {"lookback", "hold"}
+    fixed_scale = True
+
+    def scalar(self, params):
+        for key, default in (("lookback", 250), ("hold", 25)):
+            limits.bounded_int(params.get(key, default), key, limits.MAX_PANEL_BARS)
+        return 1.
+
+    def raw(self, panel, params):
+        return time_series(panel.close.where(panel.tradable), int(params.get("lookback", 250)),
+                           int(params.get("hold", 25)))
 
 
 @register

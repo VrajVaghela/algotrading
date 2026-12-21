@@ -889,6 +889,10 @@ def _forecast_frame(df, meta, session, engine):
         return current.reset_index(drop=True)
     prefix = pd.DataFrame(state["observations"], columns=columns)
     prefix["date"] = pd.to_datetime(prefix.date)
+    # ISO snapshots retain the offset, not the provider's named timezone.
+    # Concatenating those as-is produces an object column on restart.
+    if prefix.date.dt.tz is not None and current.date.dt.tz is not None:
+        prefix["date"] = prefix.date.dt.tz_convert(current.date.dt.tz)
     new = current.loc[current.date > prefix.date.iat[-1]]
     return pd.concat([prefix, new], ignore_index=True)
 

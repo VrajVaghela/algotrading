@@ -62,6 +62,26 @@ def compile_nl_rules(text: str) -> Tuple[Dict[str, Any], List[str], str]:
         spec["constraints"]["allow_short"] = kind == "opening_momentum" and bool(re.search(r"\bshort\b", lower))
         warnings.append("60m simulated MIS. Verify symbols, impact and deadline. Entry uses a later bar close.")
         return validate_spec(spec), warnings, humanize_spec(spec)
+    if re.search(r"\bmomentum\b", lower) and not re.search(r"\b(rsi|macd|ewmac)\b", lower):
+        from .library import get_builtin
+
+        xs = bool(re.search(r"cross[- ]sectional|\bxs\b|\bbasket\b", lower))
+        spec = get_builtin("builtin_xs_momentum" if xs else "builtin_ts_momentum")["spec"]
+        recognized = [s for s in symbols if re.search(rf"\b{s}\b", t.upper())]
+        if recognized:
+            spec["universe"]["symbols"] = recognized if xs else recognized[:1]
+        params = spec["forecast"]["rules"][0]["params"]
+        if xs:
+            params.update(count=_extract_int(lower, [r"top\s+(\d+)"], 1),
+                          skip=_extract_int(lower, [r"skip\s+(\d+)"], 21))
+        else:
+            params.update(lookback=_extract_int(lower, [r"lookback\s+(\d+)"], 250),
+                          hold=_extract_int(lower, [r"hold\s+(\d+)"], 25))
+        if re.search(r"\bshort\b", lower) and not re.search(r"\bno shorts?\b", lower):
+            spec["constraints"]["allow_short"] = True
+            spec["execution"]["product"] = "SIMULATED_BORROW"
+        warnings.append("Verify symbols and momentum parameters. Daily simulation only; no live orders.")
+        return validate_spec(spec), warnings, humanize_spec(spec)
     if re.search(r"\b(pairs?|triplet|kalman|johansen)\b", lower):
         from .library import get_builtin
 

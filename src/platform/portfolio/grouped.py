@@ -4,6 +4,7 @@ import math
 
 from ..forecast.engine import basket_target
 from ..strategies.mean_reversion import cross_section, xs_weights
+from ..strategies.momentum import cross_momentum
 
 
 def exact_batch(book, targets, day, leverage):
@@ -35,15 +36,25 @@ class AtomicGroup:
         return (*orders, 1.0)
 
 
-class NeutralBasket(AtomicGroup):
+class Basket(AtomicGroup):
     source = "neutral_basket"
     warning = "Neutral basket: common gross budget, simulated borrow; no per-leg volatility target"
 
     def __init__(self, panel, config, rule):
-        self.returns = cross_section(panel, config)
-        self.gross = rule.get("params", {}).get("gross", 0.8)
+        params = rule.get("params", {})
+        self.gross = params.get("gross", 0.8)
+        self.long_only = not config.spec["constraints"].get("allow_short")
+        self.schedule = None
+        if rule["type"] == "xs_momentum":
+            self.source = "xs_momentum"
+            self.warning = "25 overlapping tranches; unused and offsetting weights stay in cash"
+            self.returns, self.schedule = cross_momentum(panel, config, params, not self.long_only)
+        else:
+            self.returns = cross_section(panel, config)
 
     def within_tolerance(self, book, eligible):
+        if self.long_only:
+            return min(eligible.values()) >= 0
         residual = math.fsum(q * book.marks[s] for s, q in eligible.items())
         tolerance = max(book.marks[s] for s, q in eligible.items() if q)
         return abs(residual) <= tolerance + 1e-9
@@ -55,7 +66,10 @@ class NeutralBasket(AtomicGroup):
         positions = book.positions
         held = {s for s, q in positions.items() if q}
         returns = self.returns.iloc[i].dropna().to_dict()
-        weights = xs_weights(returns) if len(returns) >= 2 else {}
+        if self.schedule is None:
+            weights = xs_weights(returns) if len(returns) >= 2 else {}
+        else:
+            weights = self.schedule.get(ts, {})
         budget = max(0.0, min(capital * self.gross, book.equity() * replay.risk.max_leverage))
         reason = "rebalance"
         residual = None
@@ -68,9 +82,15 @@ class NeutralBasket(AtomicGroup):
             targets = dict.fromkeys(positions, 0)
             reason = exit_reason or "forced_flat"
         elif not weights:
-            reason = "insufficient_universe"
+            if self.schedule is not None:
+                targets = dict.fromkeys(positions, 0)
+                reason = "no_active_weights"
+            else:
+                reason = "insufficient_universe"
         else:
-            proposed = basket_target(weights, book.marks, budget)
+            gross = math.fsum(abs(w) for w in weights.values())
+            unit = {s: w / gross for s, w in weights.items()} if gross else weights
+            proposed = basket_target(unit, book.marks, budget * gross, long_only=self.long_only)
             residual = proposed["residual"]
             if proposed["accepted"]:
                 targets = {s: proposed["targets"].get(s, 0) for s in positions}
