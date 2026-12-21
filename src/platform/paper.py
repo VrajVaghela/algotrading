@@ -20,6 +20,7 @@ from .broker.service import quantity_from_notional, reconcile_order, submit_and_
 from .data.quality import bar_tradable, last_tradable_row
 from .db import PaperSession, User, require_session_storage
 from .dsl import LEGACY_WARNING, fill_timing
+from .analytics.costs_india import IndiaLedger, WARNING as FEE_WARNING
 from .dsl_strategy import DSLStrategy, _compute_indicators, predicate_values
 from .marketdata.symbols import is_index, split_exchange_symbol
 from .risk import RiskConfig
@@ -160,6 +161,8 @@ def require_live_fixed_sizing(spec: Dict[str, Any], meta: Optional[dict] = None)
     execution = spec.get("execution") or {}
     if not isinstance(execution, dict):
         raise ValueError("Live execution must be an object.")
+    if execution.get("cost_preset") is not None:
+        raise ValueError("India fee scenarios are simulation-only.")
     if spec.get("version", 1) != 1 or "forecast" in spec:
         raise ValueError("Live execution requires a v1 strategy.")
     risk = RiskConfig.from_spec(spec)
@@ -258,6 +261,12 @@ def start_paper_session(
         meta["fill"] = fill_timing(strategy.spec)
         if meta["fill"] == "same_close":
             meta["execution_warnings"] = [LEGACY_WARNING]
+        preset = strategy.spec.get("execution", {}).get("cost_preset")
+        if preset:
+            if not (slippage >= 0 and meta["half_spread"] >= 0 and slippage + meta["half_spread"] < 1):
+                raise ValueError("Expected nonnegative slippage and half-spread summing to less than one")
+            fees = IndiaLedger(preset)
+            meta.update(fee_state=fees.state, cost_schedule=fees.schedule, execution_warnings=[FEE_WARNING])
         meta.update(predicate_edges={}, pending_intent=None)
     session = PaperSession(
         user_id=user_id,
@@ -1164,6 +1173,8 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         meta.update(predicate_edges=replay.edges, pending_intent=replay.pending,
                     fill=replay.timing, execution_warnings=replay.warnings,
                     last_mark=replay.last_mark, last_dd=replay.last_dd)
+        if engine.cost_ledger is not None:
+            meta["fee_state"] = engine.cost_ledger.state
         if not exhaust_completes:
             meta["last_simulated_bar"] = _bar_key(signals_df.date.iat[end - 1])
         next_bar_index = end
@@ -1236,6 +1247,7 @@ def session_to_dict(session: PaperSession, total_bars: Optional[int] = None) -> 
     meta = session.meta() if hasattr(session, "meta") else json.loads(session.meta_json or "{}")
     public_meta = dict(meta)
     public_meta.pop("pending_order", None)
+    public_meta.pop("fee_state", None)
     pending = meta.get("pending_order")
     return {
         "id": session.id,

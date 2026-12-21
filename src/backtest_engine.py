@@ -103,6 +103,7 @@ class BacktestEngine:
         """
         self.initial_capital = initial_capital
         self.commission = commission
+        self.cost_ledger = None
         self.slippage = slippage
         self.position_size = position_size
         self.allow_short = allow_short
@@ -124,6 +125,10 @@ class BacktestEngine:
 
     def _fill_impact(self) -> float:
         return max(0.0, float(self.slippage)) + max(0.0, float(self.half_spread))
+
+    @property
+    def commission_rate(self):
+        return self.commission if self.cost_ledger is None else 0.
 
     def apply_bar_risk(self, date: datetime, close: float) -> float:
         """Apply max-DD kill-switch and per-position stop / take-profit. Returns DD %."""
@@ -199,6 +204,7 @@ class BacktestEngine:
         self.equity_history = []
         self.halted = False
         self.peak_equity = self.initial_capital
+        self.cost_ledger = None
         
         # A DSL decision needs the actual book. Classic strategies retain their
         # existing signal-vector interpretation and end liquidation.
@@ -230,6 +236,8 @@ class BacktestEngine:
         params = dict(strategy.get_params() or {})
         if replay is not None:
             params.update(fill=replay.timing, warnings=replay.warnings)
+        if self.cost_ledger is not None:
+            params["cost_schedule"] = self.cost_ledger.schedule
         params['risk'] = {
             'stop_loss_pct': self.stop_loss_pct,
             'take_profit_pct': self.take_profit_pct,
@@ -329,11 +337,16 @@ class BacktestEngine:
             if entry_price <= 0:
                 return False
             if side == 'LONG' or frozen is not None:
-                max_affordable = self.cash / (entry_price * (1 + self.commission))
+                max_affordable = self.cash / (entry_price * (1 + self.commission_rate))
                 shares = min(shares, max_affordable)
             if shares <= 0:
                 return False
-            commission_cost = shares * entry_price * self.commission
+            if self.cost_ledger is not None:
+                shares = self.cost_ledger.affordable(self.cash, entry_price, shares,
+                                                     "BUY" if side == "LONG" else "SELL")
+                if shares <= 0:
+                    return False
+            commission_cost = shares * entry_price * self.commission_rate
             if side == 'LONG':
                 self.cash -= shares * entry_price + commission_cost
             else:
@@ -341,7 +354,7 @@ class BacktestEngine:
                 self.cash += shares * entry_price - commission_cost
         else:
             available_capital = self.cash * self.position_size
-            commission_cost = available_capital * self.commission
+            commission_cost = available_capital * self.commission_rate
             capital_for_shares = available_capital - commission_cost
             shares = capital_for_shares / entry_price if entry_price > 0 else 0.0
             if shares <= 0:
@@ -371,13 +384,13 @@ class BacktestEngine:
         if self.position.side == 'LONG':
             exit_price = price * (1 - impact)
             proceeds = self.position.shares * exit_price
-            commission_cost = proceeds * self.commission
+            commission_cost = proceeds * self.commission_rate
             self.cash += proceeds - commission_cost
         else:
             # Cover at the ask; commission on cover notional, not residual collateral
             exit_price = price * (1 + impact)
             cover_notional = self.position.shares * exit_price
-            commission_cost = cover_notional * self.commission
+            commission_cost = cover_notional * self.commission_rate
             self.cash -= cover_notional + commission_cost
         
         trade = Trade(

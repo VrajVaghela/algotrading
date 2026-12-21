@@ -14,6 +14,7 @@ import pandas as pd
 
 from ..indicators import TechnicalIndicators
 from ..strategy import BaseStrategy, Signal
+from .analytics.costs_india import IndiaLedger, WARNING as FEE_WARNING
 from .dsl import LEGACY_WARNING, fill_timing, validate_spec
 
 
@@ -198,6 +199,12 @@ class DSLReplay:
         self.timing = fill_timing(spec)
         self.legacy = self.timing == "same_close"
         self.warnings = [LEGACY_WARNING] if self.legacy else []
+        preset = spec.get("execution", {}).get("cost_preset")
+        if preset:
+            if not (engine.slippage >= 0 and engine.slippage + engine.half_spread < 1):
+                raise ValueError("Expected slippage and half-spread summing to less than one")
+            engine.cost_ledger = IndiaLedger(preset, state.get("fee_state"))
+            self.warnings.append(FEE_WARNING)
         self.pending = state.get("pending_intent")
         self.edges = state.get("predicate_edges", {})
         self.fills = []
@@ -241,7 +248,7 @@ class DSLReplay:
         elif not self.legacy:
             equity = engine._calculate_equity(price)
             if engine.share_sizer is None:
-                qty = equity * engine.position_size / (price * (1 + engine.commission))
+                qty = equity * engine.position_size / (price * (1 + engine.commission_rate))
             else:
                 qty = engine.share_sizer(equity, price, i)
             if not math.isfinite(qty) or qty <= 0:
@@ -282,6 +289,15 @@ class DSLReplay:
             if not engine._open_position(date, price, side, frozen=None if self.legacy else intent):
                 return False
             qty, fill = engine.position.shares, engine.position.entry_price
+        if engine.cost_ledger is not None:
+            # One independent account and instrument per DSL simulation. Each
+            # intent is a fully filled order; spread and slippage are in fill.
+            side = "BUY" if action in ("BUY", "COVER") else "SELL"
+            costs = engine.cost_ledger.charge(side, fill, qty, date, intent["decision_date"])
+            engine.cash -= sum(costs.values())
+            costs.update(slippage=price * qty * max(0., engine.slippage),
+                         half_spread=price * qty * engine.half_spread)
+            intent = {**intent, "costs": costs}
         pos = engine.position
         snapshot = {**asdict(pos), "entry_date": str(pos.entry_date)} if pos else None
         self.fills.append({
