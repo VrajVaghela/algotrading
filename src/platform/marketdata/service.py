@@ -93,11 +93,19 @@ def load_market_frame(req: MarketDataRequest) -> tuple[pd.DataFrame, Dict[str, A
             start=req.start,
             end=req.end,
         )
+        dataset_timeframe = None
+        try:
+            from ...api_server import get_dataset_timeframe
+
+            dataset_timeframe = get_dataset_timeframe()
+        except Exception:
+            dataset_timeframe = None
         meta = {
             **req.to_meta(),
             "resolved_source": "csv",
             "resolved_provider": "csv",
             "bars": len(df),
+            "dataset_timeframe": dataset_timeframe,
         }
         return df, meta
 

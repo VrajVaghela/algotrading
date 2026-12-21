@@ -46,6 +46,8 @@ _DATA_SESSION_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 # Per-scope data caches (never share one upload across all visitors)
 _data_cache_by_key: dict = {}
 _uploaded_path_by_key: dict = {}
+_dataset_timeframe_by_key: dict = {}
+_builtin_dataset_timeframe = None
 _default_data_cache = None
 _last_backtest_by_key: dict = {}
 # Opaque folder tokens so filesystem paths never embed sequential user IDs
@@ -242,9 +244,29 @@ def _cap_rows(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def get_dataset_timeframe() -> Optional[str]:
+    """Timeframe stored with the active CSV/sample dataset, if any."""
+    key = _ensure_scoped_session() if has_request_context() else _data_scope_key()
+    if key in _uploaded_path_by_key:
+        return _dataset_timeframe_by_key.get(key)
+    get_data()
+    if key in _dataset_timeframe_by_key:
+        return _dataset_timeframe_by_key.get(key)
+    return _builtin_dataset_timeframe
+
+
+def set_dataset_timeframe(timeframe: Optional[str]) -> None:
+    """Record the explicit timeframe that belongs to the active dataset."""
+    key = _ensure_scoped_session() if has_request_context() else _data_scope_key()
+    if timeframe:
+        _dataset_timeframe_by_key[key] = str(timeframe).strip().lower()
+    else:
+        _dataset_timeframe_by_key.pop(key, None)
+
+
 def get_data():
     """Load and cache market data, scoped per user / anonymous session."""
-    global _default_data_cache
+    global _default_data_cache, _builtin_dataset_timeframe
 
     key = _ensure_scoped_session() if has_request_context() else _data_scope_key()
     if key in _data_cache_by_key and _data_cache_by_key[key] is not None:
@@ -259,6 +281,11 @@ def get_data():
             df = _cap_rows(loader.load_csv(uploaded))
             loader.validate_ohlcv(df)
             _data_cache_by_key[key] = df
+            sidecar = Path(uploaded).parent / "data.timeframe"
+            if sidecar.exists() and key not in _dataset_timeframe_by_key:
+                stored = sidecar.read_text().strip().lower()
+                if stored:
+                    _dataset_timeframe_by_key[key] = stored
             return df
         except Exception as e:
             print(f"Error loading uploaded file for {key}: {e}")
@@ -277,15 +304,21 @@ def get_data():
         if excel_files:
             _default_data_cache = loader.load_excel(str(excel_files[0]))
             print(f"Loaded data from {excel_files[0].name}")
+            _builtin_dataset_timeframe = None
         elif zip_files:
             _default_data_cache = loader.load_from_zip(str(zip_files[0]))
             print(f"Loaded data from {zip_files[0].name}")
+            _builtin_dataset_timeframe = None
         elif csv_files:
             _default_data_cache = loader.load_csv(str(csv_files[0]))
             print(f"Loaded data from {csv_files[0].name}")
+            sidecar = csv_files[0].with_suffix(csv_files[0].suffix + ".timeframe")
+            _builtin_dataset_timeframe = sidecar.read_text().strip().lower() if sidecar.exists() else None
         else:
             print("No data files found, using synthetic sample data")
             _default_data_cache = load_sample_data()
+            # Generator emits business-day bars; that provenance is stored, not inferred.
+            _builtin_dataset_timeframe = "1d"
 
         loader.validate_ohlcv(_default_data_cache)
         _default_data_cache = _cap_rows(_default_data_cache)
@@ -293,6 +326,7 @@ def get_data():
         print(f"Error loading data: {e}")
         print("Falling back to sample data")
         _default_data_cache = _cap_rows(load_sample_data())
+        _builtin_dataset_timeframe = "1d"
 
     _data_cache_by_key[key] = _default_data_cache
     return _default_data_cache
@@ -368,8 +402,24 @@ def api_upload_file():
             df = _cap_rows(df)
             df.to_csv(filepath, index=False)
 
+        raw_tf = (request.form.get("timeframe") or request.args.get("timeframe") or "").strip()
+        stored_tf = raw_tf.lower() or None
+        if stored_tf:
+            from .platform.sizing import normalize_timeframe, resolve_cadence
+
+            stored_tf = normalize_timeframe(stored_tf)
+            if resolve_cadence(None, stored_tf) == "unknown":
+                return jsonify({"success": False, "error": f"Unrecognized dataset timeframe {raw_tf}."}), 400
         _uploaded_path_by_key[key] = str(filepath)
         _data_cache_by_key[key] = df
+        if stored_tf:
+            _dataset_timeframe_by_key[key] = stored_tf
+            (filepath.parent / "data.timeframe").write_text(stored_tf)
+        else:
+            _dataset_timeframe_by_key.pop(key, None)
+            sidecar = filepath.parent / "data.timeframe"
+            if sidecar.exists():
+                sidecar.unlink()
 
         payload = {
             "success": True,

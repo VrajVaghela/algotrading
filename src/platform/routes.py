@@ -45,8 +45,10 @@ from .paper import (
     start_paper_session,
     step_paper_session,
 )
+from .costs import estimate_costs
 from .risk import RiskConfig, merge_risk_into_spec
 from .sanitize import sanitize_text
+from .sizing import daily_instrument_vol_series, preview_sizing
 
 MAX_PAPER_BARS_PER_STEP = 100
 MAX_LIBRARY_PUBLIC = 50
@@ -334,7 +336,20 @@ def _resolve_spec(db: Session, data: dict, user=None) -> dict:
 
 def _load_frame_for_request(data: dict, spec: Optional[dict] = None):
     req = MarketDataRequest.from_mapping(data, spec=spec)
-    return load_market_frame(req)
+    df, meta = load_market_frame(req)
+    meta = dict(meta or {})
+    # Only a timeframe the caller actually sent is a CSV request field.
+    # MarketDataRequest defaults to Spec/1d and must not count as provenance.
+    raw_tf = data.get("timeframe")
+    if raw_tf:
+        meta["explicit_timeframe"] = str(raw_tf).strip().lower()
+    return df, meta
+
+
+def _csv_dataset_meta():
+    from ..api_server import get_dataset_timeframe
+
+    return {"resolved_source": "csv", "dataset_timeframe": get_dataset_timeframe()}
 
 
 def _frame_for_session(session: PaperSession):
@@ -432,8 +447,28 @@ def api_backtest_dsl():
     strategy = DSLStrategy(spec=spec, data_timeframe=timeframe)
     initial_capital = float(data.get("initial_capital", 100000))
     commission = float(data.get("commission", 0.001))
+    slippage = float(data.get("slippage", 0.0005))
     risk = RiskConfig.from_spec(spec)
-    result = run_backtest(df, strategy, initial_capital=initial_capital, commission=commission, risk=risk)
+    try:
+        risk.bind_frame_cadence(
+            df,
+            meta=market_meta,
+            spec=spec,
+            request_timeframe=data.get("timeframe"),
+        )
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    if data.get("half_spread") is not None:
+        risk.half_spread = float(data.get("half_spread") or 0.0)
+    result = run_backtest(
+        df,
+        strategy,
+        initial_capital=initial_capital,
+        commission=commission,
+        slippage=slippage,
+        half_spread=risk.half_spread,
+        risk=risk,
+    )
     metrics = calculate_metrics(result)
     payload = serialize_backtest_result(result, metrics, initial_capital)
 
@@ -492,6 +527,18 @@ def api_paper_start():
         market_meta["resolved_broker"] = None
 
     try:
+        if execution_mode == "live":
+            from .paper import require_live_fixed_sizing
+
+            require_live_fixed_sizing(spec)
+        else:
+            risk = RiskConfig.from_spec(spec)
+            risk.bind_frame_cadence(
+                df,
+                meta=market_meta,
+                spec=spec,
+                request_timeframe=data.get("timeframe"),
+            )
         session = start_paper_session(
             g.db,
             user_id=g.user.id,
@@ -500,9 +547,11 @@ def api_paper_start():
             strategy_id=data.get("strategy_id"),
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
+            slippage=float(data.get("slippage", 0.0005)),
+            half_spread=float(data["half_spread"]) if data.get("half_spread") is not None else None,
             market_meta=market_meta,
         )
-    except BrokerError as e:
+    except (ValueError, BrokerError) as e:
         return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
     return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(df))})
 
@@ -627,6 +676,8 @@ def api_optimize():
             commission=float(data.get("commission", 0.001)),
             objective=data.get("objective", "sharpe_ratio"),
             max_candidates=int(data.get("max_candidates", 40)),
+            cadence_meta=_csv_dataset_meta(),
+            request_timeframe=data.get("timeframe"),
         )
         return jsonify({"success": True, **result})
     except (ValueError, DSLValidationError, KeyError) as e:
@@ -653,6 +704,8 @@ def api_walk_forward():
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
             objective=data.get("objective", "sharpe_ratio"),
+            cadence_meta=_csv_dataset_meta(),
+            request_timeframe=data.get("timeframe"),
         )
         return jsonify({"success": True, **result})
     except (ValueError, DSLValidationError, KeyError) as e:
@@ -674,9 +727,110 @@ def api_compare():
             items,
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
+            cadence_meta=_csv_dataset_meta(),
+            request_timeframe=data.get("timeframe"),
         )
         return jsonify({"success": True, **result})
     except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@platform_bp.route("/research/sizing-preview", methods=["POST"])
+@optional_auth
+def api_sizing_preview():
+    """Preview shares for volatility_target / risk_percent / percent_equity / fixed_shares."""
+    data = request.json or {}
+    try:
+        equity = float(data.get("equity", data.get("initial_capital", 100000)))
+        mode = data.get("mode") or (data.get("sizing") or {}).get("mode") or "percent_equity"
+        value = data.get("value")
+        if value is None:
+            value = (data.get("sizing") or {}).get("value", 95)
+        value = float(value)
+        sizing_blob = data.get("sizing") or {}
+        if mode == "volatility_target":
+            override = data.get("target_annual_vol", sizing_blob.get("target_annual_vol"))
+            if override is not None:
+                value = float(override)
+        atr_period = int(data.get("atr_period", sizing_blob.get("atr_period", 14)))
+        atr_stop_mult = float(data.get("atr_stop_mult", (data.get("sizing") or {}).get("atr_stop_mult", 2.0)))
+        max_leverage = float(data.get("max_leverage", (data.get("sizing") or {}).get("max_leverage", 1.0)))
+        stop_loss_pct = data.get("stop_loss_pct")
+        if stop_loss_pct is None:
+            stop_loss_pct = ((data.get("constraints") or {}).get("stop_loss_pct"))
+        stop_loss_pct = float(stop_loss_pct) if stop_loss_pct is not None else None
+
+        price = data.get("price")
+        atr = data.get("atr")
+        needs_frame = price is None or (atr is None and mode in ("volatility_target", "risk_percent"))
+        market_meta = None
+        if needs_frame:
+            spec = data.get("spec") if isinstance(data.get("spec"), dict) else None
+            df, market_meta = _load_frame_for_request(data, spec=spec)
+            if price is None:
+                price = float(df["close"].iloc[-1])
+            if atr is None and mode in ("volatility_target", "risk_percent"):
+                from .sizing import cadence_requires_timeframe, resolve_sizing_timeframe
+
+                if cadence_requires_timeframe(mode, stop_loss_pct):
+                    timeframe = resolve_sizing_timeframe(
+                        meta=market_meta,
+                        request_timeframe=data.get("timeframe"),
+                    )
+                    series = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
+                    finite = series.dropna()
+                    atr = float(finite.iloc[-1]) if finite.size else None
+        price = float(price)
+
+        result = preview_sizing(
+            mode=mode,
+            equity=equity,
+            price=price,
+            value=value,
+            atr=float(atr) if atr is not None else None,
+            stop_loss_pct=stop_loss_pct,
+            atr_stop_mult=atr_stop_mult,
+            max_leverage=max_leverage,
+        )
+        return jsonify({
+            "success": True,
+            "sizing": {
+                "mode": result.mode,
+                "shares": result.shares,
+                "notional": result.notional,
+                "equity_fraction": result.equity_fraction,
+                "price": price,
+                "atr": atr,
+                "detail": result.detail,
+            },
+        })
+    except (ValueError, KeyError, TypeError, MarketDataError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+@platform_bp.route("/research/cost-estimate", methods=["POST"])
+@optional_auth
+def api_cost_estimate():
+    """Round-trip cost and optional annual drag from turnover (Chan/Carver)."""
+    data = request.json or {}
+    try:
+        est = estimate_costs(
+            commission=float(data.get("commission", 0.001)),
+            slippage=float(data.get("slippage", 0.0005)),
+            half_spread=float(data.get("half_spread", 0.0)),
+            turnover_per_year=float(data["turnover_per_year"]) if data.get("turnover_per_year") is not None else None,
+            notional=float(data["notional"]) if data.get("notional") is not None else None,
+        )
+        return jsonify({
+            "success": True,
+            "costs": {
+                "round_trip_fraction": est.round_trip_fraction,
+                "round_trip_bps": est.round_trip_bps,
+                "annual_drag_fraction": est.annual_drag_fraction,
+                "detail": est.detail,
+            },
+        })
+    except (ValueError, TypeError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
 
@@ -749,6 +903,15 @@ def api_watchlist_run(watchlist_id: int):
 
     df = get_data()
     risk = RiskConfig.from_spec(spec)
+    try:
+        risk.bind_frame_cadence(
+            df,
+            spec=spec,
+            meta=_csv_dataset_meta(),
+            request_timeframe=data.get("timeframe"),
+        )
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
     # Phase 2: single shared OHLC series; report per watchlist symbol as labeled runs
     # (multi-file symbol routing lands with live/marketdata adapters in Phase 3)
     base_result = run_backtest(

@@ -139,11 +139,27 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
         errors.append("entry requires at least a long or short expression")
 
     sizing = spec.get("sizing") or {}
-    if sizing.get("mode") not in (None, "percent_equity", "fixed_shares", "risk_percent"):
-        errors.append("sizing.mode must be percent_equity, risk_percent, or fixed_shares")
+    allowed_modes = (None, "percent_equity", "fixed_shares", "risk_percent", "volatility_target")
+    if sizing.get("mode") not in allowed_modes:
+        errors.append(
+            "sizing.mode must be percent_equity, risk_percent, fixed_shares, or volatility_target"
+        )
+    for key in ("atr_period", "atr_stop_mult", "max_leverage", "target_annual_vol", "half_spread"):
+        if key in sizing and sizing[key] is not None:
+            try:
+                num = float(sizing[key])
+                if num < 0:
+                    errors.append(f"sizing.{key} must be >= 0")
+                elif key == "atr_period":
+                    sizing["atr_period"] = max(1, int(num))
+                else:
+                    sizing[key] = num
+            except (TypeError, ValueError):
+                errors.append(f"sizing.{key} must be a number")
+    spec["sizing"] = sizing
 
     constraints = spec.get("constraints") or {}
-    for key in ("stop_loss_pct", "take_profit_pct", "max_drawdown_pct"):
+    for key in ("stop_loss_pct", "take_profit_pct", "max_drawdown_pct", "half_spread"):
         if key in constraints and constraints[key] is not None:
             try:
                 val = float(constraints[key])

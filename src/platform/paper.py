@@ -30,6 +30,8 @@ def _serialize_position(pos: Optional[Position]) -> Optional[dict]:
         "entry_price": pos.entry_price,
         "shares": pos.shares,
         "side": pos.side,
+        "stop_price": pos.stop_price,
+        "take_price": pos.take_price,
     }
 
 
@@ -168,6 +170,18 @@ def _live_predicates(df: pd.DataFrame, spec: dict):
     return data, long_entry, long_exit
 
 
+def require_live_fixed_sizing(spec: Dict[str, Any]) -> None:
+    """Live broker orders keep PR #10 percent-equity sizing and the cash cap."""
+    risk = RiskConfig.from_spec(spec)
+    mode = (risk.sizing_mode or "percent_equity").lower()
+    if mode != "percent_equity":
+        raise ValueError(
+            "Live broker execution supports percent_equity sizing only. "
+            "Volatility-target, risk-percent, fixed-share sizing, and ATR stops "
+            "are not available in live mode."
+        )
+
+
 def require_live_market(meta: Dict[str, Any]) -> None:
     source = str(meta.get("resolved_source") or meta.get("source") or "").lower()
     if source != "live":
@@ -187,15 +201,22 @@ def start_paper_session(
     initial_capital: float = 100000.0,
     commission: float = 0.001,
     slippage: float = 0.0005,
+    half_spread: Optional[float] = None,
     market_meta: Optional[Dict[str, Any]] = None,
 ) -> PaperSession:
     strategy = DSLStrategy(spec=spec)
     meta = dict(market_meta or {})
     meta.setdefault("bars_at_start", len(df))
     meta.setdefault("execution_mode", "paper")
+    # None → use Spec; explicit request value wins (including 0).
+    if half_spread is None:
+        meta["half_spread"] = float(RiskConfig.from_spec(spec).half_spread or 0.0)
+    else:
+        meta["half_spread"] = float(half_spread)
     bar_index = 0
     if _execution_mode(meta) == "live":
         require_live_market(meta)
+        require_live_fixed_sizing(spec)
         timeframe = str(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe") or "1d")
         # Warm up on historical lookback; do not trade those bars.
         bar_index = completed_bar_count(df, timeframe)
@@ -428,9 +449,21 @@ def _risk_exit_reason(
         favorable = (entry - close) / entry * 100.0 if entry else 0.0
     if risk.max_drawdown_pct is not None and dd_pct >= risk.max_drawdown_pct:
         return "MAX_DD", peak
-    if risk.stop_loss_pct is not None and adverse >= risk.stop_loss_pct:
+    stop_price = engine.position.stop_price
+    if stop_price is not None:
+        if engine.position.side == "LONG" and close <= float(stop_price):
+            return "STOP_LOSS", peak
+        if engine.position.side == "SHORT" and close >= float(stop_price):
+            return "STOP_LOSS", peak
+    elif risk.stop_loss_pct is not None and adverse >= risk.stop_loss_pct:
         return "STOP_LOSS", peak
-    if risk.take_profit_pct is not None and favorable >= risk.take_profit_pct:
+    take_price = engine.position.take_price
+    if take_price is not None:
+        if engine.position.side == "LONG" and close >= float(take_price):
+            return "TAKE_PROFIT", peak
+        if engine.position.side == "SHORT" and close <= float(take_price):
+            return "TAKE_PROFIT", peak
+    elif risk.take_profit_pct is not None and favorable >= risk.take_profit_pct:
         return "TAKE_PROFIT", peak
     return None, peak
 
@@ -655,12 +688,29 @@ def step_paper_session(
     meta = session.meta() if hasattr(session, "meta") else json.loads(session.meta_json or "{}")
     live = _execution_mode(meta) == "live"
     symbol = str(meta.get("symbol") or (spec.get("universe") or {}).get("symbols", ["RELIANCE"])[0])
+    # Live warmup / bar completion still uses the session fetch interval.
     timeframe = str(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe") or "1d")
-
     if live:
         require_live_market(meta)
         require_kill_switch()
+        require_live_fixed_sizing(spec)
         signals_df, live_entry, live_exit = _live_predicates(df, spec)
+        # Live keeps PR #10 percent-equity sizing. Do not bind ATR cadence or stops.
+        share_sizer, stop_distance_fn = None, None
+        half_spread = 0.0
+    else:
+        # Sizing cadence must not treat a defaulted meta timeframe as a CSV request field.
+        risk.bind_frame_cadence(
+            df,
+            meta=meta,
+            spec=spec,
+            request_timeframe=meta.get("explicit_timeframe"),
+        )
+        if "half_spread" in meta and meta.get("half_spread") is not None:
+            half_spread = float(meta.get("half_spread") or 0.0)
+        else:
+            half_spread = float(risk.half_spread or 0.0)
+        share_sizer, stop_distance_fn = risk.execution_hooks(df)
 
     engine = BacktestEngine(
         initial_capital=session.initial_capital,
@@ -671,9 +721,14 @@ def step_paper_session(
         stop_loss_pct=risk.stop_loss_pct,
         take_profit_pct=risk.take_profit_pct,
         max_drawdown_pct=risk.max_drawdown_pct,
+        share_sizer=share_sizer,
+        stop_distance_fn=stop_distance_fn,
+        half_spread=0.0 if live else half_spread,
     )
 
     engine.cash = session.cash
+    engine.halted = bool(meta.get("halted"))
+    engine.peak_equity = float(meta.get("peak_equity") or session.equity or session.initial_capital)
     pos = json.loads(session.position_json) if session.position_json else None
     if pos:
         engine.position = Position(
@@ -681,6 +736,8 @@ def step_paper_session(
             entry_price=pos["entry_price"],
             shares=pos["shares"],
             side=pos["side"],
+            stop_price=pos.get("stop_price"),
+            take_price=pos.get("take_price"),
         )
     fills: List[dict] = json.loads(session.fills_json or "[]")
     equity_hist: List[dict] = json.loads(session.equity_json or "[]")
@@ -850,22 +907,60 @@ def step_paper_session(
         low = float(row["low"]) if "low" in row and pd.notna(row["low"]) else close
         signal = int(row["signal"]) if "signal" in row and pd.notna(row["signal"]) else 0
         key = _bar_key(date)
+        engine._bar_iloc = idx
 
         traded = None
         broker_fill: Optional[dict] = None
         intended_side = None
         intended_qty = 0
 
-        # Risk exits run in the stepper (engine.run is not used here).
-        risk_reason, peak_equity = _risk_exit_reason(engine, risk, close, peak_equity)
-        if risk_reason == "MAX_DD":
-            halted = True
-        if risk_reason and engine.position is not None:
-            intended_side = "SELL" if engine.position.side == "LONG" else "BUY"
-            intended_qty = int(round(float(engine.position.shares)))
-            traded = risk_reason
-        elif not halted:
-            if live:
+        if not live:
+            pos_before = engine.position
+            engine.apply_bar_risk(date, close)
+            if pos_before is not None and engine.position is None:
+                risk_action = "STOP" if pos_before.stop_price is not None else "RISK_EXIT"
+                fills.append({
+                    "date": str(date),
+                    "equity": engine._calculate_equity(close),
+                    "cash": engine.cash,
+                    "close": close,
+                    "signal": signal,
+                    "bar_index": idx,
+                    "action": risk_action,
+                    "position": _serialize_position(engine.position),
+                    "high": high,
+                    "low": low,
+                })
+            if not engine.halted:
+                if signal == 1:
+                    if engine.position is None:
+                        if engine._open_position(date, close, "LONG"):
+                            traded = "BUY"
+                    elif engine.position.side == "SHORT":
+                        engine._close_position(date, close)
+                        if engine._open_position(date, close, "LONG"):
+                            traded = "COVER_BUY"
+                        else:
+                            traded = "COVER"
+                elif signal == -1:
+                    if engine.position is not None and engine.position.side == "LONG":
+                        engine._close_position(date, close)
+                        traded = "SELL"
+                    elif engine.position is None and engine.allow_short:
+                        if engine._open_position(date, close, "SHORT"):
+                            traded = "SHORT"
+            peak_equity = engine.peak_equity
+            halted = engine.halted
+        else:
+            # Risk exits run in the stepper (engine.run is not used here).
+            risk_reason, peak_equity = _risk_exit_reason(engine, risk, close, peak_equity)
+            if risk_reason == "MAX_DD":
+                halted = True
+            if risk_reason and engine.position is not None:
+                intended_side = "SELL" if engine.position.side == "LONG" else "BUY"
+                intended_qty = int(round(float(engine.position.shares)))
+                traded = risk_reason
+            elif not halted:
                 enter_now = bool(live_entry.iloc[idx]) if live_entry is not None else False
                 leave_now = bool(live_exit.iloc[idx]) if live_exit is not None else False
                 if engine.position is None and enter_now:
@@ -883,21 +978,6 @@ def step_paper_session(
                     intended_qty = int(round(float(engine.position.shares)))
                     traded = "SELL"
                     signal = -1
-            elif signal == 1:
-                if engine.position is None:
-                    intended_side = "BUY"
-                    traded = "BUY"
-                elif engine.position.side == "SHORT":
-                    intended_side = "BUY"
-                    intended_qty = int(round(float(engine.position.shares)))
-                    traded = "COVER_BUY"
-            elif signal == -1:
-                if engine.position is not None and engine.position.side == "LONG":
-                    intended_side = "SELL"
-                    intended_qty = int(round(float(engine.position.shares)))
-                    traded = "SELL"
-                elif engine.position is None and engine.allow_short:
-                    traded = "SHORT"
 
         if live and traded and intended_side:
             if intended_qty <= 0:
@@ -1019,17 +1099,6 @@ def step_paper_session(
                     session.status = "stopped"
                     break
 
-        if not live:
-            if traded == "BUY":
-                engine._open_position(date, close, "LONG")
-            elif traded == "COVER_BUY":
-                engine._close_position(date, close)
-                engine._open_position(date, close, "LONG")
-            elif traded in ("SELL", "STOP_LOSS", "TAKE_PROFIT", "MAX_DD"):
-                engine._close_position(date, close)
-            elif traded == "SHORT":
-                engine._open_position(date, close, "SHORT")
-
         eq = engine._calculate_equity(close)
         peak_equity = max(peak_equity, eq)
         point = {
@@ -1053,9 +1122,8 @@ def step_paper_session(
             last_acted = key
             meta["last_acted_bar"] = key
 
-    if live:
-        meta["peak_equity"] = peak_equity
-        meta["halted"] = halted
+    meta["peak_equity"] = peak_equity if live else engine.peak_equity
+    meta["halted"] = halted if live else engine.halted
 
     next_bar_index = session.bar_index
     if not live:
@@ -1088,9 +1156,8 @@ def step_paper_session(
     elif next_status == "stepping":
         next_status = "active"
 
-    if live:
-        meta["peak_equity"] = peak_equity
-        meta["halted"] = halted
+    meta["peak_equity"] = peak_equity if live else engine.peak_equity
+    meta["halted"] = halted if live else engine.halted
     _persist_step_outcome(
         db,
         session,

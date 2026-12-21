@@ -63,6 +63,8 @@ def run_grid_search(
     commission: float = 0.001,
     objective: str = "sharpe_ratio",
     max_candidates: int = 50,
+    cadence_meta: Optional[Dict[str, Any]] = None,
+    request_timeframe: Optional[str] = None,
 ) -> Dict[str, Any]:
     base_spec = validate_spec(base_spec)
     combos = expand_grid(param_grid)[: max(1, max_candidates)]
@@ -72,6 +74,9 @@ def run_grid_search(
         try:
             spec = _apply_param_overrides(base_spec, overrides) if overrides else deepcopy(base_spec)
             risk = RiskConfig.from_spec(spec)
+            risk.bind_frame_cadence(
+                df, spec=spec, meta=cadence_meta, request_timeframe=request_timeframe
+            )
             strategy = DSLStrategy(spec=spec)
             bt = run_backtest(
                 df,
@@ -121,6 +126,8 @@ def walk_forward(
     initial_capital: float = 100000,
     commission: float = 0.001,
     objective: str = "sharpe_ratio",
+    cadence_meta: Optional[Dict[str, Any]] = None,
+    request_timeframe: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Split series into windows. Optionally optimize on train, always evaluate on OOS.
@@ -170,6 +177,8 @@ def walk_forward(
                 commission=commission,
                 objective=objective,
                 max_candidates=30,
+                cadence_meta=cadence_meta,
+                request_timeframe=request_timeframe,
             )
             opt_summary = {
                 "best": opt.get("best"),
@@ -180,7 +189,13 @@ def walk_forward(
 
         risk = RiskConfig.from_spec(used_spec)
         strategy = DSLStrategy(spec=used_spec)
+        risk.bind_frame_cadence(
+            train_df, spec=used_spec, meta=cadence_meta, request_timeframe=request_timeframe
+        )
         is_bt = run_backtest(train_df, strategy, initial_capital=initial_capital, commission=commission, risk=risk)
+        risk.bind_frame_cadence(
+            test_df, spec=used_spec, meta=cadence_meta, request_timeframe=request_timeframe
+        )
         oos_bt = run_backtest(test_df, DSLStrategy(spec=used_spec), initial_capital=initial_capital, commission=commission, risk=risk)
         is_m = calculate_metrics(is_bt)
         oos_m = calculate_metrics(oos_bt)

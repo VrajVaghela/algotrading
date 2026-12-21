@@ -44,6 +44,8 @@ class Position:
     entry_price: float
     shares: float
     side: str  # 'LONG' or 'SHORT'
+    stop_price: Optional[float] = None
+    take_price: Optional[float] = None
 
 
 @dataclass
@@ -76,7 +78,10 @@ class BacktestEngine:
                  allow_short: bool = False,
                  stop_loss_pct: Optional[float] = None,
                  take_profit_pct: Optional[float] = None,
-                 max_drawdown_pct: Optional[float] = None):
+                 max_drawdown_pct: Optional[float] = None,
+                 share_sizer=None,
+                 stop_distance_fn=None,
+                 half_spread: float = 0.0):
         """
         Initialize backtesting engine.
         
@@ -89,6 +94,9 @@ class BacktestEngine:
             stop_loss_pct: Close long if adverse move >= this % from entry
             take_profit_pct: Close long if favorable move >= this % from entry
             max_drawdown_pct: Flatten and halt new entries if equity DD from peak >= this %
+            share_sizer: Optional (equity, price, bar_iloc) -> shares for dynamic sizing
+            stop_distance_fn: Optional (price, bar_iloc) -> stop distance in price units
+            half_spread: Half bid-ask spread as a fraction of price, paid each fill
         """
         self.initial_capital = initial_capital
         self.commission = commission
@@ -98,6 +106,9 @@ class BacktestEngine:
         self.stop_loss_pct = stop_loss_pct
         self.take_profit_pct = take_profit_pct
         self.max_drawdown_pct = max_drawdown_pct
+        self.share_sizer = share_sizer
+        self.stop_distance_fn = stop_distance_fn
+        self.half_spread = max(0.0, float(half_spread or 0.0))
         
         # State
         self.cash = initial_capital
@@ -106,6 +117,60 @@ class BacktestEngine:
         self.equity_history: List[Dict] = []
         self.halted = False
         self.peak_equity = initial_capital
+        self._bar_iloc = 0
+
+    def _fill_impact(self) -> float:
+        return max(0.0, float(self.slippage)) + max(0.0, float(self.half_spread))
+
+    def apply_bar_risk(self, date: datetime, close: float) -> float:
+        """Apply max-DD kill-switch and per-position stop / take-profit. Returns DD %."""
+        current_equity = self._calculate_equity(close)
+        self.peak_equity = max(self.peak_equity, current_equity)
+        dd_pct = 0.0
+        if self.peak_equity > 0:
+            dd_pct = (self.peak_equity - current_equity) / self.peak_equity * 100.0
+
+        if (
+            self.max_drawdown_pct is not None
+            and dd_pct >= self.max_drawdown_pct
+            and not self.halted
+        ):
+            if self.position is not None:
+                self._close_position(date, close)
+            self.halted = True
+
+        if self.position is not None and not self.halted:
+            hit_stop = False
+            hit_tp = False
+            if self.position.stop_price is not None:
+                if self.position.side == 'LONG' and close <= self.position.stop_price:
+                    hit_stop = True
+                elif self.position.side == 'SHORT' and close >= self.position.stop_price:
+                    hit_stop = True
+            elif self.stop_loss_pct is not None:
+                entry = self.position.entry_price
+                if self.position.side == 'LONG':
+                    adverse = (entry - close) / entry * 100.0
+                else:
+                    adverse = (close - entry) / entry * 100.0
+                hit_stop = adverse >= self.stop_loss_pct
+
+            if self.position.take_price is not None:
+                if self.position.side == 'LONG' and close >= self.position.take_price:
+                    hit_tp = True
+                elif self.position.side == 'SHORT' and close <= self.position.take_price:
+                    hit_tp = True
+            elif self.take_profit_pct is not None:
+                entry = self.position.entry_price
+                if self.position.side == 'LONG':
+                    favorable = (close - entry) / entry * 100.0
+                else:
+                    favorable = (entry - close) / entry * 100.0
+                hit_tp = favorable >= self.take_profit_pct
+
+            if hit_stop or hit_tp:
+                self._close_position(date, close)
+        return dd_pct
     
     def run(self, df: pd.DataFrame, strategy: BaseStrategy) -> BacktestResult:
         """
@@ -130,40 +195,13 @@ class BacktestEngine:
         signals_df = strategy.generate_signals(df.copy())
         
         # Iterate through each bar
-        for idx, row in signals_df.iterrows():
+        for bar_i, (idx, row) in enumerate(signals_df.iterrows()):
+            self._bar_iloc = bar_i
             date = row['date']
             close = row['close']
             signal = row['signal']
             
-            current_equity = self._calculate_equity(close)
-            self.peak_equity = max(self.peak_equity, current_equity)
-            dd_pct = 0.0
-            if self.peak_equity > 0:
-                dd_pct = (self.peak_equity - current_equity) / self.peak_equity * 100.0
-
-            # Max drawdown kill-switch
-            if (
-                self.max_drawdown_pct is not None
-                and dd_pct >= self.max_drawdown_pct
-                and not self.halted
-            ):
-                if self.position is not None:
-                    self._close_position(date, close)
-                self.halted = True
-
-            # Per-position stop / take-profit
-            if self.position is not None and not self.halted:
-                entry = self.position.entry_price
-                if self.position.side == 'LONG':
-                    adverse = (entry - close) / entry * 100.0
-                    favorable = (close - entry) / entry * 100.0
-                else:
-                    adverse = (close - entry) / entry * 100.0
-                    favorable = (entry - close) / entry * 100.0
-                if self.stop_loss_pct is not None and adverse >= self.stop_loss_pct:
-                    self._close_position(date, close)
-                elif self.take_profit_pct is not None and favorable >= self.take_profit_pct:
-                    self._close_position(date, close)
+            dd_pct = self.apply_bar_risk(date, close)
             
             # Process signals (skip new entries when halted)
             if not self.halted:
@@ -211,6 +249,8 @@ class BacktestEngine:
             'take_profit_pct': self.take_profit_pct,
             'max_drawdown_pct': self.max_drawdown_pct,
             'halted': self.halted,
+            'dynamic_sizing': self.share_sizer is not None,
+            'half_spread': self.half_spread,
         }
         
         return BacktestResult(
@@ -224,57 +264,95 @@ class BacktestEngine:
             strategy_name=strategy.name,
             strategy_params=params
         )
+
+    def _stops_for_entry(self, price: float, fill: float, side: str) -> tuple:
+        stop_price = None
+        take_price = None
+        distance = None
+        if self.stop_distance_fn is not None:
+            distance = self.stop_distance_fn(price, self._bar_iloc)
+        if distance is not None and distance > 0:
+            if side == 'LONG':
+                stop_price = fill - float(distance)
+            else:
+                stop_price = fill + float(distance)
+        elif self.stop_loss_pct is not None and self.stop_loss_pct > 0:
+            if side == 'LONG':
+                stop_price = fill * (1.0 - float(self.stop_loss_pct) / 100.0)
+            else:
+                stop_price = fill * (1.0 + float(self.stop_loss_pct) / 100.0)
+        if self.take_profit_pct is not None and self.take_profit_pct > 0:
+            if side == 'LONG':
+                take_price = fill * (1.0 + float(self.take_profit_pct) / 100.0)
+            else:
+                take_price = fill * (1.0 - float(self.take_profit_pct) / 100.0)
+        return stop_price, take_price
     
-    def _open_position(self, date: datetime, price: float, side: str):
-        """Open a new position."""
-        # Apply slippage
+    def _open_position(self, date: datetime, price: float, side: str) -> bool:
+        """Open a new position. Returns True if a fill occurred."""
+        impact = self._fill_impact()
         if side == 'LONG':
-            entry_price = price * (1 + self.slippage)
+            entry_price = price * (1 + impact)
         else:
-            entry_price = price * (1 - self.slippage)
-        
-        # Calculate position size
-        available_capital = self.cash * self.position_size
-        commission_cost = available_capital * self.commission
-        capital_for_shares = available_capital - commission_cost
-        shares = capital_for_shares / entry_price
-        
-        # Deduct from cash
-        self.cash -= (shares * entry_price + commission_cost)
-        
-        # Create position
+            entry_price = price * (1 - impact)
+
+        equity = self._calculate_equity(price)
+        if self.share_sizer is not None:
+            shares = float(self.share_sizer(equity, price, self._bar_iloc))
+            shares = max(0.0, shares)
+            if entry_price > 0:
+                if side == 'LONG':
+                    max_affordable = self.cash / (entry_price * (1 + self.commission))
+                    shares = min(shares, max_affordable)
+            if shares <= 0:
+                return False
+            commission_cost = shares * entry_price * self.commission
+            if side == 'LONG':
+                self.cash -= shares * entry_price + commission_cost
+            else:
+                # Short sale credits notional, pays commission on sale notional
+                self.cash += shares * entry_price - commission_cost
+        else:
+            available_capital = self.cash * self.position_size
+            commission_cost = available_capital * self.commission
+            capital_for_shares = available_capital - commission_cost
+            shares = capital_for_shares / entry_price if entry_price > 0 else 0.0
+            if shares <= 0:
+                return False
+            if side == 'LONG':
+                self.cash -= shares * entry_price + commission_cost
+            else:
+                self.cash += shares * entry_price - commission_cost
+
+        stop_price, take_price = self._stops_for_entry(price, entry_price, side)
         self.position = Position(
             entry_date=date,
             entry_price=entry_price,
             shares=shares,
-            side=side
+            side=side,
+            stop_price=stop_price,
+            take_price=take_price,
         )
+        return True
     
     def _close_position(self, date: datetime, price: float):
         """Close current position."""
         if self.position is None:
             return
         
-        # Apply slippage
+        impact = self._fill_impact()
         if self.position.side == 'LONG':
-            exit_price = price * (1 - self.slippage)
-        else:
-            exit_price = price * (1 + self.slippage)
-        
-        # Calculate proceeds
-        if self.position.side == 'LONG':
+            exit_price = price * (1 - impact)
             proceeds = self.position.shares * exit_price
-        else:  # SHORT
-            proceeds = self.position.shares * (2 * self.position.entry_price - exit_price)
+            commission_cost = proceeds * self.commission
+            self.cash += proceeds - commission_cost
+        else:
+            # Cover at the ask; commission on cover notional, not residual collateral
+            exit_price = price * (1 + impact)
+            cover_notional = self.position.shares * exit_price
+            commission_cost = cover_notional * self.commission
+            self.cash -= cover_notional + commission_cost
         
-        # Deduct commission
-        commission_cost = proceeds * self.commission
-        proceeds -= commission_cost
-        
-        # Add to cash
-        self.cash += proceeds
-        
-        # Record trade
         trade = Trade(
             entry_date=self.position.entry_date,
             entry_price=self.position.entry_price,
@@ -284,8 +362,6 @@ class BacktestEngine:
             side=self.position.side
         )
         self.trades.append(trade)
-        
-        # Clear position
         self.position = None
     
     def _calculate_equity(self, current_price: float) -> float:
@@ -295,8 +371,9 @@ class BacktestEngine:
         if self.position is not None:
             if self.position.side == 'LONG':
                 equity += self.position.shares * current_price
-            else:  # SHORT
-                equity += self.position.shares * (2 * self.position.entry_price - current_price)
+            else:
+                # Short: cash already includes sale proceeds; liability is cover cost
+                equity -= self.position.shares * current_price
         
         return equity
 
@@ -311,6 +388,7 @@ def run_backtest(df: pd.DataFrame,
                  stop_loss_pct: Optional[float] = None,
                  take_profit_pct: Optional[float] = None,
                  max_drawdown_pct: Optional[float] = None,
+                 half_spread: float = 0.0,
                  risk=None) -> BacktestResult:
     """
     Convenience function to run a backtest.
@@ -321,17 +399,29 @@ def run_backtest(df: pd.DataFrame,
         initial_capital: Starting capital
         commission: Commission rate
         slippage: Slippage rate
+        half_spread: Half bid-ask spread fraction applied on each fill
         risk: Optional RiskConfig-like object with stop/TP/DD/sizing fields
         
     Returns:
         BacktestResult
     """
+    share_sizer = None
+    stop_distance_fn = None
     if risk is not None:
         position_size = getattr(risk, 'position_size', position_size)
         allow_short = getattr(risk, 'allow_short', allow_short)
         stop_loss_pct = getattr(risk, 'stop_loss_pct', stop_loss_pct)
         take_profit_pct = getattr(risk, 'take_profit_pct', take_profit_pct)
         max_drawdown_pct = getattr(risk, 'max_drawdown_pct', max_drawdown_pct)
+        half_spread = getattr(risk, 'half_spread', half_spread) or half_spread
+        if hasattr(risk, 'execution_hooks'):
+            share_sizer, stop_distance_fn = risk.execution_hooks(df)
+        elif hasattr(risk, 'share_sizer'):
+            share_sizer = risk.share_sizer(df)
+            if hasattr(risk, 'stop_distance_fn'):
+                stop_distance_fn = risk.stop_distance_fn(df)
+        else:
+            share_sizer = getattr(risk, 'share_sizer_fn', None)
 
     engine = BacktestEngine(
         initial_capital=initial_capital,
@@ -342,5 +432,8 @@ def run_backtest(df: pd.DataFrame,
         stop_loss_pct=stop_loss_pct,
         take_profit_pct=take_profit_pct,
         max_drawdown_pct=max_drawdown_pct,
+        share_sizer=share_sizer,
+        stop_distance_fn=stop_distance_fn,
+        half_spread=half_spread,
     )
     return engine.run(df, strategy)
