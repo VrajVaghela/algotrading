@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import pandas as pd
 
-from .sizing import build_share_sizer, normalize_annual_vol
+from .sizing import (
+    build_share_sizer,
+    build_stop_distance_fn,
+    normalize_annual_vol,
+)
 
 
 @dataclass
@@ -23,6 +27,7 @@ class RiskConfig:
     atr_stop_mult: float = 2.0
     max_leverage: float = 1.0
     target_annual_vol: float = 0.20
+    half_spread: float = 0.0
 
     @classmethod
     def from_spec(cls, spec: Dict[str, Any]) -> "RiskConfig":
@@ -33,16 +38,20 @@ class RiskConfig:
         atr_period = int(sizing.get("atr_period", 14))
         atr_stop_mult = float(sizing.get("atr_stop_mult", 2.0))
         max_leverage = float(sizing.get("max_leverage", 1.0))
+        half_spread = float(
+            sizing.get("half_spread", constraints.get("half_spread", 0.0)) or 0.0
+        )
 
         if mode == "percent_equity":
             pos = max(0.01, min(1.0, value / 100.0 if value > 1 else value))
             target_vol = 0.20
         elif mode == "volatility_target":
-            target_vol = normalize_annual_vol(value)
-            # Engine falls back to position_size only if sizer unavailable; keep modest
-            pos = min(1.0, max_leverage)
+            if sizing.get("target_annual_vol") is not None:
+                target_vol = normalize_annual_vol(float(sizing["target_annual_vol"]))
+            else:
+                target_vol = normalize_annual_vol(value)
+            pos = min(1.0, max(0.0, max_leverage)) if max_leverage > 0 else 0.0
         elif mode == "risk_percent":
-            # Dynamic share sizer; coarse fallback exposure for callers that only read position_size
             pos = max(0.01, min(1.0, (value * 2) / 100.0 if value <= 50 else 0.5))
             target_vol = 0.20
         elif mode == "fixed_shares":
@@ -64,10 +73,12 @@ class RiskConfig:
             atr_stop_mult=atr_stop_mult,
             max_leverage=max_leverage,
             target_annual_vol=target_vol,
+            half_spread=half_spread,
         )
 
     def share_sizer(self, df: pd.DataFrame) -> Optional[Callable[[float, float, int], float]]:
         """Bar-aware share calculator for dynamic sizing modes; None → percent equity."""
+        target = self.target_annual_vol if self.sizing_mode == "volatility_target" else None
         return build_share_sizer(
             self.sizing_mode,
             self.sizing_value,
@@ -76,7 +87,25 @@ class RiskConfig:
             atr_period=self.atr_period,
             atr_stop_mult=self.atr_stop_mult,
             max_leverage=self.max_leverage,
+            target_annual_vol=target,
         )
+
+    def stop_distance_fn(self, df: pd.DataFrame) -> Optional[Callable[[float, int], Optional[float]]]:
+        return build_stop_distance_fn(
+            df,
+            sizing_mode=self.sizing_mode,
+            stop_loss_pct=self.stop_loss_pct,
+            atr_period=self.atr_period,
+            atr_stop_mult=self.atr_stop_mult,
+        )
+
+    def execution_hooks(
+        self, df: pd.DataFrame
+    ) -> Tuple[
+        Optional[Callable[[float, float, int], float]],
+        Optional[Callable[[float, int], Optional[float]]],
+    ]:
+        return self.share_sizer(df), self.stop_distance_fn(df)
 
 
 def _opt_float(v) -> Optional[float]:
@@ -93,14 +122,14 @@ def merge_risk_into_spec(spec: Dict[str, Any], risk: Dict[str, Any]) -> Dict[str
     out = dict(spec)
     constraints = dict(out.get("constraints") or {})
     sizing = dict(out.get("sizing") or {})
-    for key in ("stop_loss_pct", "take_profit_pct", "max_drawdown_pct", "allow_short"):
+    for key in ("stop_loss_pct", "take_profit_pct", "max_drawdown_pct", "allow_short", "half_spread"):
         if key in risk and risk[key] is not None:
             constraints[key] = risk[key]
     if "sizing_mode" in risk and risk["sizing_mode"]:
         sizing["mode"] = risk["sizing_mode"]
     if "sizing_value" in risk and risk["sizing_value"] is not None:
         sizing["value"] = risk["sizing_value"]
-    for key in ("atr_period", "atr_stop_mult", "max_leverage", "target_annual_vol"):
+    for key in ("atr_period", "atr_stop_mult", "max_leverage", "target_annual_vol", "half_spread"):
         if key in risk and risk[key] is not None:
             sizing[key] = risk[key]
     out["constraints"] = constraints

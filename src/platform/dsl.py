@@ -144,7 +144,7 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
         errors.append(
             "sizing.mode must be percent_equity, risk_percent, fixed_shares, or volatility_target"
         )
-    for key in ("atr_period", "atr_stop_mult", "max_leverage", "target_annual_vol"):
+    for key in ("atr_period", "atr_stop_mult", "max_leverage", "target_annual_vol", "half_spread"):
         if key in sizing and sizing[key] is not None:
             try:
                 num = float(sizing[key])
@@ -159,7 +159,7 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
     spec["sizing"] = sizing
 
     constraints = spec.get("constraints") or {}
-    for key in ("stop_loss_pct", "take_profit_pct", "max_drawdown_pct"):
+    for key in ("stop_loss_pct", "take_profit_pct", "max_drawdown_pct", "half_spread"):
         if key in constraints and constraints[key] is not None:
             try:
                 val = float(constraints[key])

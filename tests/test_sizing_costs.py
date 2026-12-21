@@ -1,38 +1,95 @@
-"""Vol targeting, risk% sizing, and round-trip cost helpers."""
+"""Vol targeting, risk% sizing, stops, costs, and paper parity."""
 
 import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+
+import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/sizing.db"
+os.environ["JWT_SECRET"] = "unit-test-jwt-secret-not-for-production"
 
-from src.backtest_engine import run_backtest
+from src.backtest_engine import BacktestEngine, run_backtest
 from src.data_loader import load_sample_data
+from src.platform.auth import register_user
 from src.platform.costs import estimate_costs, round_trip_cost_bps, round_trip_cost_fraction
-from src.platform.dsl import DSLValidationError, validate_spec, default_spec
+from src.platform.db import get_session, init_db
+from src.platform.dsl import DSLValidationError, default_spec, validate_spec
 from src.platform.dsl_strategy import DSLStrategy
+from src.platform.paper import start_paper_session, step_paper_session
 from src.platform.risk import RiskConfig
 from src.platform.sizing import (
     DAILY_VOL_DIVISOR,
+    build_share_sizer,
+    daily_instrument_vol_series,
     diversification_multiplier,
     preview_sizing,
     shares_risk_percent,
     shares_volatility_target,
 )
+from src.strategy import BaseStrategy, Signal
+
+
+def _daily_ohlcv(n: int, close: float = 100.0, half_range: float = 1.0, start="2024-01-01") -> pd.DataFrame:
+    dates = pd.date_range(start, periods=n, freq="B")
+    closes = [close] * n
+    return pd.DataFrame(
+        {
+            "date": dates,
+            "open": closes,
+            "high": [c + half_range for c in closes],
+            "low": [c - half_range for c in closes],
+            "close": closes,
+            "volume": [1_000_000] * n,
+        }
+    )
+
+
+def _with_closes(df: pd.DataFrame, closes, half_range: float = 0.5) -> pd.DataFrame:
+    out = df.copy()
+    out["close"] = list(closes)
+    out["open"] = out["close"]
+    out["high"] = out["close"] + half_range
+    out["low"] = out["close"] - half_range
+    return out
+
+
+class AlwaysSignal(BaseStrategy):
+    def __init__(self, signal: int, name: str = "always"):
+        super().__init__(name=name)
+        self._signal = signal
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        out = df.copy()
+        out["signal"] = self._signal
+        return out
+
+
+class SignalAt(BaseStrategy):
+    def __init__(self, buy_iloc: int, name: str = "signal_at"):
+        super().__init__(name=name)
+        self.buy_iloc = buy_iloc
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        out = df.copy()
+        out["signal"] = Signal.HOLD.value
+        if 0 <= self.buy_iloc < len(out):
+            out.iloc[self.buy_iloc, out.columns.get_loc("signal")] = Signal.BUY.value
+        return out
 
 
 class TestSizingMath(unittest.TestCase):
     def test_vol_target_carvers_scalar(self):
-        # equity 1e6, 25% annual → daily cash = 1e6*0.25/16
         equity, price, atr = 1_000_000.0, 100.0, 2.0
         out = shares_volatility_target(equity, price, atr, 0.25)
         daily_cash = equity * 0.25 / DAILY_VOL_DIVISOR
-        expected_shares = daily_cash / atr  # forecast = 10
+        expected_shares = daily_cash / atr
         self.assertAlmostEqual(out.shares, expected_shares, places=6)
         self.assertLessEqual(out.equity_fraction, 1.0)
 
@@ -41,8 +98,22 @@ class TestSizingMath(unittest.TestCase):
         b = shares_volatility_target(100_000, 50, 1.0, 20)
         self.assertAlmostEqual(a.shares, b.shares, places=6)
 
+    def test_vol_target_200_percent_not_double_normalized(self):
+        preview = preview_sizing(
+            mode="volatility_target", equity=100_000, price=50, value=200, atr=1.0, max_leverage=20
+        )
+        engine = shares_volatility_target(100_000, 50, 1.0, 200, max_leverage=20)
+        self.assertAlmostEqual(preview.shares, engine.shares, places=6)
+        twenty = shares_volatility_target(100_000, 50, 1.0, 20, max_leverage=20)
+        self.assertAlmostEqual(preview.shares, twenty.shares * 10.0, places=5)
+
+    def test_max_leverage_zero_is_flat(self):
+        out = shares_volatility_target(100_000, 50, 1.0, 0.2, max_leverage=0.0)
+        self.assertEqual(out.shares, 0.0)
+        risk = shares_risk_percent(100_000, 50, 1.0, 1.0, max_leverage=0.0)
+        self.assertEqual(risk.shares, 0.0)
+
     def test_risk_percent_vs_stop(self):
-        # 1% of 100k = 1000 risk; stop 2% of price 50 = 1 → 1000 shares
         out = shares_risk_percent(100_000, 50.0, 1.0, stop_distance=1.0)
         self.assertAlmostEqual(out.shares, 1000.0, places=6)
         self.assertAlmostEqual(out.detail["risk_amount"], 1000.0, places=6)
@@ -57,13 +128,109 @@ class TestSizingMath(unittest.TestCase):
 
 class TestCosts(unittest.TestCase):
     def test_round_trip(self):
-        # 0.1% commission + 0.05% slip each side → 0.3% round trip = 30 bps
         self.assertAlmostEqual(round_trip_cost_fraction(0.001, 0.0005), 0.003, places=9)
         self.assertAlmostEqual(round_trip_cost_bps(0.001, 0.0005), 30.0, places=6)
+
+    def test_half_spread_in_round_trip(self):
+        # commission+slip+half-spread each side: 0.001+0.0005+0.0005 = 0.002; round trip 0.004
+        self.assertAlmostEqual(round_trip_cost_fraction(0.001, 0.0005, 0.0005), 0.004, places=9)
 
     def test_annual_drag(self):
         est = estimate_costs(commission=0.001, slippage=0.0005, turnover_per_year=10)
         self.assertAlmostEqual(est.annual_drag_fraction, 0.03, places=9)
+
+
+class TestLookaheadAndDailyVol(unittest.TestCase):
+    def test_warmup_atr_not_backfilled(self):
+        df = _daily_ohlcv(20)
+        sizer = build_share_sizer("volatility_target", 20, df, atr_period=14)
+        self.assertEqual(sizer(100_000, 100.0, 0), 0.0)
+        self.assertGreater(sizer(100_000, 100.0, 14), 0.0)
+
+    def test_future_bars_cannot_change_past_size(self):
+        base = _daily_ohlcv(30, close=100.0, half_range=1.0)
+        shocked = base.copy()
+        shocked.loc[20:, "high"] = 180.0
+        shocked.loc[20:, "low"] = 20.0
+        shocked.loc[20:, "close"] = 40.0
+
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "volatility_target", "value": 20, "atr_period": 14, "max_leverage": 1.0},
+                entry={"long": "close > 0"},
+                exit={"long": "close < 0"},
+            )
+        )
+        # Enter after ATR warm-up on an identical prefix
+        class BuyAfterWarmup(BaseStrategy):
+            def __init__(self):
+                super().__init__(name="buy_after_warmup")
+
+            def generate_signals(self, df):
+                out = df.copy()
+                out["signal"] = Signal.HOLD.value
+                out.iloc[15, out.columns.get_loc("signal")] = Signal.BUY.value
+                return out
+
+        risk_a = RiskConfig.from_spec(spec)
+        risk_b = RiskConfig.from_spec(spec)
+        a = run_backtest(base, BuyAfterWarmup(), initial_capital=100_000, commission=0, slippage=0, risk=risk_a)
+        b = run_backtest(shocked, BuyAfterWarmup(), initial_capital=100_000, commission=0, slippage=0, risk=risk_b)
+        self.assertGreaterEqual(len(a.trades), 1)
+        self.assertGreaterEqual(len(b.trades), 1)
+        self.assertAlmostEqual(a.trades[0].shares, b.trades[0].shares, places=6)
+
+    def test_first_bar_only_sizes_zero(self):
+        df = _daily_ohlcv(1)
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "volatility_target", "value": 20, "atr_period": 14},
+                entry={"long": "close > 0"},
+                exit={"long": "close < 0"},
+            )
+        )
+        risk = RiskConfig.from_spec(spec)
+        result = run_backtest(
+            df, AlwaysSignal(Signal.BUY.value), initial_capital=100_000, commission=0, slippage=0, risk=risk
+        )
+        self.assertEqual(len(result.trades), 0)
+
+    def test_intraday_uses_daily_atr_not_bar_atr(self):
+        # 20 sessions × 10 one-minute bars. Tiny intraday range, wider daily range.
+        rows = []
+        start = pd.Timestamp("2024-01-02 09:15:00")
+        price = 100.0
+        for d in range(20):
+            day = start + pd.Timedelta(days=d)
+            for m in range(10):
+                ts = day + pd.Timedelta(minutes=m)
+                # Each day walks high/low by 2.0; each minute range is 0.05
+                close = price + d * 0.1
+                rows.append(
+                    {
+                        "date": ts,
+                        "open": close,
+                        "high": close + 0.05,
+                        "low": close - 0.05,
+                        "close": close,
+                        "volume": 1000,
+                    }
+                )
+            # Force daily range via first/last prints
+            rows[-10]["high"] = rows[-10]["close"] + 2.0
+            rows[-1]["low"] = rows[-1]["close"] - 2.0
+        df = pd.DataFrame(rows)
+        daily_vol = daily_instrument_vol_series(df, period=5)
+        bar_atr = (df["high"] - df["low"]).rolling(5).mean()
+        # After warm-up, daily vol should be much larger than 1-minute ATR
+        self.assertGreater(float(daily_vol.dropna().iloc[-1]), float(bar_atr.dropna().iloc[-1]) * 5)
+
+        sizer_daily = build_share_sizer("volatility_target", 20, df, atr_period=5, max_leverage=10)
+        last = len(df) - 1
+        shares = sizer_daily(100_000, float(df["close"].iloc[last]), last)
+        # If we had used 1-minute ATR, size would explode vs daily vol
+        naive = shares_volatility_target(100_000, float(df["close"].iloc[last]), float(bar_atr.iloc[last]), 20, max_leverage=10)
+        self.assertGreater(naive.shares, shares * 3)
 
 
 class TestDSLAndEngine(unittest.TestCase):
@@ -81,6 +248,21 @@ class TestDSLAndEngine(unittest.TestCase):
         risk = RiskConfig.from_spec(spec)
         self.assertEqual(risk.sizing_mode, "volatility_target")
         self.assertAlmostEqual(risk.target_annual_vol, 0.20, places=6)
+
+    def test_target_annual_vol_overrides_value(self):
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "volatility_target", "value": 10, "target_annual_vol": 0.25},
+            )
+        )
+        risk = RiskConfig.from_spec(spec)
+        self.assertAlmostEqual(risk.target_annual_vol, 0.25, places=6)
+        df = _daily_ohlcv(40)
+        sizer = risk.share_sizer(df)
+        shares_25 = sizer(100_000, 100.0, 20)
+        spec20 = validate_spec(default_spec(sizing={"mode": "volatility_target", "value": 20}))
+        shares_20 = RiskConfig.from_spec(spec20).share_sizer(df)(100_000, 100.0, 20)
+        self.assertAlmostEqual(shares_25 / shares_20, 0.25 / 0.20, places=5)
 
     def test_dsl_rejects_bad_mode(self):
         with self.assertRaises(DSLValidationError):
@@ -113,6 +295,165 @@ class TestDSLAndEngine(unittest.TestCase):
         risk = RiskConfig.from_spec(spec)
         result = run_backtest(df, DSLStrategy(spec=spec), risk=risk)
         self.assertTrue(result.strategy_params["risk"]["dynamic_sizing"])
+
+    def test_preview_matches_engine_share_count(self):
+        df = _daily_ohlcv(40, close=100.0, half_range=1.0)
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "volatility_target", "value": 20, "atr_period": 14, "max_leverage": 1.0},
+            )
+        )
+        risk = RiskConfig.from_spec(spec)
+        bar = 20
+        engine_shares = risk.share_sizer(df)(100_000, 100.0, bar)
+        atr = float(daily_instrument_vol_series(df, 14).iloc[bar])
+        preview = preview_sizing(
+            mode="volatility_target",
+            equity=100_000,
+            price=100.0,
+            value=20,
+            atr=atr,
+            max_leverage=1.0,
+        )
+        self.assertAlmostEqual(engine_shares, preview.shares, places=6)
+
+
+class TestStopsBacktestAndPaper(unittest.TestCase):
+    def setUp(self):
+        init_db()
+        self.db = get_session()
+        self.user = register_user(self.db, f"stop{id(self)}@example.com", "secret12")
+
+    def tearDown(self):
+        self.db.close()
+
+    def _crash_frame(self) -> pd.DataFrame:
+        # 16 identical bars so ATR(14) is ready, then 100 → 98 → 90
+        closes = [100.0] * 16 + [100.0, 98.0, 90.0]
+        df = _daily_ohlcv(len(closes), close=100.0, half_range=0.5)
+        return _with_closes(df, closes, half_range=0.5)
+
+    def test_atr_stop_limits_loss_in_backtest(self):
+        df = self._crash_frame()
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "risk_percent", "value": 1.0, "atr_period": 14, "atr_stop_mult": 2.0, "max_leverage": 10},
+                constraints={"allow_short": False},
+            )
+        )
+        risk = RiskConfig.from_spec(spec)
+        result = run_backtest(
+            df, SignalAt(15), initial_capital=100_000, commission=0, slippage=0, risk=risk
+        )
+        self.assertGreaterEqual(len(result.trades), 1)
+        loss = 100_000 - result.final_value
+        # Risk budget is 1% = 1000; without a stop the 100→90 path loses ~5k on 500 shares
+        self.assertLess(loss, 1500.0)
+        self.assertGreater(loss, 500.0)
+        self.assertEqual(len(result.trades), 1)
+
+    def test_atr_stop_matches_paper(self):
+        df = self._crash_frame()
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "risk_percent", "value": 1.0, "atr_period": 14, "atr_stop_mult": 2.0, "max_leverage": 10},
+                constraints={"allow_short": False},
+                entry={"long": "rsi > 1"},
+                exit={"long": "rsi < 0"},
+            )
+        )
+        risk = RiskConfig.from_spec(spec)
+        bt = run_backtest(df, DSLStrategy(spec=spec), initial_capital=100_000, commission=0, slippage=0, risk=risk)
+        session = start_paper_session(
+            self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0
+        )
+        payload = step_paper_session(self.db, session, df, bars=len(df))
+        self.assertAlmostEqual(bt.final_value, float(payload["equity"]), places=4)
+        self.assertLess(100_000 - float(payload["equity"]), 1500.0)
+
+    def test_explicit_stop_matches_backtest_and_paper(self):
+        df = self._crash_frame()
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "risk_percent", "value": 1.0, "atr_period": 14, "max_leverage": 10},
+                constraints={"allow_short": False, "stop_loss_pct": 2.0},
+                entry={"long": "rsi > 1"},
+                exit={"long": "rsi < 0"},
+            )
+        )
+        risk = RiskConfig.from_spec(spec)
+        bt = run_backtest(
+            df, DSLStrategy(spec=spec), initial_capital=100_000, commission=0, slippage=0, risk=risk
+        )
+        bt_loss = 100_000 - bt.final_value
+
+        session = start_paper_session(
+            self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0
+        )
+        payload = step_paper_session(self.db, session, df, bars=len(df))
+        paper_loss = 100_000 - float(payload["equity"])
+        self.assertAlmostEqual(bt_loss, paper_loss, places=4)
+        self.assertLess(paper_loss, 1500.0)
+
+    def test_paper_does_not_log_buy_when_size_is_zero(self):
+        df = _daily_ohlcv(3)
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "volatility_target", "value": 20, "atr_period": 14},
+                entry={"long": "close > 0"},
+                exit={"long": "close < 0"},
+            )
+        )
+        session = start_paper_session(
+            self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0
+        )
+        payload = step_paper_session(self.db, session, df, bars=3)
+        buys = [f for f in payload["fills"] if f.get("action") == "BUY"]
+        self.assertEqual(buys, [])
+        self.assertIsNone(payload["position"])
+
+
+class TestExecutionCostsAndShorts(unittest.TestCase):
+    def test_half_spread_changes_fills(self):
+        df = _daily_ohlcv(5, close=100.0, half_range=0.0)
+        cheap = run_backtest(
+            df, AlwaysSignal(Signal.BUY.value), initial_capital=100_000, commission=0, slippage=0, half_spread=0.0
+        )
+        wide = run_backtest(
+            df, AlwaysSignal(Signal.BUY.value), initial_capital=100_000, commission=0, slippage=0, half_spread=0.01
+        )
+        self.assertGreater(cheap.final_value, wide.final_value)
+
+    def test_short_cover_commission_on_cover_notional(self):
+        engine = BacktestEngine(
+            initial_capital=100_000,
+            commission=0.01,
+            slippage=0.0,
+            half_spread=0.0,
+            allow_short=True,
+            share_sizer=lambda equity, price, i: 10.0,
+        )
+        day = datetime(2024, 1, 2)
+        self.assertTrue(engine._open_position(day, 100.0, "SHORT"))
+        # Sale 1000, commission 10 → cash 100_990
+        self.assertAlmostEqual(engine.cash, 100_990.0, places=6)
+        engine._close_position(day, 150.0)
+        # Cover 1500 + commission 15; reviewer: 15 due not 5
+        self.assertAlmostEqual(engine.cash, 100_990.0 - 1500.0 - 15.0, places=6)
+        self.assertAlmostEqual(engine.trades[0].pnl, -500.0, places=6)
+
+    def test_long_round_trip_ledger(self):
+        engine = BacktestEngine(
+            initial_capital=100_000,
+            commission=0.01,
+            slippage=0.0,
+            share_sizer=lambda equity, price, i: 10.0,
+        )
+        day = datetime(2024, 1, 2)
+        engine._open_position(day, 100.0, "LONG")
+        self.assertAlmostEqual(engine.cash, 100_000.0 - 1000.0 - 10.0, places=6)
+        engine._close_position(day, 110.0)
+        self.assertAlmostEqual(engine.cash, 98_990.0 + 1100.0 - 11.0, places=6)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,8 @@ def _serialize_position(pos: Optional[Position]) -> Optional[dict]:
         "entry_price": pos.entry_price,
         "shares": pos.shares,
         "side": pos.side,
+        "stop_price": pos.stop_price,
+        "take_price": pos.take_price,
     }
 
 
@@ -35,11 +37,13 @@ def start_paper_session(
     initial_capital: float = 100000.0,
     commission: float = 0.001,
     slippage: float = 0.0005,
+    half_spread: float = 0.0,
     market_meta: Optional[Dict[str, Any]] = None,
 ) -> PaperSession:
     strategy = DSLStrategy(spec=spec)
     meta = dict(market_meta or {})
     meta.setdefault("bars_at_start", len(df))
+    meta["half_spread"] = float(half_spread or 0.0)
     session = PaperSession(
         user_id=user_id,
         strategy_id=strategy_id,
@@ -63,6 +67,15 @@ def start_paper_session(
     return session
 
 
+def _session_meta(session: PaperSession) -> dict:
+    if hasattr(session, "meta"):
+        return dict(session.meta() or {})
+    try:
+        return json.loads(session.meta_json or "{}")
+    except json.JSONDecodeError:
+        return {}
+
+
 def step_paper_session(
     db: Session,
     session: PaperSession,
@@ -78,6 +91,9 @@ def step_paper_session(
     strategy = DSLStrategy(spec=spec)
     signals_df = strategy.generate_signals(df.copy())
     risk = RiskConfig.from_spec(spec)
+    meta = _session_meta(session)
+    half_spread = float(meta.get("half_spread", risk.half_spread) or 0.0)
+    share_sizer, stop_distance_fn = risk.execution_hooks(df)
 
     engine = BacktestEngine(
         initial_capital=session.initial_capital,
@@ -88,11 +104,14 @@ def step_paper_session(
         stop_loss_pct=risk.stop_loss_pct,
         take_profit_pct=risk.take_profit_pct,
         max_drawdown_pct=risk.max_drawdown_pct,
-        share_sizer=risk.share_sizer(df),
+        share_sizer=share_sizer,
+        stop_distance_fn=stop_distance_fn,
+        half_spread=half_spread,
     )
 
-    # Restore engine state from session
     engine.cash = session.cash
+    engine.halted = bool(meta.get("halted", False))
+    engine.peak_equity = float(meta.get("peak_equity", session.initial_capital))
     pos = json.loads(session.position_json) if session.position_json else None
     if pos:
         engine.position = Position(
@@ -100,6 +119,8 @@ def step_paper_session(
             entry_price=pos["entry_price"],
             shares=pos["shares"],
             side=pos["side"],
+            stop_price=pos.get("stop_price"),
+            take_price=pos.get("take_price"),
         )
     fills: List[dict] = json.loads(session.fills_json or "[]")
     equity_hist: List[dict] = json.loads(session.equity_json or "[]")
@@ -121,22 +142,27 @@ def step_paper_session(
         close = float(row["close"])
         signal = int(row["signal"])
 
+        engine.apply_bar_risk(date, close)
+
         traded = None
-        if signal == 1:
-            if engine.position is None:
-                engine._open_position(date, close, "LONG")
-                traded = "BUY"
-            elif engine.position.side == "SHORT":
-                engine._close_position(date, close)
-                engine._open_position(date, close, "LONG")
-                traded = "COVER_BUY"
-        elif signal == -1:
-            if engine.position is not None and engine.position.side == "LONG":
-                engine._close_position(date, close)
-                traded = "SELL"
-            elif engine.position is None and engine.allow_short:
-                engine._open_position(date, close, "SHORT")
-                traded = "SHORT"
+        if not engine.halted:
+            if signal == 1:
+                if engine.position is None:
+                    if engine._open_position(date, close, "LONG"):
+                        traded = "BUY"
+                elif engine.position.side == "SHORT":
+                    engine._close_position(date, close)
+                    if engine._open_position(date, close, "LONG"):
+                        traded = "COVER_BUY"
+                    else:
+                        traded = "COVER"
+            elif signal == -1:
+                if engine.position is not None and engine.position.side == "LONG":
+                    engine._close_position(date, close)
+                    traded = "SELL"
+                elif engine.position is None and engine.allow_short:
+                    if engine._open_position(date, close, "SHORT"):
+                        traded = "SHORT"
 
         eq = engine._calculate_equity(close)
         point = {
@@ -158,8 +184,10 @@ def step_paper_session(
         session.position_json = json.dumps(_serialize_position(engine.position))
         session.fills_json = json.dumps(fills)
         session.equity_json = json.dumps(equity_hist[-500:])  # cap storage
+        meta["halted"] = engine.halted
+        meta["peak_equity"] = engine.peak_equity
+        session.meta_json = json.dumps(meta)
     if end >= len(signals_df) and exhaust_completes:
-        # Flatten remaining position at end
         if engine.position is not None:
             last = signals_df.iloc[-1]
             engine._close_position(last["date"], float(last["close"]))

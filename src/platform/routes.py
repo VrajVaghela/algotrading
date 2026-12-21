@@ -31,7 +31,7 @@ from .paper import session_to_dict, start_paper_session, step_paper_session
 from .costs import estimate_costs
 from .risk import RiskConfig, merge_risk_into_spec
 from .sanitize import sanitize_text
-from .sizing import atr_series, preview_sizing
+from .sizing import daily_instrument_vol_series, preview_sizing
 
 MAX_PAPER_BARS_PER_STEP = 100
 MAX_LIBRARY_PUBLIC = 50
@@ -393,8 +393,19 @@ def api_backtest_dsl():
     strategy = DSLStrategy(spec=spec, data_timeframe=timeframe)
     initial_capital = float(data.get("initial_capital", 100000))
     commission = float(data.get("commission", 0.001))
+    slippage = float(data.get("slippage", 0.0005))
     risk = RiskConfig.from_spec(spec)
-    result = run_backtest(df, strategy, initial_capital=initial_capital, commission=commission, risk=risk)
+    if data.get("half_spread") is not None:
+        risk.half_spread = float(data.get("half_spread") or 0.0)
+    result = run_backtest(
+        df,
+        strategy,
+        initial_capital=initial_capital,
+        commission=commission,
+        slippage=slippage,
+        half_spread=risk.half_spread,
+        risk=risk,
+    )
     metrics = calculate_metrics(result)
     payload = serialize_backtest_result(result, metrics, initial_capital)
 
@@ -435,6 +446,8 @@ def api_paper_start():
         strategy_id=data.get("strategy_id"),
         initial_capital=float(data.get("initial_capital", 100000)),
         commission=float(data.get("commission", 0.001)),
+        slippage=float(data.get("slippage", 0.0005)),
+        half_spread=float(data.get("half_spread", 0.0)),
         market_meta=market_meta,
     )
     return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(df))})
@@ -607,8 +620,9 @@ def api_sizing_preview():
             if price is None:
                 price = float(df["close"].iloc[-1])
             if atr is None and mode in ("volatility_target", "risk_percent"):
-                series = atr_series(df, period=atr_period)
-                atr = float(series.dropna().iloc[-1]) if series.dropna().size else None
+                series = daily_instrument_vol_series(df, period=atr_period)
+                finite = series.dropna()
+                atr = float(finite.iloc[-1]) if finite.size else None
         price = float(price)
 
         result = preview_sizing(

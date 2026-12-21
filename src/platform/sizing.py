@@ -2,6 +2,10 @@
 
 Cash / equity instruments (India Studio path): one "block" is one share.
 Carver daily cash vol ≈ annual cash vol / 16 (≈ √256 trading days).
+
+Daily instrument volatility is required: on intraday frames, ATR is resampled
+to completed daily bars (no look-ahead). Warm-up bars stay NaN — never
+backfilled from future bars.
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ from ..indicators import TechnicalIndicators as ti
 DAILY_VOL_DIVISOR = 16.0
 DEFAULT_FORECAST_AVG_ABS = 10.0
 MAX_IDM = 2.5
+# Median bar spacing below this is treated as intraday.
+_INTRADAY_MAX_SECONDS = 12 * 3600
 
 
 @dataclass
@@ -39,7 +45,7 @@ def daily_cash_vol_target(equity: float, target_annual_vol: float) -> float:
 
 
 def normalize_annual_vol(value: float) -> float:
-    """Accept 0.2 or 20 as 20% annual vol."""
+    """Accept 0.2 or 20 as 20% annual vol. Values > 1 are treated as percent."""
     v = float(value)
     if v > 1.0:
         return v / 100.0
@@ -52,11 +58,63 @@ def atr_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
     return ti.atr(high, low, df["close"], period=period)
 
 
+def is_intraday_frame(df: pd.DataFrame) -> bool:
+    if "date" not in df.columns or len(df) < 2:
+        return False
+    dates = pd.to_datetime(df["date"])
+    median = dates.diff().dropna().median()
+    if pd.isna(median):
+        return False
+    return float(median.total_seconds()) < _INTRADAY_MAX_SECONDS
+
+
+def daily_instrument_vol_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    """
+    Causal daily price-volatility per input bar, in price units.
+
+    Daily frames: ATR on the bar series (NaN during warm-up).
+    Intraday frames: ATR on completed daily OHLC, shifted one session so the
+    current incomplete day never leaks into sizing.
+    """
+    if df is None or len(df) == 0:
+        return pd.Series(dtype=float)
+
+    if not is_intraday_frame(df):
+        vol = atr_series(df, period=period)
+        vol.index = df.index
+        return vol
+
+    tmp = df.copy()
+    tmp["_dt"] = pd.to_datetime(tmp["date"])
+    tmp = tmp.set_index("_dt").sort_index()
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last"}
+    if "volume" in tmp.columns:
+        agg["volume"] = "sum"
+    daily = tmp.resample("1D").agg(agg).dropna(subset=["close"])
+    daily_atr = ti.atr(daily["high"], daily["low"], daily["close"], period=period)
+    completed = daily_atr.shift(1)
+    completed.index = pd.to_datetime(completed.index).normalize()
+
+    day_index = pd.to_datetime(df["date"]).dt.normalize()
+    mapped = day_index.map(completed)
+    mapped.index = df.index
+    return mapped.astype(float)
+
+
 def volatility_scalar(daily_cash_target: float, instrument_daily_vol: float) -> float:
     """Blocks (shares) at average forecast of +10 for a single-instrument subsystem."""
     if instrument_daily_vol <= 0 or daily_cash_target <= 0:
         return 0.0
     return daily_cash_target / instrument_daily_vol
+
+
+def _cap_shares(shares: float, equity: float, price: float, max_leverage: float) -> float:
+    """max_leverage <= 0 means no position (not uncapped)."""
+    shares = max(0.0, float(shares))
+    lev = float(max_leverage)
+    if lev <= 0.0 or price <= 0.0:
+        return 0.0
+    return min(shares, (float(equity) * lev) / float(price))
 
 
 def shares_volatility_target(
@@ -72,17 +130,17 @@ def shares_volatility_target(
     """
     Carver: position = (forecast / 10) × (daily cash vol / instrument value vol).
 
-    For equities, instrument daily vol ≈ ATR in price units (1-share block).
+    `target_annual_vol` may be 0.2 or 20 (percent). Normalized once here.
+    For equities, instrument daily vol ≈ daily ATR in price units (1-share block).
     """
     equity = float(equity)
     price = float(price)
     target = normalize_annual_vol(target_annual_vol)
     daily_cash = daily_cash_vol_target(equity, target)
-    scalar = volatility_scalar(daily_cash, float(instrument_daily_vol))
+    vol = float(instrument_daily_vol) if instrument_daily_vol == instrument_daily_vol else 0.0
+    scalar = volatility_scalar(daily_cash, vol)
     scale = float(forecast) / float(forecast_avg_abs or DEFAULT_FORECAST_AVG_ABS)
-    shares = max(0.0, scalar * scale)
-    if price > 0 and max_leverage > 0:
-        shares = min(shares, (equity * max_leverage) / price)
+    shares = _cap_shares(scalar * scale, equity, price, max_leverage)
     notional = shares * price
     frac = (notional / equity) if equity > 0 else 0.0
     return SizingResult(
@@ -93,7 +151,7 @@ def shares_volatility_target(
         detail={
             "target_annual_vol": target,
             "daily_cash_vol_target": daily_cash,
-            "instrument_daily_vol": float(instrument_daily_vol),
+            "instrument_daily_vol": vol,
             "volatility_scalar": scalar,
             "forecast": float(forecast),
             "forecast_avg_abs": float(forecast_avg_abs),
@@ -120,9 +178,7 @@ def shares_risk_percent(
     risk_amount = equity * risk_frac
     stop = float(stop_distance)
     shares = (risk_amount / stop) if stop > 0 else 0.0
-    shares = max(0.0, shares)
-    if price > 0 and max_leverage > 0:
-        shares = min(shares, (equity * max_leverage) / price)
+    shares = _cap_shares(shares, equity, price, max_leverage)
     notional = shares * price
     frac = (notional / equity) if equity > 0 else 0.0
     return SizingResult(
@@ -179,7 +235,7 @@ def preview_sizing(
             raise ValueError("risk_percent requires stop_loss_pct or ATR")
         return shares_risk_percent(equity, price, value, stop, max_leverage=max_leverage)
     if mode == "fixed_shares":
-        shares = max(0.0, float(value))
+        shares = _cap_shares(max(0.0, float(value)), equity, price, max_leverage)
         notional = shares * price
         return SizingResult(
             shares=shares,
@@ -204,6 +260,19 @@ def preview_sizing(
     )
 
 
+def _finite_positive(values: Sequence[float], i: int) -> float:
+    if not len(values):
+        return 0.0
+    if i < 0:
+        i = 0
+    if i >= len(values):
+        i = len(values) - 1
+    v = float(values[i])
+    if v != v or v <= 0.0:  # NaN or non-positive
+        return 0.0
+    return v
+
+
 def build_share_sizer(
     mode: str,
     sizing_value: float,
@@ -214,6 +283,7 @@ def build_share_sizer(
     atr_stop_mult: float = 2.0,
     max_leverage: float = 1.0,
     forecast_avg_abs: float = DEFAULT_FORECAST_AVG_ABS,
+    target_annual_vol: Optional[float] = None,
 ) -> Optional[Callable[[float, float, int], float]]:
     """
     Return a callable (equity, price, bar_iloc) -> shares for dynamic modes.
@@ -223,31 +293,35 @@ def build_share_sizer(
     if mode == "percent_equity":
         return None
 
-    atr = atr_series(df, period=atr_period)
-    atr_values: Sequence[float] = atr.bfill().fillna(0.0).to_numpy()
+    vol = daily_instrument_vol_series(df, period=atr_period)
+    # Do NOT bfill: warm-up NaN → 0 shares (no look-ahead).
+    vol_values: Sequence[float] = vol.to_numpy()
 
-    def _atr_at(i: int) -> float:
-        if i < 0 or i >= len(atr_values):
-            return float(atr_values[-1]) if len(atr_values) else 0.0
-        return float(atr_values[i])
+    def _vol_at(i: int) -> float:
+        return _finite_positive(vol_values, i)
 
     if mode == "fixed_shares":
         shares = max(0.0, float(sizing_value))
 
-        def fixed(_equity: float, _price: float, _i: int) -> float:
-            return shares
+        def fixed(_equity: float, price: float, _i: int) -> float:
+            return _cap_shares(shares, _equity, price, max_leverage)
 
         return fixed
 
     if mode == "volatility_target":
-        target = normalize_annual_vol(sizing_value)
+        # Prefer explicit target_annual_vol; otherwise sizing.value.
+        raw = target_annual_vol if target_annual_vol is not None else sizing_value
+        # Pass raw through; shares_volatility_target normalizes once.
 
         def vol_sizer(equity: float, price: float, i: int) -> float:
+            inst = _vol_at(i)
+            if inst <= 0.0:
+                return 0.0
             return shares_volatility_target(
                 equity,
                 price,
-                _atr_at(i),
-                target,
+                inst,
+                raw,
                 forecast=forecast_avg_abs,
                 forecast_avg_abs=forecast_avg_abs,
                 max_leverage=max_leverage,
@@ -261,7 +335,10 @@ def build_share_sizer(
             if stop_loss_pct is not None and stop_loss_pct > 0:
                 stop = price * (float(stop_loss_pct) / 100.0)
             else:
-                stop = _atr_at(i) * float(atr_stop_mult)
+                inst = _vol_at(i)
+                if inst <= 0.0:
+                    return 0.0
+                stop = inst * float(atr_stop_mult)
             return shares_risk_percent(
                 equity, price, sizing_value, stop, max_leverage=max_leverage
             ).shares
@@ -269,3 +346,35 @@ def build_share_sizer(
         return risk_sizer
 
     return None
+
+
+def build_stop_distance_fn(
+    df: pd.DataFrame,
+    *,
+    sizing_mode: str,
+    stop_loss_pct: Optional[float] = None,
+    atr_period: int = 14,
+    atr_stop_mult: float = 2.0,
+) -> Optional[Callable[[float, int], Optional[float]]]:
+    """
+    Price-unit stop distance at entry.
+
+    Explicit stop_loss_pct wins. risk_percent without an explicit stop uses
+    daily ATR × atr_stop_mult so the risk budget matches execution.
+    """
+    mode = (sizing_mode or "percent_equity").lower()
+    use_atr_stop = mode == "risk_percent" and not (stop_loss_pct is not None and stop_loss_pct > 0)
+    if not (stop_loss_pct is not None and stop_loss_pct > 0) and not use_atr_stop:
+        return None
+
+    vol_values = daily_instrument_vol_series(df, period=atr_period).to_numpy()
+
+    def stop_fn(price: float, i: int) -> Optional[float]:
+        if stop_loss_pct is not None and stop_loss_pct > 0:
+            return float(price) * (float(stop_loss_pct) / 100.0)
+        inst = _finite_positive(vol_values, i)
+        if inst <= 0.0:
+            return None
+        return inst * float(atr_stop_mult)
+
+    return stop_fn
