@@ -1438,6 +1438,47 @@ async function runRobustness(kind) {
 $('significanceBtn')?.addEventListener('click', () => runRobustness('significance'));
 $('sensitivityBtn')?.addEventListener('click', () => runRobustness('sensitivity'));
 
+function renderPairLab(data) {
+    const {start, end, bars, gaps, dropped} = data.sample;
+    const fmt = n => Number.isFinite(n) ? n.toFixed(3) : '—';
+    const columns = data.tests.map((t, i) => [
+        `${i ? 'Comparison' : 'Primary'} · ${t.y}${t.x ? ` on ${t.x}` : ''}`,
+        t.reject_5pct ? 'Reject at 5%' : 'Do not reject at 5%',
+        `${fmt(t.statistic)} · ${t.lag} · ${t.nobs}`,
+        ['1%', '5%', '10%'].map(key => fmt(t.critical[key])).join(' / '),
+        `${fmt(t.beta)} / ${fmt(t.intercept)}`,
+        `${fmt(t.half_life)} / ${fmt(t.hurst)}`,
+        `${fmt(t.variance_ratio.ratio)} / ${fmt(t.variance_ratio.z)}`
+    ]);
+    const rows = ['Direction', 'Unit root', 'Statistic · lag · n', '1% / 5% / 10%', 'β / intercept',
+        'Half-life (bars) / Hurst', `VR(${data.tests[0].variance_ratio.k}) / z`];
+    $('pairStatus').textContent = `${data.method.toUpperCase()} · ${data.transform} · ${bars} matched bars, ${start} to ${end}. ${dropped} excluded (${gaps} gaps).`;
+    $('pairTable').innerHTML = '<table><tbody>' + rows.map((name, i) =>
+        `<tr><th scope="row">${name}</th>${columns.map(col => `<td>${escapeHtml(col[i])}</td>`).join('')}</tr>`
+    ).join('') + '</tbody></table>';
+    $('pairNotes').textContent = 'Non-rejection does not prove a unit root. A shorter sample has less power. ' +
+        'The variance-ratio z assumes homoskedastic increments. Half-life is unavailable for a nonnegative slope.';
+}
+
+$('runPairLab')?.addEventListener('click', async () => {
+    $('pairStatus').textContent = 'Matching daily observations…';
+    $('pairTable').innerHTML = '';
+    $('pairNotes').textContent = '';
+    try {
+        setLoading(true);
+        const symbols = $('pairSymbols').value.split(',').map(s => s.trim()).filter(Boolean);
+        const path = symbols.length === 1 ? 'stationarity' : 'cointegration';
+        const body = {symbols, source:'yahoo', timeframe:'1d', adjusted:true,
+            transform:$('pairTransform').value, lookback:Number($('pairBars').value),
+            lag:$('pairLag').value === '' ? null : Number($('pairLag').value)};
+        renderPairLab(await api(`/api/research/${path}`, {method:'POST', body:JSON.stringify(body)}));
+    } catch (e) {
+        $('pairStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+});
+
 $('compareBtn')?.addEventListener('click', async () => {
     try {
         setLoading(true);

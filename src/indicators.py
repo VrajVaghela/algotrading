@@ -273,18 +273,20 @@ class TechnicalIndicators:
         
         Args:
             series: Price series (log prices recommended)
-            max_lag: Maximum lag for R/S calculation
+            max_lag: Exclusive upper bound for lagged differences
             
         Returns:
             Hurst exponent (scalar)
         """
-        lags = range(2, max_lag)
-        # Use .values to avoid pandas index alignment issues
-        tau = [np.sqrt(np.std(np.subtract(series[lag:].values, series[:-lag].values))) for lag in lags]
-        
-        # Polyfit to line
-        m = np.polyfit(np.log(lags), np.log(tau), 1)
-        return m[0] * 2.0
+        # Preserve the legacy population variance and caller's transform.
+        values = series.to_numpy(dtype=float, na_value=np.nan)
+        if len(values) < 5 or max_lag < 4 or not np.isfinite(values).all():
+            return np.nan
+        lags = range(2, min(max_lag, len(values) - 1))
+        variance = np.array([np.var(values[k:] - values[:-k]) for k in lags])
+        if not np.isfinite(variance).all() or np.any(variance <= 0):
+            return np.nan
+        return float(np.polyfit(np.log(lags), np.log(variance), 1)[0] / 2)
 
 
 def add_all_indicators(df: pd.DataFrame, 

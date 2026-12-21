@@ -184,6 +184,7 @@ class API(unittest.TestCase):
             self.assertIn('id="runPortfolio"', page.text)
             self.assertIn('id="convertPortfolio"', page.text)
             self.assertIn('id="replayPortfolio"', page.text)
+            self.assertIn('id="runPairLab"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -209,6 +210,21 @@ class API(unittest.TestCase):
         """
         checks = """
         (async () => {
+            $('pairSymbols').value = 'TCS, INFY';
+            $('pairTransform').value = 'log';
+            result = {success:true,method:'cadf',transform:'log',sample:{bars:100,gaps:1,dropped:3},
+                tests:[{y:'<TCS>',x:'INFY',lag:2,nobs:97,statistic:-3.1,reject_5pct:false,
+                    critical:{'5%':-3.4},variance_ratio:{k:2,ratio:1,z:0}}]};
+            await $('runPairLab').click();
+            assert.deepEqual(sent.symbols,['TCS','INFY']);
+            assert.equal(sent.lag,null);
+            assert.match($('pairStatus').textContent,/log.*100 matched bars.*3 excluded/);
+            assert.match($('pairTable').innerHTML,/&lt;TCS&gt;.*Do not reject.*-3.100 · 2 · 97.*-3.400/);
+            assert.match($('pairNotes').textContent,/does not prove/);
+            result = {success:false,error:'No matched observations'};
+            await $('runPairLab').click();
+            assert.equal($('pairTable').innerHTML,'');
+            assert.equal($('pairStatus').textContent,'No matched observations');
             $('portfolioSymbols').value = 'ABC, XYZ';
             $('portfolioMethod').value = 'bootstrap';
             $('portfolioSeed').value = '7';

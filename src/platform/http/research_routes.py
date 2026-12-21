@@ -1,24 +1,35 @@
 """Research API. Only a frozen, owner-scoped snapshot may cross the holdout boundary."""
 
-from datetime import datetime
 import json
+from datetime import datetime
 
 from flask import Blueprint, g, jsonify, request
 from werkzeug.exceptions import NotFound, Unauthorized
 
 from .. import limits
-from ..db import ResearchHoldout, ResearchTrial, StrategyRecord
+from ..data.panel import validate_symbols
+from ..db import ResearchHoldout, ResearchTrial, StrategyRecord, Watchlist
 from ..dsl import validate_spec
 from ..marketdata.base import MarketDataError
 from ..research.objectives import score
-from ..research.robustness import (add_trial, canonical, digest, lock_dataset, restore,
-                                   sensitivity_grid, trial_summary)
+from ..research.robustness import (
+    add_trial,
+    canonical,
+    development,
+    digest,
+    family_hash,
+    lock_dataset,
+    restore,
+    sensitivity_grid,
+    trial_summary,
+)
 from ..research.significance import significance
 from ..research.walkforward import evaluate, run_folds
 from ..risk import merge_risk_into_spec
+from ..stats.cointegration import pair_report
 from ..web import auth_required, json_error, optional_auth, rate_limited
 from .analytics_routes import save_research
-
+from .forecast_routes import daily_panel
 
 research_bp = Blueprint("research", __name__, url_prefix="/research")
 
@@ -29,13 +40,15 @@ def lookup_error(exc):
     return json_error(exc.description, exc.code)
 
 
-def research_inputs(data):
-    from ..routes import _load_frame_for_request, _resolve_spec
+def research_spec(data):
+    from ..routes import _resolve_spec
 
     if "strategy_id" in data:
         if not g.user:
             raise Unauthorized("Authentication required")
-        owned = g.db.query(StrategyRecord).filter_by(user_id=g.user.id, id=int(data["strategy_id"])).first()
+        if type(data["strategy_id"]) is not int:
+            raise ValueError("Expected a strategy ID")
+        owned = g.db.query(StrategyRecord).filter_by(user_id=g.user.id, id=data["strategy_id"]).first()
         if not owned:
             raise NotFound("Strategy not found")
         spec = validate_spec(owned.spec())
@@ -43,6 +56,13 @@ def research_inputs(data):
         spec = _resolve_spec(g.db, data, g.user)
     if data.get("risk"):
         spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
+    return spec
+
+
+def research_inputs(data):
+    from ..routes import _load_frame_for_request
+
+    spec = research_spec(data)
     df, meta = _load_frame_for_request(data, spec)
     execution = dict(initial_capital=float(data.get("initial_capital", 100000)),
                      commission=float(data.get("commission", .001)),
@@ -160,6 +180,66 @@ def api_significance():
 @limits.bounded
 def api_sensitivity():
     return _robustness("sensitivity")
+
+
+def lab_inputs(data, count):
+    if len(data.keys() & {"symbol", "symbols", "watchlist_id"}) > 1:
+        raise ValueError("Use one symbol selection")
+    spec = research_spec(data) if data.keys() & {"strategy_id", "spec", "builtin_id"} else None
+    universe = (spec or {}).get("universe", {})
+    names = data.get("symbols", universe.get("symbols"))
+    if "symbol" in data:
+        names = [data["symbol"]]
+    if "watchlist_id" in data:
+        if not g.user:
+            raise Unauthorized("Authentication required")
+        if type(data["watchlist_id"]) is not int:
+            raise ValueError("Expected a watchlist ID")
+        watch = g.db.query(Watchlist).filter_by(user_id=g.user.id, id=data["watchlist_id"]).first()
+        if not watch:
+            raise NotFound("Watchlist not found")
+        names = watch.symbols()
+    names = validate_symbols(names)
+    if len(names) != count:
+        raise ValueError(f"Expected {count} distinct instrument(s)")
+    selectors = {"timeframe": universe.get("timeframe", "1d"), **data}
+    panel = daily_panel(selectors, names, 1)
+    if spec and g.user:
+        for name in names:
+            frame = panel.frame(name)
+            allowed, dataset = development(g.db, g.user, frame, [spec])
+            if len(allowed) != len(frame):
+                raise ValueError("Reduce the date range to exclude reserved holdout observations")
+            add_trial(g.db, g.user.id, family_hash(spec), dataset, "pair_lab", "diagnostic",
+                      {"params": {"symbol": name}}, exposed=True)
+    return panel, spec
+
+
+@research_bp.post("/stationarity", defaults={"method": "adf"})
+@research_bp.post("/cointegration", defaults={"method": "cadf"})
+@optional_auth
+@rate_limited
+@limits.bounded
+def pair_lab(method):
+    data = request.get_json()
+    if not isinstance(data, dict) or data.get("method", method) != method:
+        return json_error(f"Expected a JSON object for {method}")
+    lag = data.get("lag")
+    horizon = data.get("horizon", 2)
+    transform = data.get("transform", "log")
+    if lag is not None and (type(lag) is not int or lag < 0):
+        return json_error("Expected a nonnegative integer lag or null for AIC")
+    if transform not in ("log", "levels") or type(horizon) is not int or horizon < 2:
+        return json_error("Choose log or levels and an integer variance-ratio horizon of at least two")
+    try:
+        panel, spec = lab_inputs(data, 2 if method == "cadf" else 1)
+        report = pair_report(panel, transform=transform, lag=lag, horizon=horizon)
+        if g.user:
+            limits.remaining()
+            report["run_id"] = save_research(method, spec or {"symbols": panel.symbols}, data, report)
+        return jsonify(success=True, **report)
+    except (ValueError, TypeError, KeyError, ArithmeticError, MarketDataError) as exc:
+        return json_error(exc)
 
 
 @research_bp.get("/trials")

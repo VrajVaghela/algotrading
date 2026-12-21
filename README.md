@@ -157,6 +157,13 @@ selected rule or an equal-weight preview of neighboring rule directions. Neither
 endpoint consumes the reserved holdout. See [null assumptions and selection
 rules](docs/superpowers/specs/2026-12-22-robustness.md).
 
+**Research → Pair Lab** tests one daily series (`POST /api/research/stationarity`)
+or both directions of a pair (`POST /api/research/cointegration`). Enter the
+response symbol first. The report identifies the latest uninterrupted matched
+sample, excluded rows, lag, thresholds, half-life, Hurst and variance ratio.
+Non-rejection does not prove a unit root. See the [Pair Lab assumptions and
+examples](docs/superpowers/specs/2026-12-22-pair-lab.md).
+
 ## Forecast calibration
 
 In **Studio → Forecast calibration**, choose daily CSV or adjusted Yahoo

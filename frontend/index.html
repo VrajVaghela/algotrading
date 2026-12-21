@@ -372,6 +372,21 @@
                             <tbody id="researchTable"></tbody>
                         </table>
                     </div>
+                    <h2>Pair Lab</h2>
+                    <p class="muted">Enter one symbol for stationarity or two for cointegration. The first is the response (Y); the reverse fit is for comparison only. Uses adjusted Yahoo daily closes.</p>
+                    <label>Symbols, in order<input id="pairSymbols" value="INFY, TCS"></label>
+                    <div class="row-actions">
+                        <label>Transform<select id="pairTransform">
+                            <option value="log">Log prices</option>
+                            <option value="levels">Price levels</option>
+                        </select></label>
+                        <label>Bars<input type="number" id="pairBars" min="20" max="5000" value="500"></label>
+                        <label>Lag<input type="number" id="pairLag" min="0" placeholder="Auto (AIC)"></label>
+                        <button type="button" class="btn-primary" id="runPairLab">Test sample</button>
+                    </div>
+                    <p role="status" id="pairStatus"></p>
+                    <div class="table-wrap" id="pairTable"></div>
+                    <p class="muted" id="pairNotes"></p>
                 </div>
             </section>
 
