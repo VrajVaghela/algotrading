@@ -542,6 +542,7 @@ def api_paper_step(session_id: int):
             return jsonify({"success": False, "error": "Session step already in progress"}), 409
         return jsonify({"success": False, "error": "Session is not active"}), 400
     session = claimed
+    lease = getattr(session, "step_lease", None)
     try:
         df, market_meta = _frame_for_session(session)
         merged = {**(session.meta() if hasattr(session, "meta") else {}), **market_meta}
@@ -555,13 +556,14 @@ def api_paper_step(session_id: int):
             df,
             bars=1 if live_exec else bars,
             exhaust_completes=not live_feed,
+            lease=lease,
         )
         return jsonify({"success": True, "session": payload})
     except (ValueError, MarketDataError, BrokerError) as e:
-        release_session_step(g.db, session)
+        release_session_step(g.db, session, lease)
         return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
     except Exception:
-        release_session_step(g.db, session)
+        release_session_step(g.db, session, lease)
         raise
 
 

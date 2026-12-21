@@ -88,7 +88,13 @@ class KiteBrokerAdapter(BrokerAdapter):
             message=sanitize_broker_message(row.get("status_message") or row.get("status")),
             filled_quantity=filled,
             average_price=float(avg) if avg not in (None, "") else None,
-            raw={"status": row.get("status"), "order_id": row.get("order_id")},
+            raw={
+                "status": row.get("status"),
+                "order_id": row.get("order_id"),
+                "tag": row.get("tag"),
+                "transaction_type": row.get("transaction_type"),
+                "quantity": row.get("quantity"),
+            },
         )
 
     def place_order(self, request: OrderRequest) -> OrderResult:

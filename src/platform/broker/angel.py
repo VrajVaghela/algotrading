@@ -173,7 +173,13 @@ class AngelBrokerAdapter(BrokerAdapter):
             message=sanitize_broker_message(row.get("text") or row.get("status")),
             filled_quantity=filled,
             average_price=float(avg) if avg not in (None, "") else None,
-            raw={"status": row.get("status"), "orderid": row.get("orderid")},
+            raw={
+                "status": row.get("status"),
+                "orderid": row.get("orderid"),
+                "ordertag": row.get("ordertag") or row.get("orderTag"),
+                "transactiontype": row.get("transactiontype") or row.get("transactionType"),
+                "quantity": row.get("quantity"),
+            },
         )
 
     def place_order(self, request: OrderRequest) -> OrderResult:

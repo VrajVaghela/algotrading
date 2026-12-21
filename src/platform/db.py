@@ -109,6 +109,7 @@ class PaperSession(Base):
     slippage = Column(Float, default=0.0005)
     # Market-data binding for the session (csv replay vs live India feed)
     meta_json = Column(Text, default="{}")
+    step_lease = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -150,6 +151,8 @@ def _migrate_sqlite_columns() -> None:
         paper_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(paper_sessions)")).fetchall()}
         if "meta_json" not in paper_cols:
             conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN meta_json TEXT DEFAULT '{}'"))
+        if "step_lease" not in paper_cols:
+            conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN step_lease VARCHAR(64)"))
 
         strategy_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(strategies)")).fetchall()}
         if "tags_json" not in strategy_cols:
@@ -160,11 +163,24 @@ def _migrate_sqlite_columns() -> None:
             conn.execute(text("ALTER TABLE strategies ADD COLUMN forked_from VARCHAR(120)"))
 
 
+def _migrate_step_lease() -> None:
+    """Add step_lease on existing non-SQLite databases."""
+    if _IS_SQLITE:
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN step_lease VARCHAR(64)"))
+    except Exception:
+        # Column already exists.
+        pass
+
+
 def init_db() -> None:
     if _IS_SQLITE:
         writable_data_dir()  # ensure parent exists
     Base.metadata.create_all(bind=engine)
     _migrate_sqlite_columns()
+    _migrate_step_lease()
 
 
 def get_db() -> Generator[Session, None, None]:

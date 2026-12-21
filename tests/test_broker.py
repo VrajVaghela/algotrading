@@ -696,6 +696,135 @@ class TestLivePaperSession(unittest.TestCase):
         self.assertEqual(out["status"], "active")
         self.assertIsNone(claimed.meta().get("pending_order"))
 
+    def test_expired_step_claim_is_exclusive(self):
+        import threading
+
+        df = _ohlcv(12, end=_prior_completed())
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+        )
+        session.status = "stepping"
+        session.step_lease = "stale-lease"
+        session.updated_at = datetime.utcnow() - timedelta(seconds=120)
+        self.db.commit()
+        sid = session.id
+        uid = self.user.id
+        barrier = threading.Barrier(2)
+        claimed = [None, None]
+
+        def _worker(idx):
+            db = get_session()
+            try:
+                barrier.wait(timeout=5)
+                claimed[idx] = claim_session_for_step(db, sid, uid)
+            finally:
+                db.close()
+
+        threads = [threading.Thread(target=_worker, args=(i,)) for i in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        winners = [c for c in claimed if c is not None]
+        self.assertEqual(len(winners), 1)
+        self.assertNotEqual(winners[0].step_lease, "stale-lease")
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_rolling_buy_sell_tags_are_unique(self, mock_submit, mock_broker):
+        mock_broker.return_value = MagicMock()
+        tags = []
+
+        def _capture(**kwargs):
+            tags.append(kwargs.get("tag"))
+            side = kwargs.get("side")
+            return OrderResult(
+                success=True, broker="kite", order_id=f"ORD-{side}-{len(tags)}",
+                status="filled", filled_quantity=int(kwargs.get("quantity") or 1),
+                average_price=110.0,
+            )
+
+        mock_submit.side_effect = _capture
+        spec = validate_spec(
+            default_spec(
+                name="BuyThenSell",
+                indicators=[{"id": "sma_fast", "type": "sma", "params": {"period": 2}}],
+                entry={"long": "close > 0"},
+                exit={"long": "close > 0"},
+            )
+        )
+        start_df = _ohlcv(20, end=_weekday_back(2))
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=start_df, spec=spec,
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+        )
+        buy_frame = _ohlcv(20, end=_weekday_back(1))
+        step_paper_session(self.db, session, buy_frame, exhaust_completes=False)
+        self.db.refresh(session)
+        self.assertIsNotNone(json.loads(session.position_json))
+        sell_frame = _ohlcv(20, end=_completed_end())
+        self.assertEqual(len(buy_frame), len(sell_frame))
+        step_paper_session(self.db, session, sell_frame, exhaust_completes=False)
+        self.assertEqual(len(tags), 2)
+        self.assertTrue(tags[0] and tags[1])
+        self.assertNotEqual(tags[0], tags[1])
+        self.assertLessEqual(len(tags[0]), 20)
+        self.assertLessEqual(len(tags[1]), 20)
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.reconcile_order")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_partial_fill_uses_incremental_notional(self, mock_submit, mock_recon, mock_broker):
+        mock_broker.return_value = MagicMock()
+        mock_submit.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-N", status="partial",
+            filled_quantity=2, average_price=100.0,
+        )
+        df = _ohlcv(20, end=_prior_completed())
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            commission=0.0,
+        )
+        fresh = _ohlcv(20, end=_completed_end())
+        step_paper_session(self.db, session, fresh, exhaust_completes=False)
+        self.db.refresh(session)
+        cash_after_first = session.cash
+        mock_recon.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-N", status="filled",
+            filled_quantity=5, average_price=120.0,
+        )
+        out = step_paper_session(self.db, session, fresh, exhaust_completes=False)
+        self.assertEqual(int(out["position"]["shares"]), 5)
+        self.assertAlmostEqual(float(out["position"]["entry_price"]), 120.0, places=6)
+        # Incremental 3 shares cost 400, not 3 * latest average 120 = 360.
+        self.assertAlmostEqual(cash_after_first - out["cash"], 400.0, places=6)
+
+    def test_weekly_monday_candle_incomplete_midweek(self):
+        from src.platform.paper import completed_bar_count
+
+        now = pd.Timestamp.now(tz="Asia/Kolkata")
+        this_monday = (now - pd.Timedelta(days=int(now.weekday()))).tz_localize(None).normalize()
+        last_monday = this_monday - pd.Timedelta(days=7)
+        forming = pd.DataFrame(
+            {
+                "date": [last_monday, this_monday],
+                "open": [100.0, 101.0],
+                "high": [101.0, 102.0],
+                "low": [99.0, 100.0],
+                "close": [100.5, 101.5],
+                "volume": [1000, 1000],
+            }
+        )
+        # Current week's Monday stamp is still open until Friday 15:30 IST.
+        friday_close = (this_monday + pd.Timedelta(days=4)).replace(hour=15, minute=30)
+        friday_close = pd.Timestamp(friday_close).tz_localize("Asia/Kolkata")
+        if now <= friday_close:
+            self.assertEqual(completed_bar_count(forming, "1wk"), 1)
+        done = forming.iloc[[0]].copy()
+        self.assertEqual(completed_bar_count(done, "1w"), 1)
+
 
 class TestBrokerRoutes(unittest.TestCase):
     @classmethod
