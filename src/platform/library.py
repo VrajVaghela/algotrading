@@ -181,6 +181,18 @@ def builtin_strategies() -> List[Dict[str, Any]]:
                     "constraints":{"allow_short":False},
                     "forecast":{"rules":[{"type":kind,"params":params}]}},
         })
+    from .strategies.seasonal import SEASONAL
+    for kind, name in SEASONAL.items():
+        catalog.append({
+            "id":"builtin_"+kind, "name":name, "tags":["forecast","seasonal","india"],
+            "description":("Prior-year same-month winners vs losers." if kind == "monthly_momentum"
+                           else "Buy prior year losers and short winners for one month.") +
+                          " Simulated borrow only; weak historical persistence.",
+            "spec":{"version":2,"name":name,
+                    "universe":{"symbols":["RELIANCE","TCS","INFY","HDFCBANK"],"timeframe":"1d"},
+                    "constraints":{"allow_short":True},
+                    "forecast":{"rules":[{"type":kind,"params":{"count":1,"gross":.8}}]}},
+        })
     for item in catalog:
         item["spec"].setdefault("execution", {"fill": "next_open"})
         item["spec"] = validate_spec(item["spec"])

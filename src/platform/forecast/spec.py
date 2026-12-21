@@ -6,13 +6,14 @@ import pandas as pd
 
 from ..data.panel import validate_symbols
 from ..sizing import normalize_timeframe
+from ..strategies.seasonal import SEASONAL
 from ..strategies.spreads import validate_params
 from .combine import combination_settings
 from .rules import _rate
 from .scaling import rule_config
 
 
-BASKETS = {"xs_linear_mr", "xs_momentum"}
+BASKETS = {"xs_linear_mr", "xs_momentum", *SEASONAL}
 
 
 def basket_rule(spec):
@@ -96,15 +97,21 @@ def validate_forecast(spec):
             if len(config["rules"]) != 1 or rule.keys() - {"type", "params", "id"}:
                 raise ValueError("Basket dollar weights cannot be mixed or rescaled")
             short = spec["constraints"].get("allow_short")
-            if len(names) < 2 or (rule["type"] == "xs_linear_mr" and not short):
+            if len(names) < 2 or (rule["type"] != "xs_momentum" and not short):
                 raise ValueError("Neutral baskets require two or more symbols and simulated borrow")
             if spec["entry"] or spec["exit"] or config.get("fdm","auto") not in ("auto",1):
                 raise ValueError("Individual filters and forecast multipliers would break neutrality")
             params = rule.get("params", {})
-            allowed = {"gross", "count", "skip"} if rule["type"] == "xs_momentum" else {"gross"}
+            allowed = {"gross"}
+            if rule["type"] == "xs_momentum":
+                allowed.update(("count", "skip"))
+            if rule["type"] in SEASONAL:
+                allowed.add("count")
+                if spec["execution"]["fill"] != "next_open":
+                    raise ValueError("Seasonal baskets require next_open")
             if not isinstance(params, dict) or params.keys() - allowed:
                 raise ValueError("Unknown basket parameter")
-            if rule["type"] == "xs_momentum":
+            if "count" in allowed:
                 count, skip = params.get("count", 1), params.get("skip", 0)
                 if type(count) is not int or not 1 <= count <= len(names) // (2 if short else 1):
                     raise ValueError("Choose a positive count per side without overlapping ranks")

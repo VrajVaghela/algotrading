@@ -106,10 +106,20 @@
                                 <option value="builtin_opening_momentum">Opening momentum · intraday MIS</option>
                                 <option value="builtin_ts_momentum">Time-series momentum · 250/25</option>
                                 <option value="builtin_xs_momentum">Cross-sectional momentum · 25 tranches</option>
+                                <option value="builtin_january_reversal">January reversal</option>
+                                <option value="builtin_monthly_momentum">Same-month momentum</option>
+                                <option value="builtin_april_reversal">April reversal · experimental</option>
                             </select>
                         </label>
                         <button type="button" class="btn-secondary" id="loadReversion">Use template</button>
                         <label id="momentumSide" hidden><input id="momentumShort" type="checkbox"> Simulate short momentum positions</label>
+                        <div id="seasonalControls" hidden>
+                            <p class="muted">Research and paper only. Ranks freeze before the holding month. Missing calendar endpoints can skip trades. Simulated borrow; beware survivorship bias and weak persistence.</p>
+                            <label>Known exchange holidays (comma-separated dates)
+                                <input id="seasonalHolidays" placeholder="YYYY-MM-DD, YYYY-MM-DD">
+                            </label>
+                            <div class="table-wrap" id="seasonalResults"></div>
+                        </div>
                         <p class="muted">Automatic scalars need 250 earlier valid observations. Estimating scalars does not change your active strategy.</p>
                         <div id="gapControls" hidden>
                             <p>Simulated MIS · 60-minute bars. Observe at 09:15 IST, fill only at a later bar close. Requires 91 complete prior sessions. No scheduled or live trading.</p>

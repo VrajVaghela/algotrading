@@ -190,6 +190,7 @@ class API(unittest.TestCase):
             self.assertIn('id="saveSpread"', page.text)
             self.assertIn('id="gapDeadline"', page.text)
             self.assertIn('id="runMomentum"', page.text)
+            self.assertIn('id="seasonalHolidays"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -368,8 +369,19 @@ class API(unittest.TestCase):
             await $('previewForecast').click();
             assert.equal(sent.spec.constraints.allow_short,true);
             assert.match($('forecastStatus').textContent,/2 fills.*77.00%.*Target net ₹10.00/);
+            const seasonal = {...xs,forecast:{rules:[{type:'april_reversal'}]}};
+            setSpec(seasonal);
+            assert.equal($('seasonalControls').hidden,false);
+            $('seasonalHolidays').value = '2024-03-29, 2024-04-01';
+            result = {...result,spec:seasonal,seasonal:{cost_inr:20,net_return:.02,sparse:1,decisions:[
+                {start:'2023-03-31',end:'2024-03-28',next_session:'2024-04-02',ranks:['TCS','INFY'],outcome:'seasonal_rebalance'}]}};
+            await $('previewForecast').click();
+            assert.deepEqual(sent.portfolio.holidays,['2024-03-29','2024-04-01']);
+            assert.match($('seasonalResults').innerHTML,/2024-04-02.*2023-03-31.*TCS, INFY/);
+            assert.match($('forecastStatus').textContent,/Net 2.00%.*costs ₹20.00.*1 sparse/);
             $('forecastSource').value='csv';
             await $('previewForecast').click();
+            assert.equal($('seasonalResults').innerHTML,'');
             assert.match($('forecastStatus').textContent,/independent instruments/);
             const gap = {version:2, universe:{symbols:['TCS'],timeframe:'60m'},constraints:{allow_short:false},
                 forecast:{rules:[{type:'buy_on_gap'}]},sizing:{value:80},execution:{product:'MIS',fill:'next_close',

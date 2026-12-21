@@ -225,6 +225,13 @@ momentum TCS lookback 250 hold 25” or “xs momentum top 1 skip 21 TCS INFY
 RELIANCE”. The latter uses 25 overlapping daily tranches. See
 [spacing, ranks and limitations](docs/superpowers/specs/2026-12-22-momentum.md).
 
+**Seasonal hypotheses:** In Studio select January reversal, Same-month
+momentum or experimental April reversal. Supply known exchange holidays
+before preview or paper replay. Unlike the descriptive monthly calendar,
+these simulations freeze ranks at a prior close, use simulated borrow and
+charge actual model costs against the common account. Check sparse periods,
+constituent history and the [dated return windows](docs/superpowers/specs/2026-12-22-seasonal.md).
+
 ## Portfolio weights
 
 Use **Portfolio → Preview weights** with a forecast system and a list of

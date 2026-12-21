@@ -18,6 +18,7 @@ from ..marketdata.service import MarketDataRequest
 from ..portfolio.runner import PortfolioSpec, run_portfolio
 from ..portfolio.weights import check_portfolio_work, fit_schedule, subsystem_returns
 from ..research.robustness import add_trial, development, digest, family_hash, snapshot
+from ..strategies.seasonal import SEASONAL, seasonal_report
 from ..web import json_error, optional_auth, rate_limited
 from .analytics_routes import save_research
 from .forecast_routes import daily_panel
@@ -197,7 +198,9 @@ def portfolio_report(panel, config):
     except ValueError as exc:
         sheet = None
         analytics = {"warning": str(exc)}
+    seasonal = config.spec["forecast"]["rules"][0]["type"] in SEASONAL
     return {
+        **({"seasonal": seasonal_report(result, config)} if seasonal else {}),
         "portfolio": vars(result),
         "market_data": panel.meta,
         "spec": config.spec,

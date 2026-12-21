@@ -200,12 +200,17 @@ function applyRiskToSpec(spec) {
     return out;
 }
 
+const seasonalRules = ['january_reversal','monthly_momentum','april_reversal'];
+
 function setSpec(spec, meta = {}) {
     state.currentSpec = spec;
     state.studioSheet = null;
     $('forecastCharts').hidden = true;
     $('forecastStatus').textContent = '';
     const intraday = spec?.execution?.execution_session === 'intraday_open_close';
+    const seasonal = seasonalRules.includes(spec?.forecast?.rules[0]?.type);
+    $('seasonalControls').hidden = !seasonal;
+    $('seasonalResults').innerHTML = '';
     $('momentumSide').hidden = !spec?.forecast?.rules.some(r => ['xs_momentum','ts_momentum'].includes(r.type));
     $('momentumShort').checked = !$('momentumSide').hidden && !!spec?.constraints?.allow_short;
     $('gapControls').hidden = !intraday;
@@ -231,7 +236,7 @@ function setSpec(spec, meta = {}) {
         $('forecastCapital').value = spec.execution.capital_mode ?? 'compounding';
         $('paperExecMode').value = 'paper';
     }
-    $('fillTiming').disabled = !spec || intraday;
+    $('fillTiming').disabled = !spec || intraday || seasonal;
     $('fillTiming').value = spec?.execution?.fill ?? (!spec || spec.version === 2 ? 'next_open' : 'same_close');
     $('fillWarning').hidden = $('fillTiming').value !== 'same_close';
     $('costPreset').disabled = !spec || intraday || $('fillTiming').value === 'same_close';
@@ -263,6 +268,10 @@ function forecastData(spec) {
     }
     if (!source) throw new Error('Choose daily history under Forecast calibration & replay.');
     if (spec.universe.symbols.length > 1 && source === 'csv') throw new Error('Choose Yahoo for independent instruments.');
+    if (seasonalRules.includes(spec.forecast.rules[0]?.type)) {
+        const holidays = $('seasonalHolidays').value.split(',').map(d => d.trim()).filter(Boolean);
+        return {source,timeframe:'1d',lookback:1250,portfolio:{holidays}};
+    }
     return {source, timeframe:'1d', lookback:500, symbol:spec.universe.symbols[0]};
 }
 
@@ -296,13 +305,14 @@ function showForecast(history) {
 
 $('previewForecast').addEventListener('click', async () => {
     $('forecastCharts').hidden = true;
+    $('seasonalResults').innerHTML = '';
     $('forecastStatus').textContent = 'Simulating daily targets…';
     try {
         setLoading(true);
         const symbols = $('forecastSymbols').value.split(',').map(s => s.trim());
         const fdm = $('forecastFdm').value.trim();
         const rules = JSON.parse($('forecastRules').value);
-        const grouped = rules.some(r => ['xs_linear_mr','pair_spread'].includes(r.type));
+        const grouped = rules.some(r => ['xs_linear_mr','pair_spread',...seasonalRules].includes(r.type));
         const fill = $('fillTiming').value === 'next_close' ? 'next_close' : 'next_open';
         const spec = applyRiskToSpec({
             name:'Daily forecast', version:2, universe:{symbols, timeframe:'1d'},
@@ -837,6 +847,13 @@ function showFillSummary(data) {
         const detail = Object.values(last.detail)[0] || {};
         const gap = data.spec.execution.execution_session === 'intraday_open_close';
         state.studioSheet = data.tearsheet;
+        if (data.seasonal) {
+            const rows = data.seasonal.decisions.map(d => `<tr><td>${escapeHtml(d.next_session)}</td>` +
+                `<td>${escapeHtml(d.start)} – ${escapeHtml(d.end)}</td><td>${escapeHtml(d.ranks.join(', '))}</td>` +
+                `<td>${escapeHtml(d.outcome)}</td></tr>`).join('');
+            $('seasonalResults').innerHTML = `<table><thead><tr><th>Planned open</th><th>Return dates</th>` +
+                `<th>Buy to short</th><th>Decision</th></tr></thead><tbody>${rows}</tbody></table>`;
+        }
         $('studioReport').disabled = !data.tearsheet;
         $('fillSummary').textContent = [
             `${data.spec.execution.fill.replace('_', ' ')} · ${data.fills.length} fills`,
@@ -845,6 +862,7 @@ function showFillSummary(data) {
             detail.units != null && `Spread ${reportNumber(detail.units)} units · z ${reportNumber(detail.z)} · daily ₹/unit σ ${reportNumber(detail.unit_vol)}`,
             detail.units != null && Object.entries(last.detail).map(([s,d]) => `${s}: ${d.position} → ${d.target}`).join(', '),
             detail.reason, detail.fill_status,
+            data.seasonal && `Net ${reportNumber(data.seasonal.net_return,100)}% · costs ₹${reportNumber(data.seasonal.cost_inr)} · ${data.seasonal.sparse} sparse periods`,
             ...(gap ? data.fills.slice(-2).map(intradayFill) : []),
             `${Object.keys(last.pending_intent).length} pending legs`, ...(data.warnings || [])
         ].filter(Boolean).join(' · ');
