@@ -62,7 +62,8 @@ def atr_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
 _INTRADAY_TIMEFRAMES = {
     "1s", "1m", "2m", "3m", "5m", "10m", "15m", "30m", "60m", "1h", "2h", "4h",
 }
-_DAILY_TIMEFRAMES = {"1d", "d", "1w", "1wk", "1mo"}
+_DAILY_TIMEFRAMES = {"1d", "d"}
+_COARSE_TIMEFRAMES = {"1w", "1wk", "1mo", "1month"}
 _TIMEFRAME_ALIASES = {
     "d": "1d",
     "day": "1d",
@@ -109,9 +110,14 @@ def resolve_sizing_timeframe(
     requested = normalize_timeframe(request_timeframe) or normalize_timeframe(meta.get("explicit_timeframe"))
     if source == "live":
         fetched = requested or normalize_timeframe(meta.get("timeframe"))
-        if not fetched or resolve_cadence(None, fetched) == "unknown":
+        fetched_cadence = resolve_cadence(None, fetched) if fetched else "unknown"
+        if not fetched or fetched_cadence == "unknown":
             raise CadenceError(
                 "Live ATR/vol-target sizing requires the fetch timeframe."
+            )
+        if fetched_cadence == "coarse":
+            raise CadenceError(
+                f"ATR/vol-target sizing requires daily or finer bars; {fetched} is coarser than daily."
             )
         return fetched
 
@@ -126,7 +132,12 @@ def resolve_sizing_timeframe(
             "CSV/replay ATR/vol-target sizing requires an explicit timeframe "
             "on the request or stored with the dataset."
         )
-    if resolve_cadence(None, chosen) == "unknown":
+    cadence = resolve_cadence(None, chosen)
+    if cadence == "coarse":
+        raise CadenceError(
+            f"ATR/vol-target sizing requires daily or finer bars; {chosen} is coarser than daily."
+        )
+    if cadence == "unknown":
         raise CadenceError(f"Unrecognized sizing timeframe {chosen}.")
     return chosen
 
@@ -145,9 +156,10 @@ def effective_sizing_timeframe(
 
 def resolve_cadence(df: Optional[pd.DataFrame], timeframe: Optional[str] = None) -> str:
     """
-    Return 'intraday', 'daily', or 'unknown'.
+    Return 'intraday', 'daily', 'coarse', or 'unknown'.
 
     Only an explicit timeframe is consulted. Bar spacing is never used.
+    Weekly and monthly labels are coarser than the daily ATR these helpers size from.
     """
     del df
     tf = normalize_timeframe(timeframe) or ""
@@ -155,6 +167,8 @@ def resolve_cadence(df: Optional[pd.DataFrame], timeframe: Optional[str] = None)
         return "intraday"
     if tf in _DAILY_TIMEFRAMES or tf == "daily":
         return "daily"
+    if tf in _COARSE_TIMEFRAMES:
+        return "coarse"
     return "unknown"
 
 
@@ -174,6 +188,11 @@ def daily_instrument_vol_series(
         return pd.Series(dtype=float)
 
     cadence = resolve_cadence(df, timeframe)
+    if cadence == "coarse":
+        label = normalize_timeframe(timeframe) or "weekly/monthly"
+        raise CadenceError(
+            f"ATR/vol-target sizing requires daily or finer bars; {label} is coarser than daily."
+        )
     if cadence == "unknown":
         raise CadenceError(
             "ATR/vol-target sizing requires an explicit timeframe; cadence is not inferred from bars."

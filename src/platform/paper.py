@@ -170,6 +170,18 @@ def _live_predicates(df: pd.DataFrame, spec: dict):
     return data, long_entry, long_exit
 
 
+def require_live_fixed_sizing(spec: Dict[str, Any]) -> None:
+    """Live broker orders keep PR #10 percent-equity sizing and the cash cap."""
+    risk = RiskConfig.from_spec(spec)
+    mode = (risk.sizing_mode or "percent_equity").lower()
+    if mode != "percent_equity":
+        raise ValueError(
+            "Live broker execution supports percent_equity sizing only. "
+            "Volatility-target, risk-percent, fixed-share sizing, and ATR stops "
+            "are not available in live mode."
+        )
+
+
 def require_live_market(meta: Dict[str, Any]) -> None:
     source = str(meta.get("resolved_source") or meta.get("source") or "").lower()
     if source != "live":
@@ -204,6 +216,7 @@ def start_paper_session(
     bar_index = 0
     if _execution_mode(meta) == "live":
         require_live_market(meta)
+        require_live_fixed_sizing(spec)
         timeframe = str(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe") or "1d")
         # Warm up on historical lookback; do not trade those bars.
         bar_index = completed_bar_count(df, timeframe)
@@ -677,23 +690,27 @@ def step_paper_session(
     symbol = str(meta.get("symbol") or (spec.get("universe") or {}).get("symbols", ["RELIANCE"])[0])
     # Live warmup / bar completion still uses the session fetch interval.
     timeframe = str(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe") or "1d")
-    # Sizing cadence must not treat a defaulted meta timeframe as a CSV request field.
-    risk.bind_frame_cadence(
-        df,
-        meta=meta,
-        spec=spec,
-        request_timeframe=meta.get("explicit_timeframe"),
-    )
-    if "half_spread" in meta and meta.get("half_spread") is not None:
-        half_spread = float(meta.get("half_spread") or 0.0)
-    else:
-        half_spread = float(risk.half_spread or 0.0)
-    share_sizer, stop_distance_fn = risk.execution_hooks(df)
-
     if live:
         require_live_market(meta)
         require_kill_switch()
+        require_live_fixed_sizing(spec)
         signals_df, live_entry, live_exit = _live_predicates(df, spec)
+        # Live keeps PR #10 percent-equity sizing. Do not bind ATR cadence or stops.
+        share_sizer, stop_distance_fn = None, None
+        half_spread = 0.0
+    else:
+        # Sizing cadence must not treat a defaulted meta timeframe as a CSV request field.
+        risk.bind_frame_cadence(
+            df,
+            meta=meta,
+            spec=spec,
+            request_timeframe=meta.get("explicit_timeframe"),
+        )
+        if "half_spread" in meta and meta.get("half_spread") is not None:
+            half_spread = float(meta.get("half_spread") or 0.0)
+        else:
+            half_spread = float(risk.half_spread or 0.0)
+        share_sizer, stop_distance_fn = risk.execution_hooks(df)
 
     engine = BacktestEngine(
         initial_capital=session.initial_capital,
@@ -948,15 +965,12 @@ def step_paper_session(
                 leave_now = bool(live_exit.iloc[idx]) if live_exit is not None else False
                 if engine.position is None and enter_now:
                     intended_side = "BUY"
-                    if share_sizer is not None:
-                        intended_qty = int(share_sizer(engine._calculate_equity(close), close, idx))
-                    else:
-                        intended_qty = quantity_from_notional(
-                            cash=engine.cash,
-                            price=close,
-                            position_size=engine.position_size,
-                            commission=engine.commission,
-                        )
+                    intended_qty = quantity_from_notional(
+                        cash=engine.cash,
+                        price=close,
+                        position_size=engine.position_size,
+                        commission=engine.commission,
+                    )
                     traded = "BUY"
                     signal = 1
                 elif engine.position is not None and engine.position.side == "LONG" and leave_now:
@@ -1084,13 +1098,6 @@ def step_paper_session(
                     traded = None
                     session.status = "stopped"
                     break
-
-        if live and engine.position is not None and engine.position.stop_price is None:
-            stop_price, take_price = engine._stops_for_entry(
-                close, float(engine.position.entry_price), engine.position.side
-            )
-            engine.position.stop_price = stop_price
-            engine.position.take_price = take_price
 
         eq = engine._calculate_equity(close)
         peak_equity = max(peak_equity, eq)

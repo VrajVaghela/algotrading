@@ -527,13 +527,18 @@ def api_paper_start():
         market_meta["resolved_broker"] = None
 
     try:
-        risk = RiskConfig.from_spec(spec)
-        risk.bind_frame_cadence(
-            df,
-            meta=market_meta,
-            spec=spec,
-            request_timeframe=data.get("timeframe"),
-        )
+        if execution_mode == "live":
+            from .paper import require_live_fixed_sizing
+
+            require_live_fixed_sizing(spec)
+        else:
+            risk = RiskConfig.from_spec(spec)
+            risk.bind_frame_cadence(
+                df,
+                meta=market_meta,
+                spec=spec,
+                request_timeframe=data.get("timeframe"),
+            )
         session = start_paper_session(
             g.db,
             user_id=g.user.id,

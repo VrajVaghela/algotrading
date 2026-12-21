@@ -1134,5 +1134,143 @@ class TestExplicitCadenceRegressions(unittest.TestCase):
         self.assertIn("explicit timeframe", (rejected.get_json() or {}).get("error", ""))
 
 
+class TestLiveSizingAndCoarseBars(unittest.TestCase):
+    def setUp(self):
+        from src.api_server import app
+
+        init_db()
+        self.db = get_session()
+        self.email = f"livecadence{id(self)}@example.com"
+        self.user = register_user(self.db, self.email, "secret12")
+        self.client = app.test_client()
+        login = self.client.post(
+            "/api/auth/login",
+            json={"email": self.email, "password": "secret12"},
+        )
+        self.headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+        os.environ["BROKER_LIVE_ENABLED"] = "1"
+        os.environ["KITE_API_KEY"] = "key"
+        os.environ["KITE_ACCESS_TOKEN"] = "token"
+        os.environ["BROKER_LIVE_ALLOWED_USERS"] = str(self.user.id)
+
+    def tearDown(self):
+        self.db.close()
+        os.environ.pop("BROKER_LIVE_ENABLED", None)
+        os.environ.pop("BROKER_LIVE_ALLOWED_USERS", None)
+        os.environ.pop("KITE_API_KEY", None)
+        os.environ.pop("KITE_ACCESS_TOKEN", None)
+
+    def _live_payload(self, sizing: dict) -> dict:
+        spec = validate_spec(
+            default_spec(
+                sizing=sizing,
+                entry={"long": "close > 0"},
+                exit={"long": "close < 0"},
+            )
+        )
+        return {
+            "spec": spec,
+            "execution_mode": "live",
+            "confirm_live": True,
+            "data_source": "live",
+            "provider": "yahoo",
+            "symbol": "RELIANCE",
+            "timeframe": "1d",
+        }
+
+    def test_live_rejects_dynamic_sizing_and_atr_stops(self):
+        from unittest.mock import patch
+
+        cases = (
+            {"mode": "volatility_target", "value": 20, "atr_period": 14, "max_leverage": 2},
+            {"mode": "risk_percent", "value": 1.0, "atr_period": 14, "atr_stop_mult": 2.0, "max_leverage": 2},
+            {"mode": "fixed_shares", "value": 2000, "max_leverage": 2},
+        )
+        df = _daily_ohlcv(8)
+
+        def fake_live(req: MarketDataRequest):
+            return df, {
+                **req.to_meta(),
+                "resolved_source": "live",
+                "resolved_provider": "yahoo",
+                "bars": len(df),
+            }
+
+        with patch("src.platform.routes.load_market_frame", side_effect=fake_live):
+            for sizing in cases:
+                resp = self.client.post(
+                    "/api/paper/start",
+                    headers=self.headers,
+                    json=self._live_payload(sizing),
+                )
+                self.assertEqual(resp.status_code, 400, resp.get_json())
+                error = (resp.get_json() or {}).get("error", "")
+                self.assertIn("percent_equity", error)
+                self.assertIn("live", error.lower())
+
+            allowed = self.client.post(
+                "/api/paper/start",
+                headers=self.headers,
+                json=self._live_payload({"mode": "percent_equity", "value": 95}),
+            )
+        self.assertEqual(allowed.status_code, 200, allowed.get_json())
+
+    def test_weekly_and_monthly_bars_rejected_for_daily_atr(self):
+        from unittest.mock import patch
+
+        from src.platform.sizing import CadenceError, daily_instrument_vol_series
+
+        weekly = _daily_ohlcv(8, half_range=8.0)
+        for label in ("1w", "1mo"):
+            with self.assertRaises(CadenceError) as raised:
+                daily_instrument_vol_series(weekly, period=1, timeframe=label)
+            self.assertIn("coarser than daily", str(raised.exception))
+
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "volatility_target", "value": 20, "atr_period": 1, "max_leverage": 10},
+                entry={"long": "close > 0"},
+                exit={"long": "close < 0"},
+            )
+        )
+
+        def fake_frame(req: MarketDataRequest):
+            return weekly, {
+                **req.to_meta(),
+                "resolved_source": "csv",
+                "resolved_provider": "csv",
+                "dataset_timeframe": req.timeframe,
+                "bars": len(weekly),
+            }
+
+        with patch("src.platform.routes.load_market_frame", side_effect=fake_frame):
+            for label in ("1w", "1mo"):
+                preview = self.client.post(
+                    "/api/research/sizing-preview",
+                    json={
+                        "mode": "volatility_target",
+                        "equity": 100_000,
+                        "value": 20,
+                        "atr_period": 1,
+                        "max_leverage": 10,
+                        "data_source": "csv",
+                        "timeframe": label,
+                    },
+                )
+                backtest = self.client.post(
+                    "/api/backtest/dsl",
+                    json={
+                        "spec": spec,
+                        "data_source": "csv",
+                        "timeframe": label,
+                        "initial_capital": 100_000,
+                    },
+                )
+                self.assertEqual(preview.status_code, 400, preview.get_json())
+                self.assertIn("coarser than daily", (preview.get_json() or {}).get("error", ""))
+                self.assertEqual(backtest.status_code, 400, backtest.get_json())
+                self.assertIn("coarser than daily", (backtest.get_json() or {}).get("error", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
