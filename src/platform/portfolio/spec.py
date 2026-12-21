@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from ..data.panel import validate_symbols
 from ..dsl import validate_spec
 from ..forecast.combine import _weights
-from ..forecast.spec import basket_rule
+from ..forecast.spec import basket_rule, spread_rule
 from ..risk import RiskConfig, merge_risk_into_spec
 from ..sizing import MAX_IDM
 
@@ -65,7 +65,11 @@ class PortfolioSpec:
             raise ValueError("Portfolios require a directional v2 forecast")
         if risk:
             system = validate_spec(merge_risk_into_spec(system, risk))
-        names = sorted(validate_symbols(symbols if symbols is not None else system["universe"]["symbols"]))
+        names = validate_symbols(symbols if symbols is not None else system["universe"]["symbols"])
+        if not spread_rule(system):
+            names.sort()
+        elif names != system["universe"]["symbols"]:
+            raise ValueError("Set ordered spread legs in the strategy before simulation")
         system["universe"]["symbols"] = names
         members = options.get("instruments", [{"symbol": s} for s in names])
         if not isinstance(members, list) or len(members) != len(names):
@@ -110,9 +114,9 @@ class PortfolioSpec:
         elif method not in ("equal", "handcrafted", "bootstrap") or weights is not None:
             raise ValueError("Select equal, handcrafted, bootstrap or explicit weights")
         idm = options.get("idm", "auto")
-        if basket_rule(system):
+        if basket_rule(system) or spread_rule(system):
             if method != "equal" or idm not in ("auto", 1) or preset != "dynamic":
-                raise ValueError("A neutral basket supplies its own weights and gross budget")
+                raise ValueError("A grouped strategy supplies its own weights and budget")
             idm = 1.0
         seed = options.get("seed", 0)
         if idm != "auto" and (type(idm) not in (int, float) or not 1 <= idm <= MAX_IDM):

@@ -187,6 +187,7 @@ class API(unittest.TestCase):
             self.assertIn('id="runPairLab"', page.text)
             self.assertIn('id="hedgeChart"', page.text)
             self.assertIn('id="loadReversion"', page.text)
+            self.assertIn('id="saveSpread"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -241,6 +242,17 @@ class API(unittest.TestCase):
             assert.equal(sent.mode,'normalized');
             assert.match($('pairTable').innerHTML,/Innovation z.*-1.5000/);
             assert.equal($('hedgePlot').hidden,false);
+            $('spreadWindow').value='60';
+            result={success:true,strategy:{name:'Example',spec:{version:2,universe:{symbols:['TCS','INFY']},
+                forecast:{rules:[{type:'pair_spread'}]},sizing:{value:20},execution:{fill:'next_open'}}}};
+            await $('saveSpread').click();
+            assert.equal(sent.is_public,false);
+            assert.deepEqual(sent.spec.forecast.rules[0].params,{method:'kalman',transform:'price',window:60});
+            assert.equal($('forecastSymbols').value,'TCS,INFY');
+            assert.match($('spreadStatus').textContent,/saved privately/);
+            $('pairMethod').value='raw';
+            await $('saveSpread').click();
+            assert.match($('spreadStatus').textContent,/normalized Kalman/);
             result = {success:false,error:'No matched observations'};
             await $('runPairLab').click();
             assert.equal($('hedgePlot').hidden,true);

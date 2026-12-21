@@ -207,6 +207,7 @@ function setSpec(spec, meta = {}) {
     $('forecastStatus').textContent = '';
     if (spec?.forecast) {
         $('forecastSymbols').value = spec.universe.symbols.join(',');
+        if (spec.universe.symbols.length > 1) $('forecastSource').value = 'yahoo';
         $('forecastRules').value = JSON.stringify(spec.forecast.rules, null, 2);
         $('forecastWeights').value = spec.forecast.weights_method ?? 'equal';
         $('forecastFdm').value = spec.forecast.fdm ?? 'auto';
@@ -282,12 +283,12 @@ $('previewForecast').addEventListener('click', async () => {
         const symbols = $('forecastSymbols').value.split(',').map(s => s.trim());
         const fdm = $('forecastFdm').value.trim();
         const rules = JSON.parse($('forecastRules').value);
-        const neutral = rules.some(r => r.type === 'xs_linear_mr');
+        const grouped = rules.some(r => ['xs_linear_mr','pair_spread'].includes(r.type));
         const fill = $('fillTiming').value === 'next_close' ? 'next_close' : 'next_open';
         const spec = applyRiskToSpec({
             name:'Daily forecast', version:2, universe:{symbols, timeframe:'1d'},
             forecast:{rules, weights_method:$('forecastWeights').value, fdm:fdm === 'auto' ? fdm : Number(fdm)},
-            constraints:{allow_short:neutral},
+            constraints:{allow_short:grouped},
             sizing:{mode:'volatility_target', value:Number($('forecastVol').value)/100, max_leverage:1},
             execution:{fill, capital_mode:$('forecastCapital').value, cost_preset:$('costPreset').value || undefined},
         });
@@ -805,6 +806,8 @@ function showFillSummary(data) {
             `${data.spec.execution.fill.replace('_', ' ')} · ${data.fills.length} fills`,
             `Gross exposure ${reportNumber(last.gross_exposure,100)}%`,
             detail.residual != null && `Target net ₹${reportNumber(detail.residual)}`,
+            detail.units != null && `Spread ${reportNumber(detail.units)} units · z ${reportNumber(detail.z)} · daily ₹/unit σ ${reportNumber(detail.unit_vol)}`,
+            detail.units != null && Object.entries(last.detail).map(([s,d]) => `${s}: ${d.position} → ${d.target}`).join(', '),
             detail.reason, detail.fill_status,
             `${Object.keys(last.pending_intent).length} pending legs`, ...(data.warnings || [])
         ].filter(Boolean).join(' · ');
@@ -1545,11 +1548,40 @@ function renderHedges(data) {
 
 $('pairMethod')?.addEventListener('change', () => {
     const mode = $('pairMethod').value;
+    $('spreadRatio').disabled = mode !== 'unit';
+    $('spreadRatio').checked = false;
     const kalman = ['raw', 'normalized'].includes(mode);
     $('pairTransform').disabled = $('pairLag').disabled = kalman;
     $('pairTransform').value = mode === 'unit' ? 'log' : 'levels';
     $('pairLag').value = mode === 'johansen' ? '1' : '';
     $('pairLag').placeholder = mode === 'unit' ? 'Auto (AIC)' : '—';
+});
+
+$('saveSpread').addEventListener('click', async () => {
+    try {
+        setLoading(true);
+        if (!state.token) throw new Error('Sign in to save a private strategy.');
+        const symbols = $('pairSymbols').value.split(',').map(s => s.trim()).filter(Boolean);
+        const mode = $('pairMethod').value;
+        if (mode === 'raw') throw new Error('Choose normalized Kalman for simulation.');
+        const method = mode === 'normalized' ? 'kalman' : mode === 'johansen' ? 'johansen'
+            : $('spreadRatio').checked ? 'ratio' : 'ols';
+        const transform = method === 'ratio' ? 'ratio' : $('pairTransform').value === 'log' ? 'log' : 'price';
+        const params = {method, transform, window:Number($('spreadWindow').value)};
+        if (method === 'johansen') params.lag = Number($('pairLag').value || '1');
+        const spec = {version:2, name:`${method.toUpperCase()} spread · ${symbols.join(' / ')}`,
+            universe:{symbols, timeframe:'1d'}, constraints:{allow_short:true},
+            forecast:{rules:[{type:'pair_spread',params}]}};
+        const {strategy} = await api('/api/strategies', {method:'POST', body:JSON.stringify({
+            spec, source:'pair_lab', tags:['forecast','pairs'], is_public:false,
+        })});
+        setSpec(strategy.spec, {explanation:strategy.description});
+        $('spreadStatus').textContent = `${strategy.name} saved privately and loaded. Open Studio to backtest.`;
+    } catch (e) {
+        $('spreadStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
 });
 
 $('runPairLab')?.addEventListener('click', async () => {

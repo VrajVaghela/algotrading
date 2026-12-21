@@ -171,6 +171,13 @@ the pre-update innovation and hedge separately from the updated estimate.
 Default normalization makes the signal invariant to price units. See
 [hedge units and reference data](docs/superpowers/specs/2026-12-22-hedges.md).
 
+To simulate **pairs and triplets**, use **Pair Lab → Save privately to
+Library & load Studio**, or compile “Kalman pair INFY TCS” or “Johansen
+log triplet TCS INFY RELIANCE”. Only the fitting policy is saved. Inspect
+the leg order and daily unit risk in Studio before starting stepped paper.
+See [spread sizing and execution](docs/superpowers/specs/2026-12-22-spreads.md)
+for warm-up, expiry and hedge drift. No live or raw Kalman execution.
+
 ## Forecast calibration
 
 In **Studio → Forecast calibration**, choose daily CSV or adjusted Yahoo

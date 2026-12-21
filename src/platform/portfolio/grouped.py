@@ -13,11 +13,8 @@ def exact_batch(book, targets, day, leverage):
     return reductions, increases
 
 
-class NeutralBasket:
-    def __init__(self, panel, config, rule):
-        self.returns = cross_section(panel, config)
-        self.gross = rule.get("params", {}).get("gross", 0.8)
-        self.fill_status = None
+class AtomicGroup:
+    fill_status = None
 
     def executable(self, book, eligible, date, leverage):
         pending = book.state["pending"]
@@ -27,9 +24,7 @@ class NeutralBasket:
         # A missing open or membership change cancels the whole stale batch.
         complete = eligible == {s: p["target"] for s, p in pending.items()}
         if complete and any(eligible.values()):
-            residual = math.fsum(q * book.marks[s] for s, q in eligible.items())
-            tolerance = max(book.marks[s] for s, q in eligible.items() if q)
-            complete = abs(residual) <= tolerance + 1e-9
+            complete = self.within_tolerance(book, eligible)
         orders = exact_batch(book, eligible, date, leverage) if complete else None
         if orders is None:
             self.fill_status = "batch_rejected"
@@ -37,7 +32,21 @@ class NeutralBasket:
             eligible.clear()
             return {}, {}, 0.0
         self.fill_status = "filled"
-        return *orders, 1.0
+        return (*orders, 1.0)
+
+
+class NeutralBasket(AtomicGroup):
+    source = "neutral_basket"
+    warning = "Neutral basket: common gross budget, simulated borrow; no per-leg volatility target"
+
+    def __init__(self, panel, config, rule):
+        self.returns = cross_section(panel, config)
+        self.gross = rule.get("params", {}).get("gross", 0.8)
+
+    def within_tolerance(self, book, eligible):
+        residual = math.fsum(q * book.marks[s] for s, q in eligible.items())
+        tolerance = max(book.marks[s] for s, q in eligible.items() if q)
+        return abs(residual) <= tolerance + 1e-9
 
     def decide(self, replay, i, valid, capital, review):
         book = replay.book
