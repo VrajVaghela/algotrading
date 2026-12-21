@@ -7,7 +7,8 @@ import pandas as pd
 from flask import Blueprint, g, jsonify, request
 
 from .. import limits
-from ..analytics.tearsheet import summary
+from ..analytics.metrics import turnover
+from ..analytics.tearsheet import build_tearsheet
 from ..data.panel import load_panel
 from ..db import ResearchHoldout, StrategyRecord, Watchlist
 from ..dsl import validate_spec
@@ -146,9 +147,35 @@ def portfolio_report(panel, config):
     last = result.history[-1]
     initial = config.initial_capital
     curve = pd.DataFrame(result.history)
+    speeds = {}
+    filled = dict.fromkeys(panel.symbols, 0)
+    for fill in result.fills:
+        filled[fill["symbol"]] += fill["quantity"]
+    for name, check in result.checks.items():
+        held = sum(abs(p["positions"][name]) for p in result.history) / len(curve)
+        trips = turnover(filled[name], held, len(curve))
+        check["round_trips"] = trips
+        cost = check.get("cost_sr")
+        drag = trips * cost if trips is not None and cost is not None else None
+        if drag is not None and drag > check["annual_budget"]:
+            check["warnings"].append("Observed speed exceeds annual cost budget at last review rates")
+        speeds[name] = {"turnover": trips, "round_trip_sr": cost, "annual_sr_drag": drag}
     try:
-        analytics = summary(curve, initial, fills=result.fills)
+        sheet = build_tearsheet(
+            curve,
+            initial_capital=initial,
+            fills=result.fills,
+            meta={
+                "symbol": "Portfolio",
+                "fill": config.spec["execution"]["fill"],
+                "warnings": result.warnings,
+                "basis": ", ".join(sorted({m.get("basis", "unknown") for m in panel.meta.values()})),
+            },
+        )
+        sheet["symbols"] = speeds
+        analytics = sheet["risk"]
     except ValueError as exc:
+        sheet = None
         analytics = {"warning": str(exc)}
     return {
         "portfolio": vars(result),
@@ -160,6 +187,7 @@ def portfolio_report(panel, config):
             "total_return_pct": 100 * (last["equity"] / initial - 1),
         },
         "analytics_v2": analytics,
+        "tearsheet": sheet,
         "fills": result.fills,
         "trades": result.trades,
         "pending_intent": last["pending_intent"],
@@ -171,16 +199,21 @@ def portfolio_report(panel, config):
 @rate_limited
 @limits.bounded
 def start_portfolio(data, spec):
-    from ..paper import session_to_dict, start_paper_session
-
     config = portfolio_config(data, spec)
     panel, meta = portfolio_panel(data, config)
+    return start_panel(config, panel, meta, strategy_id=data.get("strategy_id"))
+
+
+def start_panel(config, panel, meta, *, strategy_id=None, portfolio_id=None):
+    from ..paper import session_to_dict, start_paper_session
+
     session = start_paper_session(
         g.db,
         g.user.id,
         panel,
         config.spec,
-        strategy_id=data.get("strategy_id"),
+        strategy_id=strategy_id,
+        portfolio_id=portfolio_id,
         initial_capital=config.initial_capital,
         commission=config.commission,
         slippage=config.slippage,
@@ -194,6 +227,13 @@ def start_portfolio(data, spec):
 def portfolio_backtest(data, spec):
     config = portfolio_config(data, spec)
     panel, _ = portfolio_panel(data, config)
+    report = research_report(panel, config)
+    if g.user:
+        report["run_id"] = save_research("portfolio_backtest", config.spec, asdict(config), report)
+    return jsonify(success=True, **report)
+
+
+def research_report(panel, config):
     datasets = {}
     if g.user:
         for s in panel.symbols:
@@ -218,8 +258,7 @@ def portfolio_backtest(data, spec):
             {"params": asdict(config), "objective_value": report["summary"]["total_return_pct"]},
             exposed=True,
         )
-        report["run_id"] = save_research("portfolio_backtest", config.spec, asdict(config), report)
-    return jsonify(success=True, **report)
+    return report
 
 
 @portfolio_bp.post("/preview-weights")

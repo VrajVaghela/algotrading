@@ -146,6 +146,30 @@ class ResearchHoldout(Base):
     used_at = Column(DateTime)
 
 
+class Portfolio(Base):
+    __tablename__ = "portfolios"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    spec_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    deleted_at = Column(DateTime, nullable=True)
+
+
+class PortfolioRun(Base):
+    __tablename__ = "portfolio_runs"
+
+    id = Column(Integer, primary_key=True)
+    portfolio_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    kind = Column(String(32), nullable=False)
+    inputs_json = Column(Text, nullable=False)
+    result_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class PaperSession(Base):
     __tablename__ = "paper_sessions"
 
@@ -153,6 +177,7 @@ class PaperSession(Base):
     user_id = Column(Integer, nullable=False, index=True)
     strategy_id = Column(Integer, nullable=True)
     strategy_name = Column(String(200), nullable=False)
+    portfolio_id = Column(Integer, nullable=True)
     spec_json = Column(Text, nullable=False)
     status = Column(String(40), default="active")  # active | stopped | completed
     initial_capital = Column(Float, default=100000.0)
@@ -210,6 +235,8 @@ def _migrate_sqlite_columns() -> None:
             conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN meta_json TEXT DEFAULT '{}'"))
         if "step_lease" not in paper_cols:
             conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN step_lease VARCHAR(64)"))
+        if "portfolio_id" not in paper_cols:
+            conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN portfolio_id INTEGER"))
 
         strategy_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(strategies)")).fetchall()}
         if "tags_json" not in strategy_cols:
@@ -225,6 +252,7 @@ def _migrate_step_lease() -> None:
     if _IS_SQLITE:
         return
     with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS portfolio_id INTEGER"))
         conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS step_lease VARCHAR(64)"))
 
 

@@ -199,14 +199,36 @@
 
             <section class="view" id="view-portfolio">
                 <div class="panel">
+                    <h2>Saved portfolios</h2>
+                    <p class="muted">Sign in to save a system or convert a watchlist. Saved runs keep a copy of the data used.</p>
+                    <button type="button" class="btn-secondary" id="refreshPortfolios">Refresh saved lists</button>
+                    <div class="risk-grid">
+                        <label>Portfolio<select id="portfolioSaved"><option value="">Select a portfolio</option></select></label>
+                        <label>Watchlist<select id="portfolioWatch"><option value="">Select a watchlist</option></select></label>
+                    </div>
+                    <button type="button" class="btn-secondary" id="loadPortfolio">Load portfolio</button>
+                    <button type="button" class="btn-secondary" id="convertPortfolio">Convert watchlist</button>
+                    <p class="muted" id="portfolioLoaded">New portfolio</p>
+                    <label>Run history<select id="portfolioRuns"><option value="">Select a saved run</option></select></label>
+                    <button type="button" class="btn-secondary" id="viewPortfolioRun">View saved result</button>
+                    <button type="button" class="btn-secondary" id="replayPortfolio">Recheck saved inputs</button>
+                </div>
+                <div class="panel">
                     <h2>Portfolio simulation</h2>
                     <p class="muted">Preview fits each instrument independently. Backtest shares one account. Yahoo daily history is adjusted, delayed and subject to revision.</p>
+                    <label>Name<input id="portfolioName" maxlength="120" value="India portfolio"></label>
                     <label>Symbols, comma-separated<input id="portfolioSymbols" value="RELIANCE, TCS, INFY"></label>
+                    <details>
+                        <summary>Instrument groups, dates and explicit weights</summary>
+                        <p class="muted">Enter fractions summing to 1 for explicit weights. The end date is exclusive.</p>
+                        <div class="table-wrap" id="portfolioEditor"></div>
+                    </details>
                     <label>System
                         <select id="portfolioSystem">
                             <option value="builtin_ewmac_trend">EWMAC trend</option>
                             <option value="builtin_ewmac_breakout_combo">EWMAC and breakout</option>
                             <option value="studio">Current Studio forecast</option>
+                            <option value="saved">Loaded forecast</option>
                         </select>
                     </label>
                     <label>Allocation method
@@ -214,6 +236,7 @@
                             <option value="equal">Equal</option>
                             <option value="handcrafted">Handcrafted</option>
                             <option value="bootstrap">Bootstrap · 100 draws</option>
+                            <option value="explicit">Explicit weights</option>
                         </select>
                     </label>
                     <div class="risk-grid">
@@ -232,13 +255,23 @@
                         </label>
                     </div>
                     <label>Known exchange holidays (comma-separated YYYY-MM-DD)<input id="portfolioHolidays"></label>
-                    <button type="button" class="btn-secondary" id="runPortfolio">Backtest portfolio</button>
+                    <button type="button" class="btn-secondary" id="runPortfolio">Test current inputs</button>
+                    <button type="button" class="btn-primary" id="savePortfolio">Save as new</button>
+                    <button type="button" class="btn-secondary" id="updatePortfolio">Update loaded portfolio</button>
+                    <button type="button" class="btn-ghost" id="deletePortfolio">Delete loaded portfolio</button>
+                    <p class="muted">These actions use the last saved version, excluding unsaved changes.</p>
+                    <button type="button" class="btn-primary" id="backtestSaved">Backtest saved</button>
+                    <button type="button" class="btn-secondary" id="checkSaved">Check feasibility</button>
                     <p class="muted" id="portfolioStatus" role="status"></p>
                 </div>
                 <div class="panel">
                     <h2>Weights &amp; correlations</h2>
                     <div class="table-wrap" id="portfolioMatrix"></div>
                     <p class="muted">Negative correlations count as zero for diversification. The diagonal is one. The instrument diversification multiplier (IDM) is capped at 2.5.</p>
+                    <h3>Risk, costs and attribution</h3>
+                    <p id="portfolioRisk" class="muted"></p>
+                    <div class="table-wrap" id="portfolioAttribution"></div>
+                    <button type="button" class="btn-secondary" id="portfolioReport" disabled>View portfolio tearsheet</button>
                     <details><summary>Fit inputs, refits &amp; solver diagnostics</summary><pre id="portfolioDetails"></pre></details>
                 </div>
             </section>
@@ -488,7 +521,7 @@
     <dialog id="reportDrawer" aria-labelledby="reportTitle">
         <form method="dialog"><button class="btn-ghost">Close</button></form>
         <h2 id="reportTitle">Tearsheet</h2>
-        <div class="risk-grid">
+        <div class="risk-grid" id="reportControls">
             <label>Financing
                 <select id="reportPolicy">
                     <option value="funded">Funded overnight</option>

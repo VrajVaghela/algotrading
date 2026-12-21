@@ -227,6 +227,7 @@ def start_paper_session(
     half_spread: Optional[float] = None,
     market_meta: Optional[Dict[str, Any]] = None,
     portfolio=None,
+    portfolio_id=None,
 ) -> PaperSession:
     if (not math.isfinite(initial_capital) or initial_capital <= 0 or
             not math.isfinite(commission) or not 0 <= commission < 1):
@@ -291,6 +292,7 @@ def start_paper_session(
     session = PaperSession(
         user_id=user_id,
         strategy_id=strategy_id,
+        portfolio_id=portfolio_id,
         strategy_name=strategy.name,
         spec_json=json.dumps(strategy.spec),
         status="active",
@@ -1296,6 +1298,7 @@ def session_to_dict(session: PaperSession, total_bars: Optional[int] = None) -> 
         "id": session.id,
         "strategy_name": session.strategy_name,
         "strategy_id": session.strategy_id,
+        "portfolio_id": session.portfolio_id,
         "status": session.status,
         "execution_mode": _execution_mode(meta),
         "broker": meta.get("broker") or meta.get("resolved_broker"),

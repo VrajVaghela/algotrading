@@ -191,7 +191,7 @@ template. Review the correlation source, fit dates and solver diagnostics
 before interpreting an allocation. This preview runs each symbol separately;
 it does not trade. See [portfolio assumptions](docs/superpowers/specs/2026-12-22-portfolio-weights.md).
 
-**Portfolio → Backtest portfolio** shares one cash balance across instruments.
+**Portfolio → Test current inputs** shares one cash balance across instruments.
 For `POST /api/backtest/dsl` and authenticated `POST /api/paper/start`, use a
 multi-symbol daily forecast Spec, or pass a forecast and `symbols` or an owned
 `watchlist_id`. Use `portfolio: {"method":"equal","preset":"asset_allocator",
@@ -199,6 +199,14 @@ multi-symbol daily forecast Spec, or pass a forecast and `symbols` or an owned
 Review the dated targets, filled exposure, costs and warnings in the replay.
 Portfolio execution is simulated only; fixed capital is research only.
 See [execution and feasibility](docs/superpowers/specs/2026-12-22-portfolio-replay.md).
+
+Sign in and **Refresh saved lists** to convert a watchlist or load a saved
+portfolio. Edit instrument dates, groups and allocation, then save before
+using **Backtest saved** or **Check feasibility**. Select a run and choose
+**Recheck saved inputs** to reproduce it without fetching market data again.
+Archived results include the original inputs, costs, holdings, dated weights,
+warnings and tearsheet. Active paper references block deletion.
+See [API and storage](docs/superpowers/specs/2026-12-22-saved-portfolios.md).
 
 ## Broker execution (paper → live)
 
