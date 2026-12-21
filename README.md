@@ -164,6 +164,13 @@ sample, excluded rows, lag, thresholds, half-life, Hurst and variance ratio.
 Non-rejection does not prove a unit root. See the [Pair Lab assumptions and
 examples](docs/superpowers/specs/2026-12-22-pair-lab.md).
 
+For **Johansen**, supply 2–12 symbols and `method:"johansen"` to the same
+cointegration endpoint. Compare full-sample rank with historical fits based
+only on earlier bars. `POST /api/research/kalman` uses two symbols and shows
+the pre-update innovation and hedge separately from the updated estimate.
+Default normalization makes the signal invariant to price units. See
+[hedge units and reference data](docs/superpowers/specs/2026-12-22-hedges.md).
+
 ## Forecast calibration
 
 In **Studio → Forecast calibration**, choose daily CSV or adjusted Yahoo
