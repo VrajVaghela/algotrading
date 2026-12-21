@@ -22,8 +22,9 @@ from ..indicators import TechnicalIndicators as ti
 DAILY_VOL_DIVISOR = 16.0
 DEFAULT_FORECAST_AVG_ABS = 10.0
 MAX_IDM = 2.5
-# Median bar spacing below this is treated as intraday.
-_INTRADAY_MAX_SECONDS = 12 * 3600
+
+class CadenceError(ValueError):
+    """ATR/vol-target sizing was asked to run without a usable explicit timeframe."""
 
 
 @dataclass
@@ -62,32 +63,72 @@ _INTRADAY_TIMEFRAMES = {
     "1s", "1m", "2m", "3m", "5m", "10m", "15m", "30m", "60m", "1h", "2h", "4h",
 }
 _DAILY_TIMEFRAMES = {"1d", "d", "1w", "1wk", "1mo"}
+_TIMEFRAME_ALIASES = {
+    "d": "1d",
+    "day": "1d",
+    "daily": "1d",
+    "w": "1w",
+    "wk": "1w",
+    "1wk": "1w",
+}
 
 
-def is_intraday_frame(df: pd.DataFrame) -> bool:
-    if "date" not in df.columns or len(df) < 2:
-        return False
-    dates = pd.to_datetime(df["date"])
-    median = dates.diff().dropna().median()
-    if pd.isna(median):
-        return False
-    return float(median.total_seconds()) < _INTRADAY_MAX_SECONDS
-
-
-def infer_frame_timeframe(df: pd.DataFrame) -> Optional[str]:
-    """Cadence label from bar spacing, or None when the frame cannot show it."""
-    if df is None or "date" not in df.columns or len(df) < 2:
+def normalize_timeframe(value: Optional[str]) -> Optional[str]:
+    if value is None:
         return None
-    dates = pd.to_datetime(df["date"])
-    median = dates.diff().dropna().median()
-    if pd.isna(median):
+    text = str(value).strip().lower()
+    if not text:
         return None
-    seconds = float(median.total_seconds())
-    if seconds <= 0:
-        return None
-    if seconds < _INTRADAY_MAX_SECONDS:
-        return "5m" if 240 <= seconds <= 360 else "1m" if seconds < 120 else "15m"
-    return "1d"
+    return _TIMEFRAME_ALIASES.get(text, text)
+
+
+def cadence_requires_timeframe(mode: str, stop_loss_pct: Optional[float] = None) -> bool:
+    """ATR/vol-target sizing cannot run without an explicit cadence."""
+    mode = (mode or "percent_equity").lower()
+    if mode == "volatility_target":
+        return True
+    if mode == "risk_percent" and not (stop_loss_pct is not None and float(stop_loss_pct) > 0):
+        return True
+    return False
+
+
+def resolve_sizing_timeframe(
+    *,
+    meta: Optional[Dict[str, Any]] = None,
+    request_timeframe: Optional[str] = None,
+) -> str:
+    """
+    Explicit sizing timeframe. Never inferred from bar spacing or a Spec label.
+
+    Live fetches use the interval that was actually requested of the provider.
+    CSV/replay uses the request field or the timeframe stored with the dataset.
+    A defaulted MarketDataRequest timeframe is not CSV provenance.
+    """
+    meta = meta or {}
+    source = str(meta.get("resolved_source") or meta.get("source") or "").strip().lower()
+    requested = normalize_timeframe(request_timeframe) or normalize_timeframe(meta.get("explicit_timeframe"))
+    if source == "live":
+        fetched = requested or normalize_timeframe(meta.get("timeframe"))
+        if not fetched or resolve_cadence(None, fetched) == "unknown":
+            raise CadenceError(
+                "Live ATR/vol-target sizing requires the fetch timeframe."
+            )
+        return fetched
+
+    stored = normalize_timeframe(meta.get("dataset_timeframe"))
+    if requested and stored and requested != stored:
+        raise CadenceError(
+            f"CSV timeframe {requested} is inconsistent with stored dataset timeframe {stored}."
+        )
+    chosen = requested or stored
+    if not chosen:
+        raise CadenceError(
+            "CSV/replay ATR/vol-target sizing requires an explicit timeframe "
+            "on the request or stored with the dataset."
+        )
+    if resolve_cadence(None, chosen) == "unknown":
+        raise CadenceError(f"Unrecognized sizing timeframe {chosen}.")
+    return chosen
 
 
 def effective_sizing_timeframe(
@@ -97,45 +138,24 @@ def effective_sizing_timeframe(
     spec: Optional[Dict[str, Any]] = None,
     request_timeframe: Optional[str] = None,
 ) -> Optional[str]:
-    """
-    Explicit timeframe for vol/stop cadence, or None to infer causally.
-
-    Live fetches use the request interval (request overrides Spec). CSV/replay
-    does not resample and must not inherit a Spec/request daily label: cadence
-    is inferred later from bars up to each decision bar. `df` is unused for the
-    explicit choice so a date-filtered window cannot change earlier decisions.
-    """
-    del df  # cadence for CSV is decided per bar, not from the filtered window
-    meta = meta or {}
-    spec_tf = ((spec or {}).get("universe") or {}).get("timeframe")
-    requested = request_timeframe or meta.get("timeframe") or spec_tf
-    requested = str(requested).strip().lower() if requested else None
-    source = str(meta.get("resolved_source") or meta.get("source") or "").strip().lower()
-    if source == "live":
-        return requested
-    # CSV / replay / unspecified: never treat a one-bar window as daily.
-    return None
+    """Resolve cadence when the caller needs it; df and Spec are not provenance."""
+    del df, spec
+    return resolve_sizing_timeframe(meta=meta, request_timeframe=request_timeframe)
 
 
-def resolve_cadence(df: pd.DataFrame, timeframe: Optional[str] = None) -> str:
+def resolve_cadence(df: Optional[pd.DataFrame], timeframe: Optional[str] = None) -> str:
     """
     Return 'intraday', 'daily', or 'unknown'.
 
-    Explicit effective timeframe wins. An unrecognized label is unknown rather
-    than inferred from a window that may include bars after the decision.
-    With no label, cadence is inferred only from the frame the caller passed;
-    a single bar has no spacing, so cadence is unknown.
+    Only an explicit timeframe is consulted. Bar spacing is never used.
     """
-    tf = (timeframe or "").strip().lower()
-    if tf:
-        if tf in _INTRADAY_TIMEFRAMES or tf == "intraday":
-            return "intraday"
-        if tf in _DAILY_TIMEFRAMES or tf == "daily":
-            return "daily"
-        return "unknown"
-    if df is None or "date" not in df.columns or len(df) < 2:
-        return "unknown"
-    return "intraday" if is_intraday_frame(df) else "daily"
+    del df
+    tf = normalize_timeframe(timeframe) or ""
+    if tf in _INTRADAY_TIMEFRAMES or tf == "intraday":
+        return "intraday"
+    if tf in _DAILY_TIMEFRAMES or tf == "daily":
+        return "daily"
+    return "unknown"
 
 
 def daily_instrument_vol_series(
@@ -147,31 +167,20 @@ def daily_instrument_vol_series(
     Daily frames: ATR on the bar series (NaN during warm-up).
     Intraday frames: ATR on completed daily OHLC, shifted one session so the
     current incomplete day never leaks into sizing.
-    Unknown cadence (e.g. one bar and no timeframe): all-NaN so size stays 0.
+    Missing or unrecognized timeframe raises CadenceError; bars are not measured
+    to guess the cadence.
     """
     if df is None or len(df) == 0:
         return pd.Series(dtype=float)
 
-    if timeframe:
-        cadence = resolve_cadence(df, timeframe)
-        if cadence == "unknown":
-            return pd.Series(float("nan"), index=df.index, dtype=float)
-        if cadence == "daily":
-            return _daily_atr_vol(df, period)
-        return _intraday_completed_daily_vol(df, period)
-
-    # No explicit timeframe: infer and measure only from bars up to each decision.
-    # A single bar cannot show spacing, so vol stays unknown and size stays 0.
-    values = []
-    for i in range(len(df)):
-        prefix = df.iloc[: i + 1]
-        if len(prefix) < 2:
-            values.append(float("nan"))
-            continue
-        cadence_tf = "intraday" if is_intraday_frame(prefix) else "1d"
-        prefix_vol = daily_instrument_vol_series(prefix, period=period, timeframe=cadence_tf)
-        values.append(float(prefix_vol.iloc[-1]))
-    return pd.Series(values, index=df.index, dtype=float)
+    cadence = resolve_cadence(df, timeframe)
+    if cadence == "unknown":
+        raise CadenceError(
+            "ATR/vol-target sizing requires an explicit timeframe; cadence is not inferred from bars."
+        )
+    if cadence == "daily":
+        return _daily_atr_vol(df, period)
+    return _intraday_completed_daily_vol(df, period)
 
 
 def _daily_atr_vol(df: pd.DataFrame, period: int) -> pd.Series:
@@ -395,9 +404,12 @@ def build_share_sizer(
     if mode == "percent_equity":
         return None
 
-    vol = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
-    # Do NOT bfill: warm-up NaN → 0 shares (no look-ahead).
-    vol_values: Sequence[float] = vol.to_numpy()
+    needs_vol = cadence_requires_timeframe(mode, stop_loss_pct)
+    vol_values: Sequence[float] = ()
+    if needs_vol:
+        vol = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
+        # Do NOT bfill: warm-up NaN → 0 shares (no look-ahead).
+        vol_values = vol.to_numpy()
 
     def _vol_at(i: int) -> float:
         return _finite_positive(vol_values, i)
@@ -469,7 +481,9 @@ def build_stop_distance_fn(
     if not (stop_loss_pct is not None and stop_loss_pct > 0) and not use_atr_stop:
         return None
 
-    vol_values = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe).to_numpy()
+    vol_values = ()
+    if use_atr_stop:
+        vol_values = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe).to_numpy()
 
     def stop_fn(price: float, i: int) -> Optional[float]:
         if stop_loss_pct is not None and stop_loss_pct > 0:

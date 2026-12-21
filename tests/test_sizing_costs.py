@@ -117,7 +117,7 @@ class TestSizingMath(unittest.TestCase):
                 sizing={"mode": "volatility_target", "value": 200, "atr_period": 1, "max_leverage": 10},
             )
         )
-        risk = RiskConfig.from_spec(spec)
+        risk = RiskConfig.from_spec(spec, timeframe="1d")
         shares = risk.share_sizer(df)(100_000, 100.0, 3)
         preview = preview_sizing(
             mode="volatility_target",
@@ -202,7 +202,7 @@ class TestCosts(unittest.TestCase):
 class TestLookaheadAndDailyVol(unittest.TestCase):
     def test_warmup_atr_not_backfilled(self):
         df = _daily_ohlcv(20)
-        sizer = build_share_sizer("volatility_target", 20, df, atr_period=14)
+        sizer = build_share_sizer("volatility_target", 20, df, atr_period=14, timeframe="1d")
         self.assertEqual(sizer(100_000, 100.0, 0), 0.0)
         self.assertGreater(sizer(100_000, 100.0, 14), 0.0)
 
@@ -231,8 +231,8 @@ class TestLookaheadAndDailyVol(unittest.TestCase):
                 out.iloc[15, out.columns.get_loc("signal")] = Signal.BUY.value
                 return out
 
-        risk_a = RiskConfig.from_spec(spec)
-        risk_b = RiskConfig.from_spec(spec)
+        risk_a = RiskConfig.from_spec(spec, timeframe="1d")
+        risk_b = RiskConfig.from_spec(spec, timeframe="1d")
         a = run_backtest(base, BuyAfterWarmup(), initial_capital=100_000, commission=0, slippage=0, risk=risk_a)
         b = run_backtest(shocked, BuyAfterWarmup(), initial_capital=100_000, commission=0, slippage=0, risk=risk_b)
         self.assertGreaterEqual(len(a.trades), 1)
@@ -248,7 +248,7 @@ class TestLookaheadAndDailyVol(unittest.TestCase):
                 exit={"long": "close < 0"},
             )
         )
-        risk = RiskConfig.from_spec(spec)
+        risk = RiskConfig.from_spec(spec, timeframe="1d")
         result = run_backtest(
             df, AlwaysSignal(Signal.BUY.value), initial_capital=100_000, commission=0, slippage=0, risk=risk
         )
@@ -279,12 +279,12 @@ class TestLookaheadAndDailyVol(unittest.TestCase):
             rows[-10]["high"] = rows[-10]["close"] + 2.0
             rows[-1]["low"] = rows[-1]["close"] - 2.0
         df = pd.DataFrame(rows)
-        daily_vol = daily_instrument_vol_series(df, period=5)
+        daily_vol = daily_instrument_vol_series(df, period=5, timeframe="1m")
         bar_atr = (df["high"] - df["low"]).rolling(5).mean()
         # After warm-up, daily vol should be much larger than 1-minute ATR
         self.assertGreater(float(daily_vol.dropna().iloc[-1]), float(bar_atr.dropna().iloc[-1]) * 5)
 
-        sizer_daily = build_share_sizer("volatility_target", 20, df, atr_period=5, max_leverage=10)
+        sizer_daily = build_share_sizer("volatility_target", 20, df, atr_period=5, max_leverage=10, timeframe="1m")
         last = len(df) - 1
         shares = sizer_daily(100_000, float(df["close"].iloc[last]), last)
         # If we had used 1-minute ATR, size would explode vs daily vol
@@ -317,8 +317,8 @@ class TestLookaheadAndDailyVol(unittest.TestCase):
                     exit={"long": "close < 0"},
                 )
             )
-            risk_a = RiskConfig.from_spec(spec)
-            risk_b = RiskConfig.from_spec(spec)
+            risk_a = RiskConfig.from_spec(spec, timeframe="5m")
+            risk_b = RiskConfig.from_spec(spec, timeframe="5m")
             a = run_backtest(prefix, AlwaysSignal(Signal.BUY.value), initial_capital=100_000, commission=0, slippage=0, risk=risk_a)
             b = run_backtest(full, AlwaysSignal(Signal.BUY.value), initial_capital=100_000, commission=0, slippage=0, risk=risk_b)
             shares_a = a.trades[0].shares if a.trades else 0.0
@@ -355,13 +355,13 @@ class TestDSLAndEngine(unittest.TestCase):
                 sizing={"mode": "volatility_target", "value": 10, "target_annual_vol": 0.25},
             )
         )
-        risk = RiskConfig.from_spec(spec)
+        risk = RiskConfig.from_spec(spec, timeframe="1d")
         self.assertAlmostEqual(risk.target_annual_vol, 0.25, places=6)
         df = _daily_ohlcv(40)
         sizer = risk.share_sizer(df)
         shares_25 = sizer(100_000, 100.0, 20)
         spec20 = validate_spec(default_spec(sizing={"mode": "volatility_target", "value": 20}))
-        shares_20 = RiskConfig.from_spec(spec20).share_sizer(df)(100_000, 100.0, 20)
+        shares_20 = RiskConfig.from_spec(spec20, timeframe="1d").share_sizer(df)(100_000, 100.0, 20)
         self.assertAlmostEqual(shares_25 / shares_20, 0.25 / 0.20, places=5)
 
     def test_dsl_rejects_bad_mode(self):
@@ -379,7 +379,7 @@ class TestDSLAndEngine(unittest.TestCase):
                 constraints={"allow_short": False, "stop_loss_pct": 3.0},
             )
         )
-        risk = RiskConfig.from_spec(spec)
+        risk = RiskConfig.from_spec(spec, timeframe="1d")
         result = run_backtest(df, DSLStrategy(spec=spec), risk=risk)
         self.assertTrue(result.strategy_params["risk"]["dynamic_sizing"])
         self.assertIsNotNone(result.final_value)
@@ -392,7 +392,7 @@ class TestDSLAndEngine(unittest.TestCase):
                 constraints={"allow_short": False, "stop_loss_pct": 2.0},
             )
         )
-        risk = RiskConfig.from_spec(spec)
+        risk = RiskConfig.from_spec(spec, timeframe="1d")
         result = run_backtest(df, DSLStrategy(spec=spec), risk=risk)
         self.assertTrue(result.strategy_params["risk"]["dynamic_sizing"])
 
@@ -403,10 +403,10 @@ class TestDSLAndEngine(unittest.TestCase):
                 sizing={"mode": "volatility_target", "value": 20, "atr_period": 14, "max_leverage": 1.0},
             )
         )
-        risk = RiskConfig.from_spec(spec)
+        risk = RiskConfig.from_spec(spec, timeframe="1d")
         bar = 20
         engine_shares = risk.share_sizer(df)(100_000, 100.0, bar)
-        atr = float(daily_instrument_vol_series(df, 14).iloc[bar])
+        atr = float(daily_instrument_vol_series(df, 14, timeframe="1d").iloc[bar])
         preview = preview_sizing(
             mode="volatility_target",
             equity=100_000,
@@ -441,7 +441,7 @@ class TestStopsBacktestAndPaper(unittest.TestCase):
                 constraints={"allow_short": False},
             )
         )
-        risk = RiskConfig.from_spec(spec)
+        risk = RiskConfig.from_spec(spec, timeframe="1d")
         result = run_backtest(
             df, SignalAt(15), initial_capital=100_000, commission=0, slippage=0, risk=risk
         )
@@ -463,12 +463,13 @@ class TestStopsBacktestAndPaper(unittest.TestCase):
                 exit={"long": "sma < 0"},
             )
         )
-        risk = RiskConfig.from_spec(spec)
+        risk = RiskConfig.from_spec(spec, timeframe="1d")
         bt = run_backtest(df, DSLStrategy(spec=spec), initial_capital=100_000, commission=0, slippage=0, risk=risk)
         self.assertGreaterEqual(len(bt.trades), 1)
         self.assertGreater(bt.trades[0].shares, 0.0)
         session = start_paper_session(
-            self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0
+            self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0,
+            market_meta={"resolved_source": "csv", "dataset_timeframe": "1d"},
         )
         # Step through so a stop can fire on a later bar than the entry
         step_paper_session(self.db, session, df, bars=16, exhaust_completes=False)
@@ -533,7 +534,8 @@ class TestStopsBacktestAndPaper(unittest.TestCase):
             )
         )
         session = start_paper_session(
-            self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0
+            self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0,
+            market_meta={"resolved_source": "csv", "dataset_timeframe": "1d"},
         )
         payload = step_paper_session(self.db, session, df, bars=3)
         buys = [f for f in payload["fills"] if f.get("action") == "BUY"]
@@ -710,7 +712,7 @@ class TestRequestTimeframeOverride(unittest.TestCase):
                 self.assertEqual(buys, [])
                 self.assertIsNone(stepped.get_json()["session"]["position"])
 
-    def test_csv_uses_loaded_bar_spacing_not_spec_label(self):
+    def test_csv_requires_explicit_timeframe_not_spec_label(self):
         from unittest.mock import patch
 
         spec = self._spec("volatility_target", 20)
@@ -726,7 +728,7 @@ class TestRequestTimeframeOverride(unittest.TestCase):
             return df, meta
 
         with patch("src.platform.routes.load_market_frame", side_effect=fake_csv):
-            bt = self.client.post(
+            missing = self.client.post(
                 "/api/backtest/dsl",
                 json={
                     "spec": spec,
@@ -736,8 +738,21 @@ class TestRequestTimeframeOverride(unittest.TestCase):
                     "slippage": 0,
                 },
             )
-        self.assertEqual(bt.status_code, 200, bt.get_json())
-        self.assertEqual(bt.get_json().get("trades") or [], [])
+            explicit = self.client.post(
+                "/api/backtest/dsl",
+                json={
+                    "spec": spec,
+                    "data_source": "csv",
+                    "timeframe": "5m",
+                    "initial_capital": 100_000,
+                    "commission": 0,
+                    "slippage": 0,
+                },
+            )
+        self.assertEqual(missing.status_code, 400, missing.get_json())
+        self.assertIn("explicit timeframe", (missing.get_json() or {}).get("error", ""))
+        self.assertEqual(explicit.status_code, 200, explicit.get_json())
+        self.assertEqual(explicit.get_json().get("trades") or [], [])
 
 
 class TestCausalPrefixDecisions(unittest.TestCase):
@@ -792,13 +807,21 @@ class TestCausalPrefixDecisions(unittest.TestCase):
             )
         )
 
+    def _cadence_meta(self, source: str, timeframe: str) -> dict:
+        meta = {"resolved_source": source, "timeframe": timeframe}
+        if source == "csv":
+            meta["dataset_timeframe"] = timeframe
+        else:
+            meta["explicit_timeframe"] = timeframe
+        return meta
+
     def _bind(self, spec, df, source: str, timeframe: str):
         risk = RiskConfig.from_spec(spec)
         risk.bind_frame_cadence(
             df,
             spec=spec,
-            meta={"resolved_source": source, "timeframe": timeframe},
-            request_timeframe=timeframe if source == "live" else None,
+            meta=self._cadence_meta(source, timeframe),
+            request_timeframe=timeframe,
         )
         return risk
 
@@ -839,7 +862,7 @@ class TestCausalPrefixDecisions(unittest.TestCase):
             initial_capital=100_000,
             commission=0.001,
             slippage=0.0005,
-            market_meta={"resolved_source": source, "timeframe": timeframe},
+            market_meta=self._cadence_meta(source, timeframe),
         )
         payload = step_paper_session(self.db, session, df, bars=bars, exhaust_completes=False)
         fills = [
@@ -886,7 +909,7 @@ class TestCausalPrefixDecisions(unittest.TestCase):
                 initial_capital=100_000,
                 commission=0.001,
                 slippage=0.0005,
-                market_meta={"resolved_source": source, "timeframe": timeframe},
+                market_meta=self._cadence_meta(source, timeframe),
             )
             stepped = step_paper_session(
                 self.db, session_full, full, bars=cut, exhaust_completes=False
@@ -908,7 +931,7 @@ class TestCausalPrefixDecisions(unittest.TestCase):
         daily = _daily_ohlcv(8, close=100.0, half_range=1.0)
         # Include the one-bar CSV window that previously flipped cadence.
         for mode, value in (("volatility_target", 20), ("risk_percent", 1.0)):
-            for source, timeframe in (("live", "5m"), ("csv", "1d")):
+            for source, timeframe in (("live", "5m"), ("csv", "5m")):
                 spec = self._spec(mode, value, timeframe="1d")
                 self._assert_prefix_stable(intraday, spec, mode, source, timeframe, (1, 3, 4, 5, 8))
             for source, timeframe in (("live", "1d"), ("csv", "1d")):
@@ -924,7 +947,9 @@ class TestCausalPrefixDecisions(unittest.TestCase):
             spec = self._spec(mode, value, delayed_entry=False)
             decisions = []
             finals = []
-            with patch("src.api_server.get_data", return_value=full):
+            with patch("src.api_server.get_data", return_value=full), patch(
+                "src.api_server.get_dataset_timeframe", return_value="5m"
+            ):
                 for end in ("2024-01-02 09:15:00", "2024-01-02 09:25:00"):
                     resp = self.client.post(
                         "/api/backtest/dsl",
@@ -932,6 +957,7 @@ class TestCausalPrefixDecisions(unittest.TestCase):
                             "spec": spec,
                             "data_source": "csv",
                             "symbol": "BANKNIFTY",
+                            "timeframe": "5m",
                             "end": end,
                             "initial_capital": 100_000,
                             "commission": 0.001,
@@ -954,6 +980,158 @@ class TestCausalPrefixDecisions(unittest.TestCase):
             self.assertEqual(decisions[0], decisions[1], msg=mode)
             self.assertEqual(decisions[0], [])
             self.assertEqual(finals[0], finals[1], msg=mode)
+
+
+class TestExplicitCadenceRegressions(unittest.TestCase):
+    def setUp(self):
+        from src.api_server import app
+
+        init_db()
+        self.db = get_session()
+        self.user = register_user(self.db, f"cadence{id(self)}@example.com", "secret12")
+        self.client = app.test_client()
+        reg = self.client.post(
+            "/api/auth/register",
+            json={"email": f"cadenceapi{id(self)}@example.com", "password": "secret12"},
+        )
+        self.token = reg.get_json()["token"]
+        self.headers = {"Authorization": f"Bearer {self.token}"}
+
+    def tearDown(self):
+        self.db.close()
+
+    def _weekend_gap(self) -> pd.DataFrame:
+        # Friday 09:15 / 09:20 then Monday 09:15. Median spacing looks daily;
+        # explicit 5m must size Monday from Friday's completed range, not Monday TR.
+        rows = [
+            {"date": "2024-01-05 09:15:00", "open": 100.0, "high": 102.0, "low": 98.0, "close": 100.0, "volume": 1000},
+            {"date": "2024-01-05 09:20:00", "open": 100.0, "high": 102.0, "low": 98.0, "close": 100.0, "volume": 1000},
+            {"date": "2024-01-08 09:15:00", "open": 100.0, "high": 111.0, "low": 100.0, "close": 100.0, "volume": 1000},
+        ]
+        return pd.DataFrame(rows)
+
+    def _spec(self, mode: str, value: float) -> dict:
+        return validate_spec(
+            default_spec(
+                universe={"symbols": ["BANKNIFTY"], "timeframe": "1d", "market": "IN"},
+                sizing={
+                    "mode": mode,
+                    "value": value,
+                    "atr_period": 1,
+                    "atr_stop_mult": 2.0,
+                    "max_leverage": 10,
+                },
+                indicators=[{"id": "sma", "type": "sma", "params": {"period": 3}}],
+                entry={"long": "sma > 0"},
+                exit={"long": "sma < 0"},
+            )
+        )
+
+    def test_weekend_gap_uses_explicit_intraday_not_median_spacing(self):
+        df = self._weekend_gap()
+        friday_range = 4.0
+        monday_range = 11.0
+        vol_5m = daily_instrument_vol_series(df, period=1, timeframe="5m")
+        vol_1d = daily_instrument_vol_series(df, period=1, timeframe="1d")
+        self.assertAlmostEqual(float(vol_5m.iloc[-1]), friday_range, places=6)
+        self.assertAlmostEqual(float(vol_1d.iloc[-1]), monday_range, places=6)
+
+        for mode, value in (("volatility_target", 20), ("risk_percent", 1.0)):
+            spec = self._spec(mode, value)
+            risk = RiskConfig.from_spec(spec)
+            risk.bind_frame_cadence(
+                df,
+                spec=spec,
+                meta={"resolved_source": "csv", "dataset_timeframe": "5m"},
+                request_timeframe="5m",
+            )
+            shares = risk.share_sizer(df)(100_000, 100.0, len(df) - 1)
+            if mode == "volatility_target":
+                expected = shares_volatility_target(
+                    100_000, 100.0, friday_range, 20, max_leverage=10
+                ).shares
+                wrong = shares_volatility_target(
+                    100_000, 100.0, monday_range, 20, max_leverage=10
+                ).shares
+            else:
+                expected = shares_risk_percent(
+                    100_000, 100.0, 1.0, friday_range * 2.0, max_leverage=10
+                ).shares
+                wrong = shares_risk_percent(
+                    100_000, 100.0, 1.0, monday_range * 2.0, max_leverage=10
+                ).shares
+            self.assertAlmostEqual(shares, expected, places=5, msg=mode)
+            self.assertNotAlmostEqual(shares, wrong, places=2, msg=mode)
+
+            session = start_paper_session(
+                self.db,
+                self.user.id,
+                df,
+                spec,
+                initial_capital=100_000,
+                commission=0,
+                slippage=0,
+                market_meta={"resolved_source": "csv", "dataset_timeframe": "5m", "explicit_timeframe": "5m"},
+            )
+            payload = step_paper_session(self.db, session, df, bars=len(df), exhaust_completes=False)
+            pos = payload["position"]
+            self.assertIsNotNone(pos, msg=mode)
+            self.assertAlmostEqual(float(pos["shares"]), expected, places=4, msg=mode)
+
+    def test_preview_csv_timeframe_is_not_treated_as_live(self):
+        from unittest.mock import patch
+
+        five_min = self._weekend_gap()
+        payload = {
+            "mode": "volatility_target",
+            "equity": 100_000,
+            "value": 20,
+            "atr_period": 1,
+            "max_leverage": 10,
+            "data_source": "csv",
+            "timeframe": "1d",
+        }
+
+        def fake_csv(req: MarketDataRequest):
+            return five_min, {
+                **req.to_meta(),
+                "resolved_source": "csv",
+                "resolved_provider": "csv",
+                "dataset_timeframe": "5m",
+                "bars": len(five_min),
+            }
+
+        with patch("src.platform.routes.load_market_frame", side_effect=fake_csv):
+            preview = self.client.post("/api/research/sizing-preview", json=payload)
+            backtest = self.client.post(
+                "/api/backtest/dsl",
+                json={
+                    "spec": self._spec("volatility_target", 20),
+                    "data_source": "csv",
+                    "timeframe": "1d",
+                    "initial_capital": 100_000,
+                },
+            )
+        self.assertEqual(preview.status_code, 400, preview.get_json())
+        self.assertIn("inconsistent", (preview.get_json() or {}).get("error", ""))
+        self.assertEqual(backtest.status_code, 400, backtest.get_json())
+        self.assertIn("inconsistent", (backtest.get_json() or {}).get("error", ""))
+
+        missing = dict(payload)
+        missing.pop("timeframe")
+
+        def fake_csv_no_store(req: MarketDataRequest):
+            return five_min, {
+                **req.to_meta(),
+                "resolved_source": "csv",
+                "resolved_provider": "csv",
+                "bars": len(five_min),
+            }
+
+        with patch("src.platform.routes.load_market_frame", side_effect=fake_csv_no_store):
+            rejected = self.client.post("/api/research/sizing-preview", json=missing)
+        self.assertEqual(rejected.status_code, 400, rejected.get_json())
+        self.assertIn("explicit timeframe", (rejected.get_json() or {}).get("error", ""))
 
 
 if __name__ == "__main__":

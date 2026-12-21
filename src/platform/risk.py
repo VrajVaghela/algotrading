@@ -10,8 +10,10 @@ import pandas as pd
 from .sizing import (
     build_share_sizer,
     build_stop_distance_fn,
-    effective_sizing_timeframe,
+    cadence_requires_timeframe,
     normalize_annual_vol,
+    normalize_timeframe,
+    resolve_sizing_timeframe,
 )
 
 
@@ -44,9 +46,8 @@ class RiskConfig:
         half_spread = float(
             sizing.get("half_spread", constraints.get("half_spread", 0.0)) or 0.0
         )
-        # Spec/universe labels are not data cadence. Live bind supplies the
-        # fetch interval; CSV/replay leaves this unset so cadence is inferred
-        # only from bars up to each decision.
+        # Spec/universe labels are not data cadence. Bind supplies the live
+        # fetch interval or an explicit CSV/dataset timeframe.
 
         vol_input = value
         if mode == "percent_equity":
@@ -84,7 +85,7 @@ class RiskConfig:
             target_annual_vol=target_vol,
             vol_target_input=vol_input,
             half_spread=half_spread,
-            timeframe=timeframe,
+            timeframe=normalize_timeframe(timeframe),
         )
 
     def share_sizer(self, df: pd.DataFrame) -> Optional[Callable[[float, float, int], float]]:
@@ -121,11 +122,20 @@ class RiskConfig:
         spec: Optional[Dict[str, Any]] = None,
         request_timeframe: Optional[str] = None,
     ) -> "RiskConfig":
-        """Point sizing and stops at the cadence of the frame actually loaded."""
-        # None means infer causally per decision bar (CSV / unknown window).
-        self.timeframe = effective_sizing_timeframe(
-            df, meta=meta, spec=spec, request_timeframe=request_timeframe
-        )
+        """Point sizing and stops at an explicit cadence. Never infer from bars."""
+        del df, spec
+        if cadence_requires_timeframe(self.sizing_mode, self.stop_loss_pct):
+            self.timeframe = resolve_sizing_timeframe(
+                meta=meta, request_timeframe=request_timeframe
+            )
+        else:
+            # Optional label for modes that do not need ATR. Missing is fine.
+            try:
+                self.timeframe = resolve_sizing_timeframe(
+                    meta=meta, request_timeframe=request_timeframe
+                )
+            except ValueError:
+                self.timeframe = normalize_timeframe(request_timeframe)
         return self
 
     def execution_hooks(

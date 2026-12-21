@@ -24,10 +24,27 @@ from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validat
 from .dsl_strategy import DSLStrategy
 from .library import builtin_strategies, filter_library, get_builtin
 from .nl import MAX_NL_CHARS, compile_natural_language
+from .broker.base import BrokerError, sanitize_broker_message
+from .broker.factory import (
+    choose_broker,
+    require_live_allowed,
+    require_live_user,
+    user_authorized_for_live,
+)
+from .broker.service import broker_status
 from .marketdata.base import MarketDataError
 from .marketdata.service import MarketDataRequest, load_market_frame, provider_status
 from .optimize import run_grid_search, walk_forward
-from .paper import session_to_dict, start_paper_session, step_paper_session
+from .paper import (
+    StepLeaseLost,
+    claim_session_for_step,
+    commit_owned_session,
+    release_session_step,
+    require_live_market,
+    session_to_dict,
+    start_paper_session,
+    step_paper_session,
+)
 from .costs import estimate_costs
 from .risk import RiskConfig, merge_risk_into_spec
 from .sanitize import sanitize_text
@@ -319,7 +336,20 @@ def _resolve_spec(db: Session, data: dict, user=None) -> dict:
 
 def _load_frame_for_request(data: dict, spec: Optional[dict] = None):
     req = MarketDataRequest.from_mapping(data, spec=spec)
-    return load_market_frame(req)
+    df, meta = load_market_frame(req)
+    meta = dict(meta or {})
+    # Only a timeframe the caller actually sent is a CSV request field.
+    # MarketDataRequest defaults to Spec/1d and must not count as provenance.
+    raw_tf = data.get("timeframe")
+    if raw_tf:
+        meta["explicit_timeframe"] = str(raw_tf).strip().lower()
+    return df, meta
+
+
+def _csv_dataset_meta():
+    from ..api_server import get_dataset_timeframe
+
+    return {"resolved_source": "csv", "dataset_timeframe": get_dataset_timeframe()}
 
 
 def _frame_for_session(session: PaperSession):
@@ -339,6 +369,30 @@ def _frame_for_session(session: PaperSession):
 @platform_bp.route("/marketdata/providers", methods=["GET"])
 def api_marketdata_providers():
     return jsonify({"success": True, **provider_status()})
+
+
+@platform_bp.route("/broker/status", methods=["GET"])
+@with_db
+def api_broker_status():
+    """Paper/live readiness and broker credential presence (no secret values).
+
+    Public status is passive. Active broker probes require auth and broker-account
+    authorization so an unauthenticated caller cannot trigger login or see upstream errors.
+    """
+    from .auth import get_bearer_user
+
+    g.user = get_bearer_user(g.db)
+    want_probe = str(request.args.get("probe") or "").lower() in ("1", "true", "yes")
+    if want_probe:
+        if not g.user:
+            return jsonify({"success": False, "error": "Authentication required for broker probe"}), 401
+        if not user_authorized_for_live(g.user):
+            return jsonify({"success": False, "error": "Broker-account authorization required for probe"}), 403
+    try:
+        payload = broker_status(probe=want_probe)
+    except BrokerError as e:
+        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
+    return jsonify({"success": True, **payload})
 
 
 @platform_bp.route("/marketdata/ohlcv", methods=["GET", "POST"])
@@ -395,12 +449,15 @@ def api_backtest_dsl():
     commission = float(data.get("commission", 0.001))
     slippage = float(data.get("slippage", 0.0005))
     risk = RiskConfig.from_spec(spec)
-    risk.bind_frame_cadence(
-        df,
-        meta=market_meta,
-        spec=spec,
-        request_timeframe=data.get("timeframe"),
-    )
+    try:
+        risk.bind_frame_cadence(
+            df,
+            meta=market_meta,
+            spec=spec,
+            request_timeframe=data.get("timeframe"),
+        )
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
     if data.get("half_spread") is not None:
         risk.half_spread = float(data.get("half_spread") or 0.0)
     result = run_backtest(
@@ -438,24 +495,59 @@ def api_backtest_dsl():
 @auth_required
 def api_paper_start():
     data = request.json or {}
+    execution_mode = str(data.get("execution_mode") or "paper").strip().lower()
+    broker_req = data.get("broker") or data.get("broker_provider")
     try:
+        require_live_allowed(
+            execution_mode=execution_mode,
+            confirm_live=data.get("confirm_live"),
+            user=g.user,
+        )
         spec = _resolve_spec(g.db, data, g.user)
         df, market_meta = _load_frame_for_request(data, spec=spec)
-    except (ValueError, DSLValidationError, KeyError, MarketDataError) as e:
-        return jsonify({"success": False, "error": str(e)}), 400
+        if execution_mode == "live":
+            require_live_market(market_meta or {})
+    except (ValueError, DSLValidationError, KeyError, MarketDataError, BrokerError) as e:
+        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
 
-    session = start_paper_session(
-        g.db,
-        user_id=g.user.id,
-        df=df,
-        spec=spec,
-        strategy_id=data.get("strategy_id"),
-        initial_capital=float(data.get("initial_capital", 100000)),
-        commission=float(data.get("commission", 0.001)),
-        slippage=float(data.get("slippage", 0.0005)),
-        half_spread=float(data["half_spread"]) if data.get("half_spread") is not None else None,
-        market_meta=market_meta,
-    )
+    market_meta = dict(market_meta or {})
+    market_meta["execution_mode"] = "live" if execution_mode == "live" else "paper"
+    if execution_mode == "live":
+        try:
+            resolved_broker = choose_broker(broker_req)
+        except BrokerError as e:
+            return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
+        market_meta["broker"] = resolved_broker
+        market_meta["resolved_broker"] = resolved_broker
+        market_meta["broker_product"] = str(data.get("broker_product") or "CNC").upper()
+        market_meta["confirm_live"] = True
+        market_meta["authorized_user_id"] = g.user.id
+    else:
+        market_meta["broker"] = None
+        market_meta["resolved_broker"] = None
+
+    try:
+        risk = RiskConfig.from_spec(spec)
+        risk.bind_frame_cadence(
+            df,
+            meta=market_meta,
+            spec=spec,
+            request_timeframe=data.get("timeframe"),
+        )
+        session = start_paper_session(
+            g.db,
+            user_id=g.user.id,
+            df=df,
+            spec=spec,
+            strategy_id=data.get("strategy_id"),
+            initial_capital=float(data.get("initial_capital", 100000)),
+            commission=float(data.get("commission", 0.001)),
+            slippage=float(data.get("slippage", 0.0005)),
+            half_spread=float(data["half_spread"]) if data.get("half_spread") is not None else None,
+            market_meta=market_meta,
+        )
+    except (ValueError, BrokerError) as e:
+        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
     return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(df))})
 
 
@@ -471,22 +563,57 @@ def api_paper_step(session_id: int):
         return jsonify({"success": False, "error": "Session not found"}), 404
     data = request.json or {}
     bars = max(1, min(int(data.get("bars", 1)), MAX_PAPER_BARS_PER_STEP))
+    meta = session.meta() if hasattr(session, "meta") else {}
+    live_exec = str(meta.get("execution_mode") or "paper").lower() == "live"
+    if live_exec:
+        try:
+            require_live_allowed(
+                execution_mode="live",
+                confirm_live=True,
+                user=g.user,
+                require_confirm=False,
+            )
+            require_live_user(g.user)
+        except BrokerError as e:
+            return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
+
+    claimed = claim_session_for_step(g.db, session_id, g.user.id)
+    if claimed is None:
+        current = (
+            g.db.query(PaperSession)
+            .filter_by(id=session_id, user_id=g.user.id)
+            .first()
+        )
+        if current and current.status == "stepping":
+            return jsonify({"success": False, "error": "Session step already in progress"}), 409
+        return jsonify({"success": False, "error": "Session is not active"}), 400
+    session = claimed
+    lease = getattr(session, "step_lease", None)
     try:
         df, market_meta = _frame_for_session(session)
-        # Persist refreshed live meta (bar count may grow as new candles arrive).
         merged = {**(session.meta() if hasattr(session, "meta") else {}), **market_meta}
-        session.meta_json = json.dumps(merged)
-        live = market_meta.get("resolved_source") == "live"
+        commit_owned_session(g.db, session, lease, {"meta_json": json.dumps(merged), "status": "stepping"})
+        if live_exec:
+            require_live_market(merged)
+        live_feed = market_meta.get("resolved_source") == "live"
         payload = step_paper_session(
             g.db,
             session,
             df,
-            bars=bars,
-            exhaust_completes=not live,
+            bars=1 if live_exec else bars,
+            exhaust_completes=not live_feed,
+            lease=lease,
         )
         return jsonify({"success": True, "session": payload})
-    except (ValueError, MarketDataError) as e:
-        return jsonify({"success": False, "error": str(e)}), 400
+    except StepLeaseLost:
+        # Lost the lease: do not release or otherwise write the new owner's row.
+        return jsonify({"success": False, "error": "Session step already in progress"}), 409
+    except (ValueError, MarketDataError, BrokerError) as e:
+        release_session_step(g.db, session, lease)
+        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
+    except Exception:
+        release_session_step(g.db, session, lease)
+        raise
 
 
 @platform_bp.route("/paper/<int:session_id>", methods=["GET"])
@@ -544,6 +671,8 @@ def api_optimize():
             commission=float(data.get("commission", 0.001)),
             objective=data.get("objective", "sharpe_ratio"),
             max_candidates=int(data.get("max_candidates", 40)),
+            cadence_meta=_csv_dataset_meta(),
+            request_timeframe=data.get("timeframe"),
         )
         return jsonify({"success": True, **result})
     except (ValueError, DSLValidationError, KeyError) as e:
@@ -570,6 +699,8 @@ def api_walk_forward():
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
             objective=data.get("objective", "sharpe_ratio"),
+            cadence_meta=_csv_dataset_meta(),
+            request_timeframe=data.get("timeframe"),
         )
         return jsonify({"success": True, **result})
     except (ValueError, DSLValidationError, KeyError) as e:
@@ -591,6 +722,8 @@ def api_compare():
             items,
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
+            cadence_meta=_csv_dataset_meta(),
+            request_timeframe=data.get("timeframe"),
         )
         return jsonify({"success": True, **result})
     except Exception as e:
@@ -601,8 +734,6 @@ def api_compare():
 @optional_auth
 def api_sizing_preview():
     """Preview shares for volatility_target / risk_percent / percent_equity / fixed_shares."""
-    from ..api_server import get_data
-
     data = request.json or {}
     try:
         equity = float(data.get("equity", data.get("initial_capital", 100000)))
@@ -626,25 +757,24 @@ def api_sizing_preview():
 
         price = data.get("price")
         atr = data.get("atr")
-        if price is None or (atr is None and mode in ("volatility_target", "risk_percent")):
-            df = get_data()
+        needs_frame = price is None or (atr is None and mode in ("volatility_target", "risk_percent"))
+        market_meta = None
+        if needs_frame:
+            spec = data.get("spec") if isinstance(data.get("spec"), dict) else None
+            df, market_meta = _load_frame_for_request(data, spec=spec)
             if price is None:
                 price = float(df["close"].iloc[-1])
             if atr is None and mode in ("volatility_target", "risk_percent"):
-                from .sizing import effective_sizing_timeframe
+                from .sizing import cadence_requires_timeframe, resolve_sizing_timeframe
 
-                timeframe = effective_sizing_timeframe(
-                    df,
-                    spec={"universe": data.get("universe") or {}},
-                    request_timeframe=data.get("timeframe"),
-                    meta={
-                        "resolved_source": "live" if data.get("timeframe") else "csv",
-                        "timeframe": data.get("timeframe"),
-                    },
-                )
-                series = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
-                finite = series.dropna()
-                atr = float(finite.iloc[-1]) if finite.size else None
+                if cadence_requires_timeframe(mode, stop_loss_pct):
+                    timeframe = resolve_sizing_timeframe(
+                        meta=market_meta,
+                        request_timeframe=data.get("timeframe"),
+                    )
+                    series = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
+                    finite = series.dropna()
+                    atr = float(finite.iloc[-1]) if finite.size else None
         price = float(price)
 
         result = preview_sizing(
@@ -669,7 +799,7 @@ def api_sizing_preview():
                 "detail": result.detail,
             },
         })
-    except (ValueError, KeyError, TypeError) as e:
+    except (ValueError, KeyError, TypeError, MarketDataError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
 
@@ -768,7 +898,15 @@ def api_watchlist_run(watchlist_id: int):
 
     df = get_data()
     risk = RiskConfig.from_spec(spec)
-    risk.bind_frame_cadence(df, spec=spec, meta={"source": "csv"}, request_timeframe=data.get("timeframe"))
+    try:
+        risk.bind_frame_cadence(
+            df,
+            spec=spec,
+            meta=_csv_dataset_meta(),
+            request_timeframe=data.get("timeframe"),
+        )
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
     # Phase 2: single shared OHLC series; report per watchlist symbol as labeled runs
     # (multi-file symbol routing lands with live/marketdata adapters in Phase 3)
     base_result = run_backtest(

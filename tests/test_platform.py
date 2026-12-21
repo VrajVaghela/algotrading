@@ -117,6 +117,8 @@ class TestAuthAndPaper(unittest.TestCase):
         token = create_token(user)
         payload = decode_token(token)
         self.assertEqual(payload["email"], "trader@example.com")
+        self.assertEqual(payload["sub"], str(user.id))
+        self.assertIsInstance(payload["sub"], str)
         again = authenticate(self.db, "trader@example.com", "secret12")
         self.assertEqual(again.id, user.id)
 

@@ -68,7 +68,7 @@ def verify_password(password_hash: str, password: str) -> bool:
 def create_token(user: User) -> str:
     now = datetime.now(timezone.utc)
     payload = {
-        "sub": user.id,
+        "sub": str(user.id),
         "email": user.email,
         "exp": now + timedelta(hours=TOKEN_HOURS),
         "iat": now,
@@ -111,7 +111,12 @@ def get_bearer_user(db: Session) -> Optional[User]:
     token = header.split(" ", 1)[1].strip()
     try:
         payload = decode_token(token)
-        return db.query(User).filter_by(id=payload["sub"]).first()
+        sub = payload.get("sub")
+        try:
+            user_id = int(sub)
+        except (TypeError, ValueError):
+            return None
+        return db.query(User).filter_by(id=user_id).first()
     except Exception:
         return None
 

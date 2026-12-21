@@ -518,6 +518,12 @@ function renderPaper(session) {
         position: session.position,
         market_data: session.market_data,
         waiting_for_bar: session.waiting_for_bar,
+        execution_mode: session.execution_mode,
+        broker: session.broker,
+        broker_errors: session.broker_errors,
+        broker_rejection: (session.broker_errors && session.broker_errors.length)
+            ? 'Broker rejected or failed a live order. Session is ' + session.status + '.'
+            : null,
     }, null, 2);
     $('paperFills').innerHTML = (session.fills || []).slice().reverse().slice(0, 40).map(f => `
         <tr>
@@ -595,6 +601,11 @@ async function paperStep(bars) {
     if (data.session.status !== 'active' && state.paperTimer) {
         clearInterval(state.paperTimer);
         state.paperTimer = null;
+    }
+    const rejection = (data.session.broker_errors || [])[0];
+    if (rejection) {
+        const detail = rejection.error || rejection.message || rejection.status || 'broker rejection';
+        alert('Live order failed: ' + detail + '. Session status: ' + data.session.status + '.');
     }
 }
 

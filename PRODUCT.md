@@ -14,7 +14,7 @@ Primary users are India-first retail and independent quant traders who iterate o
 ## Product Purpose
 
 <!-- inferred -->
-AlgoTrader Studio lets traders describe a strategy in natural language, compile it to a safe Strategy Spec (DSL), backtest on India OHLCV, browse curated and community strategies, and paper-trade the same rules on a shared execution engine. Success means a trader can go from idea → validated Spec → evidence → paper session without leaving the app or writing unsafe code.
+AlgoTrader Studio lets traders describe a strategy in natural language, compile it to a safe Strategy Spec (DSL), backtest on India OHLCV, browse curated and community strategies, and paper-trade the same rules on a shared execution engine — with optional live broker orders (Zerodha/Angel) only after explicit server and session opt-in. Success means a trader can go from idea → validated Spec → evidence → paper session without leaving the app or writing unsafe code.
 
 ## Positioning
 
@@ -36,7 +36,8 @@ Confirmed in Phase 1:
 - DSL validation; Classic backtest API preserved
 - Paper mode steps historical bars as simulated live feed
 - Stack: Flask modular monolith + vanilla HTML/CSS/JS SPA shell + Chart.js
-- Non-goals: live brokerage, SSO, arbitrary unsandboxed Python in prod path, paid marketplace
+- Optional live broker routing (Kite/Angel) behind `BROKER_LIVE_ENABLED` + session confirm; paper remains default
+- Non-goals: SSO, arbitrary unsandboxed Python in prod path, paid marketplace, F&O/short-first live routing
 
 Undecided: formal accessibility standard beyond sensible defaults; final production brand lock beyond “AlgoTrader Studio”.
 
@@ -51,7 +52,7 @@ Product name: **AlgoTrader Studio**. Voice is direct, technical, India-aware (�
 - Spec: `docs/superpowers/specs/2026-12-09-platform-phase1-design.md`
 - README feature list and API table
 - Bundled India sample data under `Equity_1min/`, `futures_1_day/`
-- Do not fabricate testimonials, customer logos, live broker integrations, or performance claims beyond what the local engine produces
+- Do not fabricate testimonials, customer logos, or performance claims beyond what the local engine / configured broker produces
 
 ## Product Principles
 

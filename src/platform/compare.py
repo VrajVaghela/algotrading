@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
@@ -20,6 +20,8 @@ def compare_strategies(
     *,
     initial_capital: float = 100000,
     commission: float = 0.001,
+    cadence_meta: Optional[Dict[str, Any]] = None,
+    request_timeframe: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     items: list of {name?, spec?} or {builtin_id?} 
@@ -35,7 +37,12 @@ def compare_strategies(
                 spec = validate_spec(item.get("spec") or {})
                 label = item.get("name") or spec.get("name") or label
             risk = RiskConfig.from_spec(spec)
-            risk.bind_frame_cadence(df, spec=spec)
+            risk.bind_frame_cadence(
+                df,
+                spec=spec,
+                meta=cadence_meta,
+                request_timeframe=request_timeframe,
+            )
             result = run_backtest(
                 df,
                 DSLStrategy(spec=spec),

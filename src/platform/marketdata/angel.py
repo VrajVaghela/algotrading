@@ -8,6 +8,7 @@ from typing import Dict, Optional
 
 import pandas as pd
 
+from .angel_instrument import resolve_angel_instrument
 from .base import MarketDataAdapter, MarketDataError, normalize_ohlcv
 from .symbols import split_exchange_symbol
 
@@ -33,7 +34,7 @@ class AngelIndiaAdapter(MarketDataAdapter):
       ANGEL_TOTP_SECRET   (or precomputed ANGEL_TOTP)
     Optional:
       ANGEL_FEED_TOKEN / ANGEL_JWT_TOKEN  — skip login if already obtained
-      ANGEL_SYMBOL_TOKEN  — override instrument token for a single-symbol setup
+      ANGEL_SYMBOL_TOKEN  — optional check; must match the verified search token
     """
 
     name = "angel"
@@ -121,21 +122,11 @@ class AngelIndiaAdapter(MarketDataAdapter):
             "X-PrivateKey": self.api_key,
         }
 
-    def _resolve_token(self, symbol: str) -> tuple[str, str]:
-        """Return (exchange, symboltoken)."""
-        override = os.environ.get("ANGEL_SYMBOL_TOKEN", "").strip()
-        exchange, name = split_exchange_symbol(symbol)
-        if override:
-            return exchange, override
-        if symbol in self._symbol_tokens:
-            return exchange, self._symbol_tokens[symbol]
-
-        # Search SmartAPI scrip master via searchScrip when available.
+    def _search_rows(self, exchange: str, name: str) -> list:
         try:
             import requests
         except ImportError as e:  # pragma: no cover
             raise MarketDataError("requests is required for the Angel adapter") from e
-
         resp = requests.post(
             f"{self.BASE}/rest/secure/angelbroking/order/v1/searchScrip",
             headers=self._headers(),
@@ -143,17 +134,16 @@ class AngelIndiaAdapter(MarketDataAdapter):
             timeout=30,
         )
         payload = resp.json() if resp.content else {}
-        rows = (payload.get("data") or []) if payload.get("status") else []
-        for row in rows:
-            if str(row.get("tradingsymbol", "")).upper().startswith(name):
-                token = str(row.get("symboltoken") or row.get("token") or "")
-                if token:
-                    self._symbol_tokens[symbol] = token
-                    return exchange, token
-        raise MarketDataError(
-            f"Angel symbol token not found for {symbol}. "
-            "Set ANGEL_SYMBOL_TOKEN or use a searchable NSE equity symbol."
+        return (payload.get("data") or []) if payload.get("status") else []
+
+    def _resolve_token(self, symbol: str) -> tuple[str, str]:
+        """Return (exchange, symboltoken) using the same exact match as order routing."""
+        exchange, _trading, token = resolve_angel_instrument(
+            symbol,
+            search_fn=self._search_rows,
+            error_cls=MarketDataError,
         )
+        return exchange, token
 
     def fetch_ohlcv(
         self,
