@@ -5,12 +5,13 @@ from __future__ import annotations
 import csv
 import io
 import os
-from datetime import datetime, timedelta
 from typing import Dict, Optional, Tuple
 
 import pandas as pd
 
-from .base import MarketDataAdapter, MarketDataError, normalize_ohlcv
+from .. import limits
+from .base import MarketDataAdapter, MarketDataError
+from .history import broker_history, read
 from .symbols import to_kite_instrument
 
 _INTERVAL_MAP = {
@@ -21,8 +22,6 @@ _INTERVAL_MAP = {
     "60m": "60minute",
     "1h": "60minute",
     "1d": "day",
-    "1w": "week",
-    "1wk": "week",
 }
 
 
@@ -69,16 +68,11 @@ class KiteIndiaAdapter(MarketDataAdapter):
             raise MarketDataError("requests is required for the Kite adapter") from e
 
         url = f"{self.BASE}{path}"
-        resp = requests.get(url, headers=self._headers(), params=params, timeout=30)
-        if resp.status_code == 403:
-            raise MarketDataError(
-                "Kite rejected the request (check access token / historical data entitlement)."
-            )
-        if resp.status_code >= 400:
-            raise MarketDataError(f"Kite HTTP {resp.status_code}: {resp.text[:200]}")
+        resp = read("kite", lambda timeout: requests.get(
+            url, headers=self._headers(), params=params, timeout=timeout))
         payload = resp.json()
         if payload.get("status") == "error":
-            raise MarketDataError(payload.get("message") or "Kite API error")
+            raise limits.ProviderUnavailable("Kite API error")
         return payload
 
     def _resolve_token(self, symbol: str) -> int:
@@ -104,13 +98,11 @@ class KiteIndiaAdapter(MarketDataAdapter):
             import requests
         except ImportError as e:  # pragma: no cover
             raise MarketDataError("requests is required for the Kite adapter") from e
-        resp = requests.get(
+        resp = read("kite", lambda timeout: requests.get(
             f"{self.BASE}/instruments/{exchange}",
             headers=self._headers(),
-            timeout=60,
-        )
-        if resp.status_code >= 400:
-            raise MarketDataError(f"Unable to resolve Kite instrument for {symbol}")
+            timeout=timeout,
+        ))
         reader = csv.DictReader(io.StringIO(resp.text))
         for row in reader:
             if row.get("tradingsymbol") == tradingsymbol and row.get("exchange") == exchange:
@@ -119,6 +111,7 @@ class KiteIndiaAdapter(MarketDataAdapter):
                 return token
         raise MarketDataError(f"Kite instrument not found for {exchange}:{tradingsymbol}")
 
+    @limits.bounded
     def fetch_ohlcv(
         self,
         symbol: str,
@@ -132,49 +125,20 @@ class KiteIndiaAdapter(MarketDataAdapter):
         if not interval:
             raise MarketDataError(f"Unsupported timeframe for Kite: {timeframe}")
 
-        token = self._resolve_token(symbol)
-        end_dt = pd.to_datetime(end) if end else datetime.utcnow()
-        if start:
-            start_dt = pd.to_datetime(start)
-        else:
-            # Approximate calendar window from lookback.
-            if interval == "day":
-                start_dt = end_dt - timedelta(days=max(lookback * 2, lookback + 5))
-            elif interval == "week":
-                start_dt = end_dt - timedelta(weeks=lookback + 2)
-            else:
-                start_dt = end_dt - timedelta(days=7)
+        def fetch(left, right):
+            token = self._resolve_token(symbol)
+            payload = self._request(
+                f"/instruments/historical/{token}/{interval}",
+                params={"from": left.strftime("%Y-%m-%d %H:%M:%S"),
+                        "to": right.strftime("%Y-%m-%d %H:%M:%S")},
+            )
+            return (payload.get("data") or {}).get("candles")
 
-        payload = self._request(
-            f"/instruments/historical/{token}/{interval}",
-            params={
-                "from": start_dt.strftime("%Y-%m-%d %H:%M:%S"),
-                "to": end_dt.strftime("%Y-%m-%d %H:%M:%S"),
-            },
-        )
-        candles = ((payload.get("data") or {}).get("candles")) or []
-        if not candles:
-            raise MarketDataError(f"No Kite candles for {symbol}")
-
-        rows = [
-            {
-                "date": c[0],
-                "open": c[1],
-                "high": c[2],
-                "low": c[3],
-                "close": c[4],
-                "volume": c[5] if len(c) > 5 else 0,
-            }
-            for c in candles
-        ]
-        out = normalize_ohlcv(pd.DataFrame(rows), symbol=symbol)
-        if lookback and lookback > 0 and len(out) > lookback and not start:
-            out = out.iloc[-lookback:].reset_index(drop=True)
-        return out
+        return broker_history(self.name, symbol, timeframe.lower(), lookback, start, end, fetch)
 
     def health(self) -> dict:
         try:
             self._request("/user/profile")
             return {"provider": self.name, "ok": True, "supports_live": True}
-        except MarketDataError as e:
+        except (MarketDataError, limits.ProviderUnavailable) as e:
             return {"provider": self.name, "ok": False, "error": str(e), "supports_live": True}

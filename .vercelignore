@@ -6,7 +6,7 @@ futures_1_day/
 .venv/
 venv/
 __pycache__/
-data/
+/data/
 uploads/
 *.db
 brsi_out.txt

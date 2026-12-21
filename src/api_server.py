@@ -19,6 +19,7 @@ from .data_loader import DataLoader, load_sample_data
 from .strategy import get_strategy, MACrossoverRSIStrategy
 from .backtest_engine import run_backtest, BacktestResult
 from .performance import calculate_metrics, metrics_to_dict, PerformanceAnalyzer
+from .platform.web import SafeJSONProvider, json_safe
 
 
 # Prefer public/ (Vercel static convention) then frontend/ for local + publish packs.
@@ -27,6 +28,7 @@ _STATIC = _ROOT / "public" if (_ROOT / "public" / "index.html").is_file() else _
 
 # Initialize Flask app
 app = Flask(__name__, static_folder=str(_STATIC))
+app.json = SafeJSONProvider(app)
 # Grok Build / Vercel terminate TLS; honor X-Forwarded-* so secure cookies work.
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
@@ -148,25 +150,14 @@ def _persist_data_session_cookie(resp):
 
 def serialize_backtest_result(result: BacktestResult, metrics, initial_capital: float) -> dict:
     """Shared JSON serializer for classic and DSL backtests."""
-    def clean_nans(data):
-        if isinstance(data, list):
-            return [None if (isinstance(x, float) and pd.isna(x)) else x for x in data]
-        return data
-
     equity_data = result.equity_curve[['date', 'equity']].copy()
     equity_data['date'] = equity_data['date'].astype(str)
     equity_records = equity_data.to_dict('records')
-    for record in equity_records:
-        if pd.isna(record['equity']):
-            record['equity'] = None
 
     analyzer = PerformanceAnalyzer()
     drawdown_data = analyzer.get_drawdown_series(result.equity_curve)
     drawdown_data['date'] = drawdown_data['date'].astype(str)
     drawdown_records = drawdown_data.to_dict('records')
-    for record in drawdown_records:
-        if pd.isna(record['drawdown_pct']):
-            record['drawdown_pct'] = None
 
     trades_data = [
         {
@@ -189,10 +180,9 @@ def serialize_backtest_result(result: BacktestResult, metrics, initial_capital: 
 
     indicators = {}
     target_columns = ['fast_ma', 'slow_ma', 'rsi', 'bb_upper', 'bb_middle', 'bb_lower', 'vwap', 'adx']
-    signals_df_chart = result.signals_df.where(pd.notnull(result.signals_df), None)
     for col in target_columns:
-        if col in signals_df_chart.columns:
-            indicators[col] = clean_nans(signals_df_chart[col].tolist())
+        if col in result.signals_df.columns:
+            indicators[col] = result.signals_df[col].tolist()
 
     response_data = {
         'success': True,
@@ -209,7 +199,7 @@ def serialize_backtest_result(result: BacktestResult, metrics, initial_capital: 
             'sell': sell_signals
         },
         'indicators': indicators,
-        'price_data': clean_nans(result.signals_df['close'].tolist()),
+        'price_data': result.signals_df['close'].tolist(),
         'ohlc': [
             {
                 'time': row['date'].timestamp(),
@@ -228,7 +218,7 @@ def serialize_backtest_result(result: BacktestResult, metrics, initial_capital: 
             'total_return_pct': round(result.total_return_pct, 2)
         }
     }
-    return response_data
+    return json_safe(response_data)
 
 
 # Register platform blueprint (auth, NL, DSL, paper, library).

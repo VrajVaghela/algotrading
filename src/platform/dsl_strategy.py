@@ -124,6 +124,9 @@ def _eval_scalar(expr: str, env: Dict[str, Any]) -> bool:
 def _compute_indicators(df: pd.DataFrame, spec: Dict[str, Any]) -> pd.DataFrame:
     ti = TechnicalIndicators
     out = df.copy()
+    inputs = [name for name in ("open", "high", "low", "close", "volume") if name in out]
+    if "tradable" in df:
+        out[inputs] = out[inputs].where(df["tradable"].fillna(False), axis=0)
     for ind in spec.get("indicators") or []:
         iid = ind["id"]
         itype = ind["type"]
@@ -169,6 +172,9 @@ def _compute_indicators(df: pd.DataFrame, spec: Dict[str, Any]) -> pd.DataFrame:
             out[iid] = {"upper": upper, "lower": lower}.get(band, mid)
         else:
             raise ValueError(f"Unsupported indicator type: {itype}")
+    # Keep the observed prices for marks and audit, not as indicator inputs.
+    if "tradable" in df:
+        out[inputs] = df[inputs]
     return out
 
 
@@ -223,8 +229,11 @@ class DSLStrategy(BaseStrategy):
         closes = data["close"].to_numpy(dtype=float)
         prev_enter = False
         prev_leave = False
+        eligible = df["tradable"].fillna(False).to_numpy() if "tradable" in df else None
 
         for i in range(len(data)):
+            if eligible is not None and not eligible[i]:
+                continue
             env = {k: (float(v.iloc[i]) if isinstance(v, pd.Series) else v) for k, v in base_frame.items()}
             env["close"] = float(closes[i])
             if in_pos and entry_price:

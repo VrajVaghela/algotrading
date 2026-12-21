@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from functools import wraps
 from typing import Optional
 
 from flask import Blueprint, g, jsonify, request
@@ -18,13 +17,14 @@ from .db import (
     StrategyLike,
     StrategyRecord,
     Watchlist,
-    get_session,
     init_db,
     require_session_storage,
 )
 from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validate_spec
 from .dsl_strategy import DSLStrategy
 from .library import builtin_strategies, filter_library, get_builtin
+from . import limits
+from .web import auth_required, json_error, json_safe, optional_auth, rate_limited, with_db
 from .nl import MAX_NL_CHARS, compile_natural_language
 from .broker.base import BrokerError, sanitize_broker_message
 from .broker.factory import (
@@ -66,45 +66,8 @@ def storage_unavailable(error):
     return jsonify(success=False, error=str(error)), 503
 
 
-def with_db(fn):
-    @wraps(fn)
-    def wrapper(*args, **kwargs):
-        db = get_session()
-        try:
-            g.db = db
-            if request.endpoint in ("platform.api_register", "platform.api_login"):
-                require_session_storage(db)
-            return fn(*args, **kwargs)
-        finally:
-            db.close()
-
-    return wrapper
-
-
-def auth_required(fn):
-    @wraps(fn)
-    @with_db
-    def wrapper(*args, **kwargs):
-        require_session_storage(g.db)
-        user = get_bearer_user(g.db)
-        if not user:
-            return jsonify({"success": False, "error": "Authentication required"}), 401
-        g.user = user
-        return fn(*args, **kwargs)
-
-    return wrapper
-
-
-def optional_auth(fn):
-    @wraps(fn)
-    @with_db
-    def wrapper(*args, **kwargs):
-        g.user = get_bearer_user(g.db)
-        if g.user:
-            require_session_storage(g.db)
-        return fn(*args, **kwargs)
-
-    return wrapper
+for _error in (limits.LimitExceeded, limits.InsufficientData, limits.ProviderUnavailable):
+    platform_bp.app_errorhandler(_error)(json_error)
 
 
 _db_ready = False
@@ -349,9 +312,11 @@ def _resolve_spec(db: Session, data: dict, user=None) -> dict:
     raise ValueError("Provide spec, builtin_id, or strategy_id")
 
 
-def _load_frame_for_request(data: dict, spec: Optional[dict] = None):
+def _load_frame_for_request(data: dict, spec: Optional[dict] = None, *, audit=False):
     req = MarketDataRequest.from_mapping(data, spec=spec)
     df, meta = load_market_frame(req)
+    if not audit and "flags" in df and any("invalid_ohlc" in flags for flags in df["flags"]):
+        raise MarketDataError("Invalid OHLC; inspect /api/marketdata/ohlcv before using this series.")
     meta = dict(meta or {})
     # Only a timeframe the caller actually sent is a CSV request field.
     # MarketDataRequest defaults to Spec/1d and must not count as provenance.
@@ -377,8 +342,13 @@ def _frame_for_session(session: PaperSession):
         lookback=int(meta.get("lookback") or 180),
         start=meta.get("start"),
         end=meta.get("end"),
+        adjusted=meta.get("adjusted") is True,
+        full_csv=meta.get("full_csv", True),
     )
-    return load_market_frame(req)
+    frame, fresh = load_market_frame(req)
+    if "flags" in frame and any("invalid_ohlc" in flags for flags in frame["flags"]):
+        raise MarketDataError("Invalid OHLC; session cannot advance.")
+    return frame, fresh
 
 
 @platform_bp.route("/marketdata/providers", methods=["GET"])
@@ -416,14 +386,20 @@ def api_broker_status():
 
 
 @platform_bp.route("/marketdata/ohlcv", methods=["GET", "POST"])
+@rate_limited
+@limits.bounded
 def api_marketdata_ohlcv():
     data = request.json if request.method == "POST" else (request.args.to_dict() or {})
+    if not isinstance(data, dict):
+        return json_error("Expected a JSON object")
     try:
-        df, meta = _load_frame_for_request(data)
+        limit = limits.bounded_int(data.get("limit", 500), "limit", limits.MAX_PANEL_BARS)
+        df, meta = _load_frame_for_request(data, audit=True)
     except (MarketDataError, ValueError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
-    rows = df.tail(int(data.get("limit") or 500)).copy()
-    rows["date"] = rows["date"].astype(str)
+    rows = df.tail(limit).copy()
+    meta["response_truncated"] = len(rows) < len(df)
+    rows["date"] = rows["date"].map(lambda ts: ts.isoformat())
     return jsonify(
         {
             "success": True,
@@ -436,19 +412,15 @@ def api_marketdata_ohlcv():
 
 @platform_bp.route("/backtest/dsl", methods=["POST"])
 @optional_auth
+@rate_limited
+@limits.bounded
 def api_backtest_dsl():
     """Run backtest for a DSL Spec using shared engine."""
-    from .rate_limit import BACKTEST_LIMITER, client_key
-
     # Import lazily to avoid circular imports with api_server helpers
     from ..api_server import serialize_backtest_result
     from ..backtest_engine import run_backtest
     from ..data_loader import DataLoader
     from ..performance import calculate_metrics
-
-    scope = f"user:{g.user.id}" if g.user else f"ip:{client_key()}"
-    if not BACKTEST_LIMITER.allow(f"dsl:{scope}"):
-        return jsonify({"success": False, "error": "Too many backtests; try again shortly."}), 429
 
     data = request.json or {}
     try:
@@ -538,6 +510,9 @@ def api_paper_start():
             if not credentials_present(resolved_broker):
                 raise BrokerError("Selected broker credentials unavailable.")
             require_session_storage(g.db, live=True)
+            if data.get("adjusted", False) is not False:
+                raise ValueError("Live execution requires unadjusted market prices.")
+            data = {**data, "adjusted": False}
         df, market_meta = _load_frame_for_request(data, spec=spec)
         if execution_mode == "live":
             require_live_market(market_meta or {})
@@ -661,7 +636,7 @@ def api_paper_status(session_id: int):
     try:
         df, _meta = _frame_for_session(session)
         total = len(df)
-    except MarketDataError:
+    except (MarketDataError, limits.ProviderUnavailable, limits.InsufficientData, limits.LimitExceeded):
         total = None
     return jsonify({"success": True, "session": session_to_dict(session, total_bars=total)})
 
@@ -693,6 +668,8 @@ def _stopped_response(session, operation):
 
 @platform_bp.route("/research/optimize", methods=["POST"])
 @optional_auth
+@rate_limited
+@limits.bounded
 def api_optimize():
     from ..api_server import get_data
 
@@ -709,7 +686,7 @@ def api_optimize():
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
             objective=data.get("objective", "sharpe_ratio"),
-            max_candidates=int(data.get("max_candidates", 40)),
+            max_candidates=data.get("max_candidates", limits.MAX_GRID),
             cadence_meta=_csv_dataset_meta(),
             request_timeframe=data.get("timeframe"),
         )
@@ -720,6 +697,8 @@ def api_optimize():
 
 @platform_bp.route("/research/walk-forward", methods=["POST"])
 @optional_auth
+@rate_limited
+@limits.bounded
 def api_walk_forward():
     from ..api_server import get_data
 
@@ -731,7 +710,7 @@ def api_walk_forward():
         result = walk_forward(
             get_data(),
             spec,
-            n_windows=int(data.get("n_windows", 4)),
+            n_windows=data.get("n_windows", 4),
             train_ratio=float(data.get("train_ratio", 0.7)),
             mode=data.get("mode", "rolling"),
             param_grid=data.get("param_grid"),
@@ -748,6 +727,8 @@ def api_walk_forward():
 
 @platform_bp.route("/research/compare", methods=["POST"])
 @optional_auth
+@rate_limited
+@limits.bounded
 def api_compare():
     from ..api_server import get_data
 
@@ -765,12 +746,14 @@ def api_compare():
             request_timeframe=data.get("timeframe"),
         )
         return jsonify({"success": True, **result})
-    except Exception as e:
+    except (ValueError, KeyError, TypeError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
 
 @platform_bp.route("/research/sizing-preview", methods=["POST"])
 @optional_auth
+@rate_limited
+@limits.bounded
 def api_sizing_preview():
     """Preview shares for volatility_target / risk_percent / percent_equity / fixed_shares."""
     data = request.json or {}
@@ -804,7 +787,9 @@ def api_sizing_preview():
         needs_frame = price is None or needs_atr
         market_meta = None
         if needs_frame:
-            df, market_meta = _load_frame_for_request(data, spec=spec)
+            if data.get("adjusted", False) is not False:
+                raise ValueError("Share sizing requires unadjusted prices.")
+            df, market_meta = _load_frame_for_request({**data, "adjusted": False}, spec=spec)
             if df.empty:
                 raise ValueError("No bars available for sizing")
             if price is None:
@@ -827,6 +812,7 @@ def api_sizing_preview():
         )
         return jsonify({
             "success": True,
+            "market_data": market_meta,
             "sizing": {
                 "mode": result.mode,
                 "shares": result.shares,

@@ -18,7 +18,7 @@ from .broker.base import BrokerError, BrokerTimeoutError, OrderResult, sanitize_
 from .broker.factory import credentials_present, get_broker, require_live_allowed
 from .broker.service import quantity_from_notional, reconcile_order, submit_and_reconcile
 from .db import PaperSession, User, require_session_storage
-from .marketdata.symbols import split_exchange_symbol
+from .marketdata.symbols import is_index, split_exchange_symbol
 from .dsl_strategy import DSLStrategy, _compute_indicators, eval_expression
 from .risk import RiskConfig
 from .sizing import normalize_timeframe, resolve_cadence
@@ -223,6 +223,8 @@ def _require_live_session(db: Session, user_id: int, meta: dict, *, reconcile: b
 
 
 def require_live_market(meta: Dict[str, Any]) -> None:
+    if is_index(meta.get("symbol")) or meta.get("adjusted") or meta.get("basis") == "adjusted":
+        raise BrokerError("Index data and adjusted research prices cannot drive live execution.")
     source = str(meta.get("resolved_source") or meta.get("source") or "").lower()
     if source != "live":
         raise BrokerError(
@@ -939,7 +941,7 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
                 out["waiting_for_bar"] = True
                 return out
             cand_key = _bar_key(signals_df.iloc[live_idx]["date"])
-            if (not _bar_after(cand_key, last_acted)) or (
+            if not bool(df.iloc[live_idx].get("tradable", True)) or (not _bar_after(cand_key, last_acted)) or (
                 not live_bar_is_fresh(signals_df.iloc[live_idx]["date"], timeframe)
             ):
                 _persist_step_outcome(

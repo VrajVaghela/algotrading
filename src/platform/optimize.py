@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 from copy import deepcopy
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -10,6 +11,7 @@ import pandas as pd
 
 from ..backtest_engine import run_backtest
 from ..performance import calculate_metrics
+from . import limits
 from .dsl import validate_spec
 from .dsl_strategy import DSLStrategy
 from .risk import RiskConfig
@@ -50,11 +52,15 @@ def _apply_param_overrides(spec: Dict[str, Any], overrides: Dict[str, Any]) -> D
 def expand_grid(param_grid: Dict[str, List[Any]]) -> List[Dict[str, Any]]:
     if not param_grid:
         return [{}]
+    if not isinstance(param_grid, dict):
+        raise ValueError("param_grid must be an object")
     keys = list(param_grid.keys())
     values = [param_grid[k] if isinstance(param_grid[k], list) else [param_grid[k]] for k in keys]
+    limits.bounded_int(math.prod(map(len, values)), "grid size", limits.MAX_GRID)
     return [dict(zip(keys, combo)) for combo in itertools.product(*values)]
 
 
+@limits.bounded
 def run_grid_search(
     df: pd.DataFrame,
     base_spec: Dict[str, Any],
@@ -63,15 +69,19 @@ def run_grid_search(
     initial_capital: float = 100000,
     commission: float = 0.001,
     objective: str = "sharpe_ratio",
-    max_candidates: int = 50,
+    max_candidates: int = limits.MAX_GRID,
     cadence_meta: Optional[Dict[str, Any]] = None,
     request_timeframe: Optional[str] = None,
 ) -> Dict[str, Any]:
     base_spec = validate_spec(base_spec)
-    combos = expand_grid(param_grid)[: max(1, max_candidates)]
+    combos = expand_grid(param_grid)
+    max_candidates = limits.bounded_int(max_candidates, "max_candidates", limits.MAX_GRID)
+    limits.bounded_int(len(combos), "grid size", max_candidates)
+    limits.check_work(len(df), len(combos))
     results: List[Dict[str, Any]] = []
 
     for overrides in combos:
+        limits.remaining()
         try:
             spec = _apply_param_overrides(base_spec, overrides) if overrides else deepcopy(base_spec)
             risk = RiskConfig.from_spec(spec)
@@ -118,6 +128,7 @@ def run_grid_search(
     }
 
 
+@limits.bounded
 def walk_forward(
     df: pd.DataFrame,
     spec: Dict[str, Any],
@@ -138,13 +149,14 @@ def walk_forward(
     spec = validate_spec(spec)
     n = len(df)
     if n < 50:
-        raise ValueError("Need at least 50 bars for walk-forward")
-    n_windows = max(2, min(n_windows, 8))
+        raise limits.InsufficientData("Need at least 50 bars for walk-forward")
+    n_windows = max(2, limits.bounded_int(n_windows, "n_windows", limits.MAX_FOLDS))
     window_size = n // n_windows
     if window_size < 20:
-        raise ValueError("Windows too small; reduce n_windows or use more data")
+        raise limits.InsufficientData("Windows too small; reduce n_windows or use more data")
 
-    windows: List[Dict[str, Any]] = []
+    candidates = len(expand_grid(param_grid)) if param_grid else 0
+    bounds = []
     for i in range(n_windows - 1):
         if mode == "anchored":
             train_start = 0
@@ -153,10 +165,6 @@ def walk_forward(
             test_end = min(n, test_start + window_size)
         else:
             # rolling: each fold uses a contiguous block, split train/test inside
-            block_start = i * window_size
-            block_end = min(n, (i + 2) * window_size) if i == n_windows - 2 else (i + 2) * window_size
-            # simpler: consecutive non-overlapping OOS with prior train
-            train_len = int(window_size * train_ratio / max(train_ratio, 1e-9))
             # Use: train = bars before test window, test = next window
             test_start = (i + 1) * window_size
             test_end = min(n, (i + 2) * window_size)
@@ -165,7 +173,12 @@ def walk_forward(
 
         if test_end - test_start < 10 or train_end - train_start < 20:
             continue
+        bounds.append((i, train_start, train_end, test_start, test_end))
 
+    limits.check_work(sum((b - a) * (1 + candidates) + (d - c) for _, a, b, c, d in bounds))
+    windows: List[Dict[str, Any]] = []
+    for i, train_start, train_end, test_start, test_end in bounds:
+        limits.remaining()
         train_df = df.iloc[train_start:train_end].reset_index(drop=True)
         test_df = df.iloc[test_start:test_end].reset_index(drop=True)
 
@@ -179,7 +192,7 @@ def walk_forward(
                 initial_capital=initial_capital,
                 commission=commission,
                 objective=objective,
-                max_candidates=30,
+                max_candidates=limits.MAX_GRID,
                 cadence_meta=cadence_meta,
                 request_timeframe=request_timeframe,
             )

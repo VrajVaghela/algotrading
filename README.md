@@ -76,7 +76,17 @@ Studio Paper view also exposes **Data source / Symbol / Provider** selectors. AP
 }
 ```
 
-See `.env.example` and `docs/superpowers/specs/2026-12-10-india-live-marketdata.md`.
+`GET /api/marketdata/ohlcv?provider=yahoo&symbol=INFY&lookback=1500&adjusted=true`
+requests bars, not calendar days. `meta` records provider, price basis, actions, IST coverage,
+shortfall and warnings. `limit` trims only the response (default 500); both counts are capped at
+5,000. Check `flags` and `tradable` before using a bar. `INDIAVIX`, `^INDIAVIX` and `INDIA VIX`
+are data-only aliases.
+
+Yahoo research defaults to adjusted OHLC; use `adjusted=false` for an unadjusted audit.
+Live execution and price-based share previews request unadjusted prices. Broker and CSV
+adjustment history is unknown. Provider data can be revised and current membership can
+introduce survivorship bias. See `.env.example`, the [adapter guide](docs/superpowers/specs/2026-12-10-india-live-marketdata.md)
+and [history contract](docs/superpowers/specs/2026-12-22-market-history.md).
 
 ## Broker execution (paper → live)
 
