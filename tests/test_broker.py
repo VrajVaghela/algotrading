@@ -814,6 +814,94 @@ class TestLivePaperSession(unittest.TestCase):
         finally:
             check.close()
 
+    def _takeover_during_submit(self, late_result):
+        from src.platform.paper import StepLeaseLost
+
+        df = _ohlcv(20, end=_prior_completed())
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+        )
+        sid = session.id
+        uid = self.user.id
+        fresh = _ohlcv(20, end=_completed_end())
+        db_a = get_session()
+        claimed_a = claim_session_for_step(db_a, sid, uid)
+        self.assertIsNotNone(claimed_a)
+        lease_a = claimed_a.step_lease
+        owner_state = {}
+
+        def _submit(**kwargs):
+            if owner_state:
+                return OrderResult(
+                    success=True, broker="kite", order_id="ORD-B", status="open", filled_quantity=0,
+                )
+            ager = get_session()
+            try:
+                row = ager.query(PaperSession).filter_by(id=sid).one()
+                row.updated_at = datetime.utcnow() - timedelta(seconds=120)
+                ager.commit()
+            finally:
+                ager.close()
+            db_b = get_session()
+            try:
+                claimed_b = claim_session_for_step(db_b, sid, uid)
+                self.assertIsNotNone(claimed_b)
+                step_paper_session(
+                    db_b, claimed_b, fresh, exhaust_completes=False, lease=claimed_b.step_lease,
+                )
+                db_b.refresh(claimed_b)
+                owner_state["status"] = claimed_b.status
+                owner_state["pending"] = claimed_b.meta().get("pending_order")
+                owner_state["position"] = claimed_b.position_json
+                owner_state["cash"] = claimed_b.cash
+                owner_state["fills"] = claimed_b.fills_json
+                owner_state["meta"] = claimed_b.meta_json
+            finally:
+                db_b.close()
+            if isinstance(late_result, Exception):
+                raise late_result
+            return late_result
+
+        return db_a, claimed_a, lease_a, fresh, owner_state, _submit, sid
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.reconcile_order")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_lost_lease_ignores_late_timeout_and_mismatch(self, mock_submit, mock_recon, mock_broker):
+        from src.platform.paper import StepLeaseLost
+
+        mock_broker.return_value = MagicMock()
+        mock_recon.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-B", status="open", filled_quantity=0,
+        )
+        cases = [
+            BrokerTimeoutError("late timeout"),
+            OrderResult(
+                success=True, broker="kite", order_id="ORD-A", status="filled",
+                filled_quantity=4, average_price=111.0,
+                raw={"tag": "other-intent", "side": "SELL"},
+            ),
+        ]
+        for late in cases:
+            with self.subTest(late=type(late).__name__ if isinstance(late, Exception) else "mismatch"):
+                db_a, claimed_a, lease_a, fresh, owner_state, submit, sid = self._takeover_during_submit(late)
+                mock_submit.side_effect = submit
+                with self.assertRaises(StepLeaseLost):
+                    step_paper_session(db_a, claimed_a, fresh, exhaust_completes=False, lease=lease_a)
+                db_a.close()
+                check = get_session()
+                try:
+                    row = check.query(PaperSession).filter_by(id=sid).one()
+                    self.assertEqual(row.status, owner_state["status"])
+                    self.assertNotEqual(row.status, "stopped")
+                    self.assertEqual(row.position_json, owner_state["position"])
+                    self.assertEqual(row.cash, owner_state["cash"])
+                    self.assertEqual(row.fills_json, owner_state["fills"])
+                    self.assertEqual(row.meta_json, owner_state["meta"])
+                finally:
+                    check.close()
+
     @patch("src.platform.paper.get_broker")
     @patch("src.platform.paper.submit_and_reconcile")
     def test_rolling_buy_sell_tags_are_unique(self, mock_submit, mock_broker):
@@ -1027,6 +1115,90 @@ class TestBrokerRoutes(unittest.TestCase):
             json={"bars": 1},
         )
         self.assertEqual(resp.status_code, 409)
+
+    @patch("src.platform.routes.load_market_frame")
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_rejected_stop_loss_sell_returns_stopped_session(self, mock_submit, mock_broker, mock_frame):
+        mock_broker.return_value = MagicMock()
+        spec = validate_spec(
+            default_spec(
+                name="RiskBuy",
+                indicators=[{"id": "sma_fast", "type": "sma", "params": {"period": 2}}],
+                entry={"long": "close > 0"},
+                exit={"long": "false"},
+                constraints={"allow_short": False, "stop_loss_pct": 1.0, "session": "NSE"},
+            )
+        )
+        live_meta = {
+            "resolved_source": "live",
+            "symbol": "RELIANCE",
+            "timeframe": "1d",
+            "provider": "yahoo",
+        }
+        start_df = _ohlcv(20, end=_weekday_back(2))
+        entry_df = _ohlcv(20, end=_weekday_back(1))
+        drop_df = _ohlcv(20, end=_completed_end())
+        drop_df.loc[drop_df.index[-1], "close"] = 90.0
+        drop_df.loc[drop_df.index[-1], "low"] = 89.0
+        mock_frame.side_effect = [
+            (start_df, live_meta),
+            (entry_df, live_meta),
+            (drop_df, live_meta),
+        ]
+        mock_submit.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-BUY", status="filled",
+            filled_quantity=2, average_price=109.5,
+        )
+        start = self.client.post(
+            "/api/paper/start",
+            headers=self._auth(),
+            json={
+                "spec": spec,
+                "execution_mode": "live",
+                "confirm_live": True,
+                "data_source": "live",
+                "provider": "yahoo",
+                "symbol": "RELIANCE",
+            },
+        )
+        self.assertEqual(start.status_code, 200, start.get_json())
+        sid = start.get_json()["session"]["id"]
+        entered = self.client.post(
+            f"/api/paper/{sid}/step",
+            headers=self._auth(),
+            json={"bars": 1},
+        )
+        self.assertEqual(entered.status_code, 200, entered.get_json())
+        self.assertIsNotNone(entered.get_json()["session"]["position"])
+        shares = int(entered.get_json()["session"]["position"]["shares"])
+        self.assertGreater(shares, 0)
+
+        mock_submit.return_value = OrderResult(
+            success=False, broker="kite", order_id="ORD-SL", status="rejected",
+            filled_quantity=0, message="insufficient holdings",
+        )
+        rejected = self.client.post(
+            f"/api/paper/{sid}/step",
+            headers=self._auth(),
+            json={"bars": 1},
+        )
+        body = rejected.get_json()
+        self.assertEqual(rejected.status_code, 200, body)
+        self.assertTrue(body["success"])
+        session = body["session"]
+        self.assertEqual(session["status"], "stopped")
+        self.assertEqual(int(session["position"]["shares"]), shares)
+        self.assertTrue(session.get("broker_errors"))
+        self.assertTrue(any(f.get("action") == "BROKER_REJECT" for f in session["fills"]))
+        db = get_session()
+        try:
+            row = db.query(PaperSession).filter_by(id=sid).one()
+            self.assertEqual(row.status, "stopped")
+            self.assertIsNone(row.step_lease)
+            self.assertEqual(int(json.loads(row.position_json)["shares"]), shares)
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":
