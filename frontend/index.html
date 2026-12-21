@@ -114,6 +114,21 @@
                         <p id="scalarStatus" class="muted" role="status"></p>
                         <div class="table-wrap" id="scalarResults"></div>
                     </details>
+                    <details>
+                        <summary>Forecast weights &amp; target</summary>
+                        <p class="muted">Static scenario only. Enter one forecast per correlation row. Capital and price in INR, annual target and daily volatility (sigma) as fractions. Excludes fees.</p>
+                        <label>Scenario (JSON)
+                            <textarea id="targetScenario" rows="7">{
+  "correlations": [[1,0.5],[0.5,1]],
+  "forecasts": [8,12],
+  "account": {"capital":1000000,"annual_target":0.2,
+              "price":100,"sigma":0.01,"position":9500}
+}</textarea>
+                        </label>
+                        <button type="button" class="btn-secondary" id="previewTarget">Explain weights &amp; target</button>
+                        <p id="targetStatus" role="status" class="muted"></p>
+                        <details><summary>Grouping, adjustments and sizing</summary><pre id="targetDetail"></pre></details>
+                    </details>
                 </div>
                 <div class="panel">
                     <h2>Results</h2>
