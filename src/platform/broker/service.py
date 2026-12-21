@@ -5,7 +5,13 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Optional
 
-from .base import BrokerError, OrderRequest, OrderResult
+from .base import (
+    BrokerError,
+    BrokerTimeoutError,
+    OrderRequest,
+    OrderResult,
+    sanitize_broker_message,
+)
 from .factory import (
     choose_broker,
     credentials_present,
@@ -13,6 +19,7 @@ from .factory import (
     get_broker,
     list_brokers,
     live_enabled,
+    require_kill_switch,
 )
 
 
@@ -24,7 +31,6 @@ def broker_status(*, probe: bool = False) -> Dict[str, Any]:
         creds = item["credentials"]
         present = {name: bool(os.environ.get(name)) for name in creds}
         ready = credentials_present(bid)
-        # Angel can be ready with JWT instead of password/TOTP.
         if bid == "angel":
             present["ANGEL_JWT_TOKEN"] = bool(os.environ.get("ANGEL_JWT_TOKEN"))
         row: Dict[str, Any] = {
@@ -34,9 +40,16 @@ def broker_status(*, probe: bool = False) -> Dict[str, Any]:
         }
         if probe and ready and live_enabled():
             try:
-                row["health"] = get_broker(bid).health()
+                health = get_broker(bid).health()
+                if health.get("error"):
+                    health = {**health, "error": sanitize_broker_message(health.get("error"))}
+                row["health"] = health
             except BrokerError as e:
-                row["health"] = {"broker": bid, "ok": False, "error": str(e)}
+                row["health"] = {
+                    "broker": bid,
+                    "ok": False,
+                    "error": sanitize_broker_message(str(e)),
+                }
         rows.append(row)
 
     selected = None
@@ -54,7 +67,8 @@ def broker_status(*, probe: bool = False) -> Dict[str, Any]:
         "paper_is_default": True,
         "hint": (
             "Paper is always safe default. Live needs BROKER_LIVE_ENABLED=1, "
-            "broker credentials in env, and confirm_live=true on session start."
+            "BROKER_LIVE_ALLOWED_USERS, broker credentials in env, and "
+            "confirm_live=true on session start."
         ),
     }
 
@@ -68,6 +82,8 @@ def place_market_order(
     product: str = "CNC",
     tag: Optional[str] = None,
 ) -> OrderResult:
+    """Submit a market order. Kill-switch is enforced at submission time."""
+    require_kill_switch()
     adapter = get_broker(broker)
     return adapter.place_order(
         OrderRequest(
@@ -79,6 +95,89 @@ def place_market_order(
             tag=tag,
         )
     )
+
+
+def reconcile_order(
+    *,
+    broker: Optional[str],
+    order_id: Optional[str] = None,
+    tag: Optional[str] = None,
+) -> OrderResult:
+    """Look up broker order status. Placement ack is not treated as a fill."""
+    adapter = get_broker(broker)
+    result: Optional[OrderResult] = None
+    if order_id:
+        result = adapter.get_order(str(order_id))
+    elif tag:
+        result = adapter.find_order_by_tag(str(tag))
+    if result is None:
+        raise BrokerError("Unable to reconcile broker order (no id/tag match)")
+    if result.message:
+        result.message = sanitize_broker_message(result.message)
+    return result
+
+
+def submit_and_reconcile(
+    *,
+    symbol: str,
+    side: str,
+    quantity: int,
+    broker: Optional[str] = None,
+    product: str = "CNC",
+    tag: Optional[str] = None,
+) -> OrderResult:
+    """
+    Place a market order, then reconcile status.
+
+    On timeout / unknown submission, try tag lookup before raising so retries
+    can recover without sending a second order.
+    """
+    require_kill_switch()
+    try:
+        placed = place_market_order(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            broker=broker,
+            product=product,
+            tag=tag,
+        )
+    except BrokerTimeoutError:
+        recovered = None
+        if tag:
+            try:
+                recovered = reconcile_order(broker=broker, tag=tag)
+            except BrokerError:
+                recovered = None
+        if recovered is not None:
+            return recovered
+        raise
+
+    if not placed.success:
+        if placed.message:
+            placed.message = sanitize_broker_message(placed.message)
+        return placed
+
+    if placed.order_id:
+        try:
+            return reconcile_order(broker=broker or placed.broker, order_id=placed.order_id)
+        except BrokerError:
+            # Ack without a fill yet — return placed/open, caller must not invent a fill.
+            placed.status = placed.status or "open"
+            placed.filled_quantity = placed.filled_quantity or 0
+            return placed
+
+    if tag:
+        try:
+            return reconcile_order(broker=broker or placed.broker, tag=tag)
+        except BrokerError:
+            placed.status = "unknown"
+            placed.filled_quantity = 0
+            return placed
+
+    placed.status = "unknown"
+    placed.filled_quantity = 0
+    return placed
 
 
 def quantity_from_notional(

@@ -23,9 +23,12 @@
 | Layer | Gate |
 |-------|------|
 | Default | `execution_mode=paper` — simulated fills, no broker HTTP |
-| Server | `BROKER_LIVE_ENABLED=1` required for any live session |
+| Server | `BROKER_LIVE_ENABLED=1` required at start, step, and order submission |
+| Broker account | `BROKER_LIVE_ALLOWED_USERS` allow-list (app login is not enough) |
 | Credentials | Kite or Angel env vars present |
-| Session | `execution_mode=live` **and** `confirm_live=true` on `POST /api/paper/start` |
+| Session | `execution_mode=live` **and** JSON boolean `confirm_live: true` |
+| Market data | Live feed only; lookback warms indicators; trade only new completed bars |
+| Orders | Durable intent before submit; reconcile fills; serialize steps |
 
 Reject live starts with a clear error if any gate fails.
 
@@ -48,9 +51,9 @@ Broker reject/error stops the session (`status=stopped`) and records `BROKER_REJ
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET /api/broker/status` | Readiness (no secret values); `?probe=1` optional health |
-| `POST /api/paper/start` | Accepts `execution_mode`, `confirm_live`, `broker` |
-| `POST /api/paper/<id>/step` | Places live orders when session meta is live |
+| `GET /api/broker/status` | Passive readiness (no secret values). `?probe=1` requires auth + allow-list |
+| `POST /api/paper/start` | Accepts `execution_mode`, JSON `confirm_live`, `broker` |
+| `POST /api/paper/<id>/step` | Re-checks kill switch + allow-list; live acts on one fresh completed bar |
 
 ## Configure
 
@@ -60,6 +63,7 @@ export BROKER_EXECUTION_MODE=paper
 
 # Allow live (kill-switch)
 export BROKER_LIVE_ENABLED=1
+export BROKER_LIVE_ALLOWED_USERS=you@example.com
 export BROKER_PROVIDER=auto   # or kite | angel
 
 # Zerodha

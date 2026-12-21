@@ -510,6 +510,15 @@ function syncPaperExecModeUI() {
     $('paperConfirmLiveWrap')?.classList.toggle('hidden', !live);
     $('paperLiveWarning')?.classList.toggle('hidden', !live);
     if (!live && $('paperConfirmLive')) $('paperConfirmLive').checked = false;
+    const source = $('paperDataSource');
+    if (live && source) {
+        source.value = 'live';
+        [...source.options].forEach((opt) => {
+            opt.disabled = opt.value === 'csv';
+        });
+    } else if (source) {
+        [...source.options].forEach((opt) => { opt.disabled = false; });
+    }
 }
 
 function renderBrokerStatus(payload) {
@@ -631,9 +640,9 @@ $('paperStartBtn').addEventListener('click', async () => {
                 spec: applyRiskToSpec(state.currentSpec),
                 initial_capital: 100000,
                 execution_mode: executionMode,
-                confirm_live: confirmLive,
+                confirm_live: confirmLive === true,
                 broker: $('paperBroker')?.value || 'auto',
-                data_source: $('paperDataSource')?.value || 'csv',
+                data_source: executionMode === 'live' ? 'live' : ($('paperDataSource')?.value || 'csv'),
                 symbol: ($('paperSymbol')?.value || 'RELIANCE').trim(),
                 provider: $('paperProvider')?.value || 'auto',
                 timeframe: '1d',

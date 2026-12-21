@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from .base import BrokerAdapter, BrokerError
 
@@ -101,18 +101,66 @@ def get_broker(broker: Optional[str] = None) -> BrokerAdapter:
     raise BrokerError(f"Unknown broker: {bid}")
 
 
+def parse_confirm_live(value: Any) -> bool:
+    """Accept only JSON boolean true. Strings/ints/other truthy values are rejected."""
+    return value is True
+
+
+def allowed_live_users() -> List[str]:
+    raw = (os.environ.get("BROKER_LIVE_ALLOWED_USERS") or "").strip()
+    if not raw:
+        return []
+    return [part.strip().lower() for part in raw.split(",") if part.strip()]
+
+
+def user_authorized_for_live(user: Any) -> bool:
+    """
+    App login is not broker-account authorization.
+
+    Live routing uses the server's shared broker credentials, so the operator
+    must allow-list Studio users via BROKER_LIVE_ALLOWED_USERS (email or user id).
+    Empty allow-list fails closed.
+    """
+    allowed = allowed_live_users()
+    if not allowed or user is None:
+        return False
+    email = str(getattr(user, "email", "") or "").strip().lower()
+    uid = str(getattr(user, "id", "") or "").strip().lower()
+    return email in allowed or uid in allowed
+
+
+def require_kill_switch() -> None:
+    if not live_enabled():
+        raise BrokerError(
+            "Live broker routing is disabled. Set BROKER_LIVE_ENABLED=1 on the server "
+            "and provide broker credentials via env (never hardcode secrets)."
+        )
+
+
+def require_live_user(user: Any) -> None:
+    if not user_authorized_for_live(user):
+        raise BrokerError(
+            "Broker-account authorization required for live trading. "
+            "App sign-in is not enough; the operator must list this user in "
+            "BROKER_LIVE_ALLOWED_USERS."
+        )
+
+
 def require_live_allowed(
     *,
     execution_mode: str,
-    confirm_live: bool,
+    confirm_live: Any,
+    user: Any = None,
+    require_confirm: bool = True,
 ) -> None:
     """
     Enforce safe defaults for live sessions.
 
     Live requires:
       - execution_mode == "live"
-      - confirm_live == True (explicit session opt-in)
-      - BROKER_LIVE_ENABLED truthy
+      - confirm_live is JSON true (when require_confirm)
+      - BROKER_LIVE_ENABLED truthy (re-checked at order submission too)
+      - broker-account authorization for the signed-in user
       - at least one broker with credentials
     """
     mode = (execution_mode or "paper").strip().lower()
@@ -120,14 +168,10 @@ def require_live_allowed(
         return
     if mode != "live":
         raise BrokerError(f"Unknown execution_mode: {execution_mode} (use paper|live)")
-    if not confirm_live:
+    if require_confirm and confirm_live is not True:
         raise BrokerError(
-            "Live execution requires confirm_live=true. Paper is the default."
+            "Live execution requires confirm_live=true (JSON boolean). Paper is the default."
         )
-    if not live_enabled():
-        raise BrokerError(
-            "Live broker routing is disabled. Set BROKER_LIVE_ENABLED=1 on the server "
-            "and provide broker credentials via env (never hardcode secrets)."
-        )
-    # Ensure at least one broker can be resolved.
+    require_kill_switch()
+    require_live_user(user)
     choose_broker()

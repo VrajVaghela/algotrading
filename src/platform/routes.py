@@ -24,13 +24,25 @@ from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validat
 from .dsl_strategy import DSLStrategy
 from .library import builtin_strategies, filter_library, get_builtin
 from .nl import MAX_NL_CHARS, compile_natural_language
-from .broker.base import BrokerError
-from .broker.factory import choose_broker, require_live_allowed
+from .broker.base import BrokerError, sanitize_broker_message
+from .broker.factory import (
+    choose_broker,
+    require_live_allowed,
+    require_live_user,
+    user_authorized_for_live,
+)
 from .broker.service import broker_status
 from .marketdata.base import MarketDataError
 from .marketdata.service import MarketDataRequest, load_market_frame, provider_status
 from .optimize import run_grid_search, walk_forward
-from .paper import session_to_dict, start_paper_session, step_paper_session
+from .paper import (
+    claim_session_for_step,
+    release_session_step,
+    require_live_market,
+    session_to_dict,
+    start_paper_session,
+    step_paper_session,
+)
 from .risk import RiskConfig, merge_risk_into_spec
 from .sanitize import sanitize_text
 
@@ -343,10 +355,27 @@ def api_marketdata_providers():
 
 
 @platform_bp.route("/broker/status", methods=["GET"])
+@with_db
 def api_broker_status():
-    """Paper/live readiness and broker credential presence (no secret values)."""
-    probe = str(request.args.get("probe") or "").lower() in ("1", "true", "yes")
-    return jsonify({"success": True, **broker_status(probe=probe)})
+    """Paper/live readiness and broker credential presence (no secret values).
+
+    Public status is passive. Active broker probes require auth and broker-account
+    authorization so an unauthenticated caller cannot trigger login or see upstream errors.
+    """
+    from .auth import get_bearer_user
+
+    g.user = get_bearer_user(g.db)
+    want_probe = str(request.args.get("probe") or "").lower() in ("1", "true", "yes")
+    if want_probe:
+        if not g.user:
+            return jsonify({"success": False, "error": "Authentication required for broker probe"}), 401
+        if not user_authorized_for_live(g.user):
+            return jsonify({"success": False, "error": "Broker-account authorization required for probe"}), 403
+    try:
+        payload = broker_status(probe=want_probe)
+    except BrokerError as e:
+        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
+    return jsonify({"success": True, **payload})
 
 
 @platform_bp.route("/marketdata/ohlcv", methods=["GET", "POST"])
@@ -430,14 +459,19 @@ def api_backtest_dsl():
 def api_paper_start():
     data = request.json or {}
     execution_mode = str(data.get("execution_mode") or "paper").strip().lower()
-    confirm_live = bool(data.get("confirm_live"))
     broker_req = data.get("broker") or data.get("broker_provider")
     try:
-        require_live_allowed(execution_mode=execution_mode, confirm_live=confirm_live)
+        require_live_allowed(
+            execution_mode=execution_mode,
+            confirm_live=data.get("confirm_live"),
+            user=g.user,
+        )
         spec = _resolve_spec(g.db, data, g.user)
         df, market_meta = _load_frame_for_request(data, spec=spec)
+        if execution_mode == "live":
+            require_live_market(market_meta or {})
     except (ValueError, DSLValidationError, KeyError, MarketDataError, BrokerError) as e:
-        return jsonify({"success": False, "error": str(e)}), 400
+        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
 
     market_meta = dict(market_meta or {})
     market_meta["execution_mode"] = "live" if execution_mode == "live" else "paper"
@@ -445,25 +479,29 @@ def api_paper_start():
         try:
             resolved_broker = choose_broker(broker_req)
         except BrokerError as e:
-            return jsonify({"success": False, "error": str(e)}), 400
+            return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
         market_meta["broker"] = resolved_broker
         market_meta["resolved_broker"] = resolved_broker
         market_meta["broker_product"] = str(data.get("broker_product") or "CNC").upper()
         market_meta["confirm_live"] = True
+        market_meta["authorized_user_id"] = g.user.id
     else:
         market_meta["broker"] = None
         market_meta["resolved_broker"] = None
 
-    session = start_paper_session(
-        g.db,
-        user_id=g.user.id,
-        df=df,
-        spec=spec,
-        strategy_id=data.get("strategy_id"),
-        initial_capital=float(data.get("initial_capital", 100000)),
-        commission=float(data.get("commission", 0.001)),
-        market_meta=market_meta,
-    )
+    try:
+        session = start_paper_session(
+            g.db,
+            user_id=g.user.id,
+            df=df,
+            spec=spec,
+            strategy_id=data.get("strategy_id"),
+            initial_capital=float(data.get("initial_capital", 100000)),
+            commission=float(data.get("commission", 0.001)),
+            market_meta=market_meta,
+        )
+    except BrokerError as e:
+        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
     return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(df))})
 
 
@@ -479,22 +517,49 @@ def api_paper_step(session_id: int):
         return jsonify({"success": False, "error": "Session not found"}), 404
     data = request.json or {}
     bars = max(1, min(int(data.get("bars", 1)), MAX_PAPER_BARS_PER_STEP))
+    meta = session.meta() if hasattr(session, "meta") else {}
+    live_exec = str(meta.get("execution_mode") or "paper").lower() == "live"
+    if live_exec:
+        try:
+            require_live_allowed(
+                execution_mode="live",
+                confirm_live=True,
+                user=g.user,
+                require_confirm=False,
+            )
+            require_live_user(g.user)
+        except BrokerError as e:
+            return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
+
+    claimed = claim_session_for_step(g.db, session_id, g.user.id)
+    if claimed is None:
+        current = (
+            g.db.query(PaperSession)
+            .filter_by(id=session_id, user_id=g.user.id)
+            .first()
+        )
+        if current and current.status == "stepping":
+            return jsonify({"success": False, "error": "Session step already in progress"}), 409
+        return jsonify({"success": False, "error": "Session is not active"}), 400
+    session = claimed
     try:
         df, market_meta = _frame_for_session(session)
-        # Persist refreshed live meta (bar count may grow as new candles arrive).
         merged = {**(session.meta() if hasattr(session, "meta") else {}), **market_meta}
         session.meta_json = json.dumps(merged)
-        live = market_meta.get("resolved_source") == "live"
+        if live_exec:
+            require_live_market(merged)
+        live_feed = market_meta.get("resolved_source") == "live"
         payload = step_paper_session(
             g.db,
             session,
             df,
-            bars=bars,
-            exhaust_completes=not live,
+            bars=1 if live_exec else bars,
+            exhaust_completes=not live_feed,
         )
         return jsonify({"success": True, "session": payload})
     except (ValueError, MarketDataError, BrokerError) as e:
-        return jsonify({"success": False, "error": str(e)}), 400
+        release_session_step(g.db, session)
+        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
 
 
 @platform_bp.route("/paper/<int:session_id>", methods=["GET"])

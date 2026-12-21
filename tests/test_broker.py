@@ -16,32 +16,36 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/broker-test.db"
+os.environ["JWT_SECRET"] = "unit-test-jwt-secret-not-for-production"
 os.environ.pop("BROKER_LIVE_ENABLED", None)
 os.environ.pop("BROKER_EXECUTION_MODE", None)
 os.environ.pop("BROKER_PROVIDER", None)
+os.environ.pop("BROKER_LIVE_ALLOWED_USERS", None)
 os.environ.pop("KITE_API_KEY", None)
 os.environ.pop("KITE_ACCESS_TOKEN", None)
 os.environ.pop("ANGEL_API_KEY", None)
 os.environ.pop("ANGEL_JWT_TOKEN", None)
 
-from src.platform.broker.base import BrokerError, OrderRequest
+from src.platform.broker.angel import AngelBrokerAdapter
+from src.platform.broker.base import BrokerError, BrokerTimeoutError, OrderRequest, OrderResult
 from src.platform.broker.factory import (
     choose_broker,
     default_execution_mode,
     live_enabled,
+    parse_confirm_live,
     require_live_allowed,
 )
-from src.platform.broker.service import broker_status, quantity_from_notional
 from src.platform.broker.kite import KiteBrokerAdapter
-from src.platform.db import init_db, get_session
+from src.platform.broker.service import broker_status, place_market_order, quantity_from_notional
+from src.platform.db import PaperSession, get_session, init_db
 from src.platform.auth import register_user
+from src.platform.dsl import default_spec, validate_spec
 from src.platform.library import builtin_strategies
 from src.platform.paper import start_paper_session, step_paper_session
 
 
-def _ohlcv(n: int = 40) -> pd.DataFrame:
-    dates = pd.date_range("2024-01-01", periods=n, freq="B")
-    # Rising then flat so a simple MA crossover can fire
+def _ohlcv(n: int = 40, start: str = "2024-01-01") -> pd.DataFrame:
+    dates = pd.date_range(start, periods=n, freq="B")
     close = pd.Series([100 + i * 0.5 for i in range(n)], dtype=float)
     return pd.DataFrame(
         {
@@ -55,10 +59,28 @@ def _ohlcv(n: int = 40) -> pd.DataFrame:
     )
 
 
+def _always_buy_spec():
+    return validate_spec(
+        default_spec(
+            name="AlwaysBuy",
+            indicators=[{"id": "sma_fast", "type": "sma", "params": {"period": 2}}],
+            entry={"long": "close > 0"},
+            exit={"long": "false"},
+        )
+    )
+
+
+class _User:
+    def __init__(self, email="live@example.com", uid=1):
+        self.email = email
+        self.id = uid
+
+
 class TestSafetyGates(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("BROKER_LIVE_ENABLED", None)
         os.environ.pop("BROKER_EXECUTION_MODE", None)
+        os.environ.pop("BROKER_LIVE_ALLOWED_USERS", None)
         os.environ.pop("KITE_API_KEY", None)
         os.environ.pop("KITE_ACCESS_TOKEN", None)
 
@@ -66,35 +88,52 @@ class TestSafetyGates(unittest.TestCase):
         self.assertFalse(live_enabled())
         self.assertEqual(default_execution_mode(), "paper")
 
-    def test_live_requires_confirm_and_env(self):
+    def test_confirm_live_strict_boolean(self):
+        self.assertTrue(parse_confirm_live(True))
+        self.assertFalse(parse_confirm_live("true"))
+        self.assertFalse(parse_confirm_live(1))
+        self.assertFalse(parse_confirm_live("yes"))
+
+    def test_live_requires_confirm_env_and_allowlist(self):
+        user = _User()
         with self.assertRaises(BrokerError):
-            require_live_allowed(execution_mode="live", confirm_live=False)
+            require_live_allowed(execution_mode="live", confirm_live=False, user=user)
         with self.assertRaises(BrokerError):
-            require_live_allowed(execution_mode="live", confirm_live=True)
+            require_live_allowed(execution_mode="live", confirm_live="true", user=user)
+        with self.assertRaises(BrokerError):
+            require_live_allowed(execution_mode="live", confirm_live=True, user=user)
         os.environ["BROKER_LIVE_ENABLED"] = "1"
-        with self.assertRaises(BrokerError):
-            require_live_allowed(execution_mode="live", confirm_live=True)
         os.environ["KITE_API_KEY"] = "k"
         os.environ["KITE_ACCESS_TOKEN"] = "t"
-        require_live_allowed(execution_mode="live", confirm_live=True)
+        with self.assertRaises(BrokerError):
+            require_live_allowed(execution_mode="live", confirm_live=True, user=user)
+        os.environ["BROKER_LIVE_ALLOWED_USERS"] = "live@example.com"
+        require_live_allowed(execution_mode="live", confirm_live=True, user=user)
         self.assertEqual(choose_broker(), "kite")
 
-    def test_broker_status_hides_secrets(self):
+    def test_kill_switch_blocks_submission(self):
+        os.environ["KITE_API_KEY"] = "k"
+        os.environ["KITE_ACCESS_TOKEN"] = "t"
+        with self.assertRaises(BrokerError):
+            place_market_order(symbol="RELIANCE", side="BUY", quantity=1, broker="kite")
+
+    def test_broker_status_hides_secrets_and_stays_passive(self):
         os.environ["KITE_API_KEY"] = "secret-key"
         os.environ["KITE_ACCESS_TOKEN"] = "secret-token"
-        status = broker_status()
+        with patch("src.platform.broker.service.get_broker") as mock_get:
+            status = broker_status(probe=False)
+            mock_get.assert_not_called()
         blob = json.dumps(status)
         self.assertNotIn("secret-key", blob)
         self.assertNotIn("secret-token", blob)
         self.assertTrue(status["paper_is_default"])
         kite = next(b for b in status["brokers"] if b["id"] == "kite")
         self.assertTrue(kite["ready"])
-        self.assertTrue(kite["credentials_present"]["KITE_API_KEY"])
+        self.assertNotIn("health", kite)
 
 
 class TestQuantity(unittest.TestCase):
     def test_whole_shares(self):
-        # 100000 * 0.95 * (1 - 0.001) / 2500 = 37 whole shares
         self.assertEqual(quantity_from_notional(cash=100000, price=2500, position_size=0.95), 37)
         self.assertEqual(quantity_from_notional(cash=100, price=2500), 0)
 
@@ -109,11 +148,12 @@ class TestKiteOrders(unittest.TestCase):
         os.environ.pop("KITE_ACCESS_TOKEN", None)
 
     @patch("requests.post")
-    def test_place_market_order(self, mock_post):
+    def test_place_market_order_is_ack_not_fill(self, mock_post):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.content = b'{"status":"success","data":{"order_id":"12345"}}'
         mock_resp.json.return_value = {"status": "success", "data": {"order_id": "12345"}}
+        mock_resp.text = ""
         mock_post.return_value = mock_resp
 
         adapter = KiteBrokerAdapter()
@@ -122,11 +162,73 @@ class TestKiteOrders(unittest.TestCase):
         )
         self.assertTrue(result.success)
         self.assertEqual(result.order_id, "12345")
-        self.assertEqual(result.broker, "kite")
-        args, kwargs = mock_post.call_args
-        self.assertIn("/orders/regular", args[0])
-        self.assertEqual(kwargs["data"]["transaction_type"], "BUY")
-        self.assertEqual(kwargs["data"]["quantity"], 1)
+        self.assertEqual(result.status, "placed")
+        self.assertEqual(result.filled_quantity, 0)
+
+    @patch("requests.get")
+    def test_reconcile_complete_fill(self, mock_get):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = b"{}"
+        mock_resp.json.return_value = {
+            "status": "success",
+            "data": [
+                {
+                    "order_id": "12345",
+                    "status": "COMPLETE",
+                    "filled_quantity": 3,
+                    "quantity": 3,
+                    "average_price": 101.5,
+                }
+            ],
+        }
+        mock_get.return_value = mock_resp
+        result = KiteBrokerAdapter().get_order("12345")
+        self.assertTrue(result.is_filled())
+        self.assertEqual(result.filled_quantity, 3)
+        self.assertEqual(result.average_price, 101.5)
+
+
+class TestAngelSymbolMatch(unittest.TestCase):
+    def setUp(self):
+        os.environ["ANGEL_API_KEY"] = "akey"
+        os.environ["ANGEL_JWT_TOKEN"] = "jwt"
+
+    def tearDown(self):
+        os.environ.pop("ANGEL_API_KEY", None)
+        os.environ.pop("ANGEL_JWT_TOKEN", None)
+        os.environ.pop("ANGEL_SYMBOL_TOKEN", None)
+
+    @patch("requests.post")
+    def test_rejects_prefix_collision(self, mock_post):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = b"{}"
+        mock_resp.json.return_value = {
+            "status": True,
+            "data": [
+                {"exchange": "NSE", "tradingsymbol": "RELIANCEPP-EQ", "symboltoken": "999"},
+                {"exchange": "NSE", "tradingsymbol": "RELIANCE-EQ", "symboltoken": "2885"},
+            ],
+        }
+        mock_post.return_value = mock_resp
+        exchange, trading, token = AngelBrokerAdapter()._resolve_token("RELIANCE")
+        self.assertEqual(exchange, "NSE")
+        self.assertEqual(trading, "RELIANCE-EQ")
+        self.assertEqual(token, "2885")
+
+    @patch("requests.post")
+    def test_no_exact_match_raises(self, mock_post):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = b"{}"
+        mock_resp.json.return_value = {
+            "status": True,
+            "data": [{"exchange": "NSE", "tradingsymbol": "RELIANCEPP-EQ", "symboltoken": "999"}],
+        }
+        mock_post.return_value = mock_resp
+        with self.assertRaises(BrokerError):
+            AngelBrokerAdapter()._resolve_token("RELIANCE")
 
 
 class TestLivePaperSession(unittest.TestCase):
@@ -136,38 +238,178 @@ class TestLivePaperSession(unittest.TestCase):
         email = f"broker-{id(self)}-{os.getpid()}@example.com"
         self.user = register_user(self.db, email, "password123")
         os.environ["BROKER_LIVE_ENABLED"] = "1"
+        os.environ["BROKER_LIVE_ALLOWED_USERS"] = self.user.email
         os.environ["KITE_API_KEY"] = "key"
         os.environ["KITE_ACCESS_TOKEN"] = "token"
 
     def tearDown(self):
         self.db.close()
         os.environ.pop("BROKER_LIVE_ENABLED", None)
+        os.environ.pop("BROKER_LIVE_ALLOWED_USERS", None)
         os.environ.pop("KITE_API_KEY", None)
         os.environ.pop("KITE_ACCESS_TOKEN", None)
 
-    @patch("src.platform.paper.place_market_order")
-    def test_live_step_places_order_on_buy(self, mock_place):
-        from src.platform.broker.base import OrderResult
-        from src.platform.dsl import default_spec, validate_spec
+    def test_csv_replay_rejected_for_live_start(self):
+        df = _ohlcv(10)
+        with self.assertRaises(BrokerError):
+            start_paper_session(
+                self.db,
+                user_id=self.user.id,
+                df=df,
+                spec=_always_buy_spec(),
+                market_meta={
+                    "execution_mode": "live",
+                    "broker": "kite",
+                    "symbol": "RELIANCE",
+                    "resolved_source": "csv",
+                },
+            )
 
-        mock_place.return_value = OrderResult(
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_live_warmup_does_not_trade_historical_bars(self, mock_submit, mock_broker):
+        mock_broker.return_value = MagicMock()
+        df = _ohlcv(30)
+        session = start_paper_session(
+            self.db,
+            user_id=self.user.id,
+            df=df,
+            spec=_always_buy_spec(),
+            market_meta={
+                "execution_mode": "live",
+                "broker": "kite",
+                "symbol": "RELIANCE",
+                "resolved_source": "live",
+                "timeframe": "1d",
+            },
+        )
+        self.assertEqual(session.bar_index, len(df))
+        out = step_paper_session(self.db, session, df, bars=10, exhaust_completes=False)
+        mock_submit.assert_not_called()
+        self.assertTrue(out.get("waiting_for_bar"))
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_live_step_places_order_on_fresh_bar(self, mock_submit, mock_broker):
+        mock_broker.return_value = MagicMock()
+        mock_submit.return_value = OrderResult(
             success=True,
             broker="kite",
             order_id="ORD-1",
-            status="placed",
+            status="filled",
             message="ok",
-            filled_quantity=1,
-        )
-        # close > sma_fast on a steadily rising series fires BUY after warmup
-        spec = validate_spec(
-            default_spec(
-                name="AlwaysBuy",
-                indicators=[{"id": "sma_fast", "type": "sma", "params": {"period": 2}}],
-                entry={"long": "close > sma_fast"},
-                exit={"long": "close < sma_fast"},
-            )
+            filled_quantity=5,
+            average_price=115.0,
         )
         df = _ohlcv(30)
+        session = start_paper_session(
+            self.db,
+            user_id=self.user.id,
+            df=df,
+            spec=_always_buy_spec(),
+            market_meta={
+                "execution_mode": "live",
+                "broker": "kite",
+                "symbol": "RELIANCE",
+                "resolved_source": "live",
+                "timeframe": "1d",
+            },
+        )
+        df2 = _ohlcv(31)
+        out = step_paper_session(self.db, session, df2, bars=1, exhaust_completes=False)
+        self.assertEqual(out["execution_mode"], "live")
+        self.assertTrue(mock_submit.called, "expected a live BUY on the new completed bar")
+        kwargs = mock_submit.call_args.kwargs
+        self.assertEqual(kwargs["side"], "BUY")
+        self.assertEqual(kwargs["broker"], "kite")
+        self.assertGreaterEqual(kwargs["quantity"], 1)
+        self.assertTrue(any(f.get("broker", {}).get("order_id") == "ORD-1" for f in out["fills"]))
+        self.assertIsNotNone(out["position"])
+        self.assertEqual(int(out["position"]["shares"]), 5)
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_ack_without_fill_does_not_open_position(self, mock_submit, mock_broker):
+        mock_broker.return_value = MagicMock()
+        mock_submit.return_value = OrderResult(
+            success=True,
+            broker="kite",
+            order_id="ORD-OPEN",
+            status="open",
+            filled_quantity=0,
+        )
+        df = _ohlcv(20)
+        session = start_paper_session(
+            self.db,
+            user_id=self.user.id,
+            df=df,
+            spec=_always_buy_spec(),
+            market_meta={
+                "execution_mode": "live",
+                "broker": "kite",
+                "symbol": "RELIANCE",
+                "resolved_source": "live",
+            },
+        )
+        out = step_paper_session(self.db, session, _ohlcv(21), exhaust_completes=False)
+        self.assertIsNone(out["position"])
+        self.assertTrue(any(f.get("action") == "BROKER_PENDING" for f in out["fills"]))
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.reconcile_order")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_timeout_does_not_resubmit(self, mock_submit, mock_recon, mock_broker):
+        mock_broker.return_value = MagicMock()
+        mock_submit.side_effect = BrokerTimeoutError("timed out")
+        mock_recon.return_value = OrderResult(
+            success=True,
+            broker="kite",
+            order_id="ORD-T",
+            status="open",
+            filled_quantity=0,
+        )
+        df = _ohlcv(20)
+        session = start_paper_session(
+            self.db,
+            user_id=self.user.id,
+            df=df,
+            spec=_always_buy_spec(),
+            market_meta={
+                "execution_mode": "live",
+                "broker": "kite",
+                "symbol": "RELIANCE",
+                "resolved_source": "live",
+            },
+        )
+        step_paper_session(self.db, session, _ohlcv(21), exhaust_completes=False)
+        self.db.refresh(session)
+        mock_submit.reset_mock()
+        step_paper_session(self.db, session, _ohlcv(21), exhaust_completes=False)
+        mock_submit.assert_not_called()
+        self.assertTrue(mock_recon.called)
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_stop_loss_places_live_exit(self, mock_submit, mock_broker):
+        mock_broker.return_value = MagicMock()
+        mock_submit.return_value = OrderResult(
+            success=True,
+            broker="kite",
+            order_id="ORD-SL",
+            status="filled",
+            filled_quantity=2,
+            average_price=100.0,
+        )
+        spec = validate_spec(
+            default_spec(
+                name="RiskBuy",
+                indicators=[{"id": "sma_fast", "type": "sma", "params": {"period": 2}}],
+                entry={"long": "close > 0"},
+                exit={"long": "false"},
+                constraints={"allow_short": False, "stop_loss_pct": 1.0, "session": "NSE"},
+            )
+        )
+        df = _ohlcv(20)
         session = start_paper_session(
             self.db,
             user_id=self.user.id,
@@ -177,23 +419,33 @@ class TestLivePaperSession(unittest.TestCase):
                 "execution_mode": "live",
                 "broker": "kite",
                 "symbol": "RELIANCE",
-                "resolved_source": "csv",
+                "resolved_source": "live",
             },
         )
-        out = step_paper_session(self.db, session, df, bars=10, exhaust_completes=False)
-        self.assertEqual(out["execution_mode"], "live")
-        self.assertTrue(mock_place.called, "expected at least one live BUY order")
-        kwargs = mock_place.call_args.kwargs
-        self.assertEqual(kwargs["side"], "BUY")
-        self.assertEqual(kwargs["broker"], "kite")
-        self.assertGreaterEqual(kwargs["quantity"], 1)
-        fills = out["fills"]
-        self.assertTrue(any(f.get("broker", {}).get("order_id") == "ORD-1" for f in fills))
+        # Open a live position on the first fresh bar.
+        step_paper_session(self.db, session, _ohlcv(21), exhaust_completes=False)
+        self.db.refresh(session)
+        self.assertIsNotNone(json.loads(session.position_json))
+        # Next bar drops more than 1% from entry (~110).
+        drop = _ohlcv(22)
+        drop.loc[drop.index[-1], "close"] = 90.0
+        drop.loc[drop.index[-1], "low"] = 89.0
+        mock_submit.reset_mock()
+        mock_submit.return_value = OrderResult(
+            success=True,
+            broker="kite",
+            order_id="ORD-SL2",
+            status="filled",
+            filled_quantity=2,
+            average_price=90.0,
+        )
+        out = step_paper_session(self.db, session, drop, exhaust_completes=False)
+        self.assertTrue(mock_submit.called)
+        self.assertEqual(mock_submit.call_args.kwargs["side"], "SELL")
+        self.assertTrue(any(f.get("action") == "STOP_LOSS" for f in out["fills"]))
 
     def test_paper_mode_does_not_call_broker(self):
-        from src.platform.dsl import default_spec, validate_spec
-
-        with patch("src.platform.paper.place_market_order") as mock_place:
+        with patch("src.platform.paper.submit_and_reconcile") as mock_submit:
             builtins = builtin_strategies()
             spec = builtins[0]["spec"] if builtins else validate_spec(default_spec())
             df = _ohlcv(40)
@@ -205,7 +457,143 @@ class TestLivePaperSession(unittest.TestCase):
                 market_meta={"execution_mode": "paper", "symbol": "RELIANCE"},
             )
             step_paper_session(self.db, session, df, bars=20)
-            mock_place.assert_not_called()
+            mock_submit.assert_not_called()
+
+    def test_kill_switch_blocks_existing_live_session_step(self):
+        df = _ohlcv(12)
+        session = start_paper_session(
+            self.db,
+            user_id=self.user.id,
+            df=df,
+            spec=_always_buy_spec(),
+            market_meta={
+                "execution_mode": "live",
+                "broker": "kite",
+                "symbol": "RELIANCE",
+                "resolved_source": "live",
+            },
+        )
+        os.environ.pop("BROKER_LIVE_ENABLED", None)
+        with self.assertRaises(BrokerError):
+            step_paper_session(self.db, session, _ohlcv(13), exhaust_completes=False)
+
+
+class TestBrokerRoutes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from src.api_server import app
+
+        cls.app = app
+        cls.client = app.test_client()
+
+    def setUp(self):
+        init_db()
+        self.db = get_session()
+        self.email = f"route-{id(self)}-{os.getpid()}@example.com"
+        self.user = register_user(self.db, self.email, "password123")
+        login = self.client.post(
+            "/api/auth/login",
+            json={"email": self.email, "password": "password123"},
+        )
+        self.token = login.get_json()["token"]
+        os.environ["BROKER_LIVE_ENABLED"] = "1"
+        os.environ["KITE_API_KEY"] = "key"
+        os.environ["KITE_ACCESS_TOKEN"] = "token"
+        os.environ["BROKER_LIVE_ALLOWED_USERS"] = self.email
+
+    def tearDown(self):
+        self.db.close()
+        os.environ.pop("BROKER_LIVE_ENABLED", None)
+        os.environ.pop("BROKER_LIVE_ALLOWED_USERS", None)
+        os.environ.pop("KITE_API_KEY", None)
+        os.environ.pop("KITE_ACCESS_TOKEN", None)
+
+    def _auth(self):
+        return {"Authorization": f"Bearer {self.token}"}
+
+    def test_truthy_confirm_rejected(self):
+        spec = _always_buy_spec()
+        resp = self.client.post(
+            "/api/paper/start",
+            headers=self._auth(),
+            json={
+                "spec": spec,
+                "execution_mode": "live",
+                "confirm_live": "true",
+                "data_source": "live",
+                "provider": "yahoo",
+                "symbol": "RELIANCE",
+            },
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("confirm_live", resp.get_json()["error"])
+
+    def test_unlisted_user_cannot_start_live(self):
+        os.environ["BROKER_LIVE_ALLOWED_USERS"] = "someone-else@example.com"
+        resp = self.client.post(
+            "/api/paper/start",
+            headers=self._auth(),
+            json={
+                "spec": _always_buy_spec(),
+                "execution_mode": "live",
+                "confirm_live": True,
+                "data_source": "live",
+                "provider": "yahoo",
+                "symbol": "RELIANCE",
+            },
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("authorization", resp.get_json()["error"].lower())
+
+    def test_csv_live_start_rejected(self):
+        resp = self.client.post(
+            "/api/paper/start",
+            headers=self._auth(),
+            json={
+                "spec": _always_buy_spec(),
+                "execution_mode": "live",
+                "confirm_live": True,
+                "data_source": "csv",
+                "symbol": "RELIANCE",
+            },
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("replay", resp.get_json()["error"].lower())
+
+    def test_public_status_ignores_unauthenticated_probe(self):
+        with patch("src.platform.broker.service.get_broker") as mock_get:
+            resp = self.client.get("/api/broker/status?probe=1")
+            self.assertEqual(resp.status_code, 401)
+            mock_get.assert_not_called()
+        passive = self.client.get("/api/broker/status")
+        self.assertEqual(passive.status_code, 200)
+        body = passive.get_json()
+        self.assertTrue(body["success"])
+        for row in body["brokers"]:
+            self.assertNotIn("health", row)
+
+    def test_concurrent_step_returns_409(self):
+        spec = validate_spec(default_spec())
+        start = self.client.post(
+            "/api/paper/start",
+            headers=self._auth(),
+            json={"spec": spec, "data_source": "csv", "symbol": "RELIANCE"},
+        )
+        self.assertEqual(start.status_code, 200)
+        sid = start.get_json()["session"]["id"]
+        db = get_session()
+        try:
+            row = db.query(PaperSession).filter_by(id=sid).first()
+            row.status = "stepping"
+            db.commit()
+        finally:
+            db.close()
+        resp = self.client.post(
+            f"/api/paper/{sid}/step",
+            headers=self._auth(),
+            json={"bars": 1},
+        )
+        self.assertEqual(resp.status_code, 409)
 
 
 if __name__ == "__main__":

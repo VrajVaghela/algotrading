@@ -6,7 +6,31 @@ import os
 from typing import Dict, Optional
 
 from ..marketdata.symbols import to_kite_instrument
-from .base import BrokerAdapter, BrokerError, OrderRequest, OrderResult
+from .base import (
+    BrokerAdapter,
+    BrokerError,
+    BrokerTimeoutError,
+    OrderRequest,
+    OrderResult,
+    sanitize_broker_message,
+)
+
+_KITE_FILLED = {"COMPLETE"}
+_KITE_REJECTED = {"REJECTED"}
+_KITE_CANCELLED = {"CANCELLED"}
+
+
+def _map_kite_status(raw: str, filled: int, qty: int) -> str:
+    status = (raw or "").strip().upper()
+    if status in _KITE_FILLED and filled > 0:
+        return "filled" if filled >= qty or qty <= 0 else "partial"
+    if status in _KITE_REJECTED:
+        return "rejected"
+    if status in _KITE_CANCELLED:
+        return "cancelled" if filled <= 0 else "partial"
+    if filled > 0:
+        return "partial"
+    return "open"
 
 
 class KiteBrokerAdapter(BrokerAdapter):
@@ -51,6 +75,22 @@ class KiteBrokerAdapter(BrokerAdapter):
             return "MIS"
         return "CNC"
 
+    def _result_from_row(self, row: dict, fallback_qty: int = 0) -> OrderResult:
+        filled = int(row.get("filled_quantity") or 0)
+        qty = int(row.get("quantity") or fallback_qty or 0)
+        avg = row.get("average_price")
+        status = _map_kite_status(str(row.get("status") or ""), filled, qty)
+        return OrderResult(
+            success=status not in ("rejected",),
+            broker=self.name,
+            order_id=str(row.get("order_id") or "") or None,
+            status=status,
+            message=sanitize_broker_message(row.get("status_message") or row.get("status")),
+            filled_quantity=filled,
+            average_price=float(avg) if avg not in (None, "") else None,
+            raw={"status": row.get("status"), "order_id": row.get("order_id")},
+        )
+
     def place_order(self, request: OrderRequest) -> OrderResult:
         try:
             import requests
@@ -79,38 +119,85 @@ class KiteBrokerAdapter(BrokerAdapter):
         if data["order_type"] != "MARKET" and request.price is not None:
             data["price"] = float(request.price)
 
-        resp = requests.post(
-            f"{self.BASE}/orders/regular",
-            headers=self._headers(),
-            data=data,
-            timeout=30,
-        )
+        try:
+            resp = requests.post(
+                f"{self.BASE}/orders/regular",
+                headers=self._headers(),
+                data=data,
+                timeout=30,
+            )
+        except requests.Timeout as e:
+            raise BrokerTimeoutError("Kite order submission timed out") from e
+        except requests.RequestException as e:
+            raise BrokerTimeoutError("Kite order submission failed with a network error") from e
+
         payload = resp.json() if resp.content else {}
         if resp.status_code >= 400 or payload.get("status") == "error":
-            msg = payload.get("message") or resp.text[:200] or f"HTTP {resp.status_code}"
+            msg = payload.get("message") or f"HTTP {resp.status_code}"
             return OrderResult(
                 success=False,
                 broker=self.name,
-                message=msg,
+                message=sanitize_broker_message(msg),
                 status="rejected",
-                raw={"http_status": resp.status_code, "body": payload},
+                filled_quantity=0,
+                raw={"http_status": resp.status_code},
             )
         order_id = str((payload.get("data") or {}).get("order_id") or "")
+        # Placement acknowledgment is not a fill — caller must reconcile.
         return OrderResult(
             success=True,
             broker=self.name,
             order_id=order_id or None,
             status="placed",
-            message=payload.get("message") or "Order placed",
-            filled_quantity=qty if data["order_type"] == "MARKET" else None,
-            raw=payload if isinstance(payload, dict) else {},
+            message="Order placed",
+            filled_quantity=0,
+            average_price=None,
+            raw={"order_id": order_id},
         )
+
+    def get_order(self, order_id: str) -> OrderResult:
+        try:
+            import requests
+        except ImportError as e:  # pragma: no cover
+            raise BrokerError("requests is required for the Kite broker") from e
+        try:
+            resp = requests.get(
+                f"{self.BASE}/orders/{order_id}",
+                headers=self._headers(),
+                timeout=15,
+            )
+        except requests.RequestException as e:
+            raise BrokerError("Kite order status lookup failed") from e
+        payload = resp.json() if resp.content else {}
+        if resp.status_code >= 400 or payload.get("status") == "error":
+            raise BrokerError(sanitize_broker_message(payload.get("message") or "Kite order lookup failed"))
+        rows = payload.get("data") or []
+        if not rows:
+            raise BrokerError("Kite order not found")
+        return self._result_from_row(rows[-1] if isinstance(rows, list) else rows)
+
+    def find_order_by_tag(self, tag: str) -> Optional[OrderResult]:
+        try:
+            import requests
+        except ImportError as e:  # pragma: no cover
+            raise BrokerError("requests is required for the Kite broker") from e
+        try:
+            resp = requests.get(f"{self.BASE}/orders", headers=self._headers(), timeout=15)
+        except requests.RequestException as e:
+            raise BrokerError("Kite order book lookup failed") from e
+        payload = resp.json() if resp.content else {}
+        rows = payload.get("data") or []
+        tag_s = str(tag)
+        matches = [r for r in rows if str(r.get("tag") or "") == tag_s]
+        if not matches:
+            return None
+        return self._result_from_row(matches[-1])
 
     def health(self) -> dict:
         try:
             import requests
         except ImportError as e:  # pragma: no cover
-            return {"broker": self.name, "ok": False, "error": str(e), "supports_live": True}
+            return {"broker": self.name, "ok": False, "error": "requests unavailable", "supports_live": True}
         try:
             resp = requests.get(
                 f"{self.BASE}/user/profile",
@@ -122,9 +209,14 @@ class KiteBrokerAdapter(BrokerAdapter):
                 return {
                     "broker": self.name,
                     "ok": False,
-                    "error": payload.get("message") or f"HTTP {resp.status_code}",
+                    "error": sanitize_broker_message(payload.get("message") or f"HTTP {resp.status_code}"),
                     "supports_live": True,
                 }
             return {"broker": self.name, "ok": True, "supports_live": True}
-        except Exception as e:  # pragma: no cover
-            return {"broker": self.name, "ok": False, "error": str(e), "supports_live": True}
+        except Exception:
+            return {
+                "broker": self.name,
+                "ok": False,
+                "error": "Kite health check failed",
+                "supports_live": True,
+            }
