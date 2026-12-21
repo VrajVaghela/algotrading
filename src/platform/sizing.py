@@ -58,6 +58,12 @@ def atr_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
     return ti.atr(high, low, df["close"], period=period)
 
 
+_INTRADAY_TIMEFRAMES = {
+    "1s", "1m", "2m", "3m", "5m", "10m", "15m", "30m", "60m", "1h", "2h", "4h",
+}
+_DAILY_TIMEFRAMES = {"1d", "d", "1w", "1wk", "1mo"}
+
+
 def is_intraday_frame(df: pd.DataFrame) -> bool:
     if "date" not in df.columns or len(df) < 2:
         return False
@@ -68,18 +74,42 @@ def is_intraday_frame(df: pd.DataFrame) -> bool:
     return float(median.total_seconds()) < _INTRADAY_MAX_SECONDS
 
 
-def daily_instrument_vol_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
+def resolve_cadence(df: pd.DataFrame, timeframe: Optional[str] = None) -> str:
+    """
+    Return 'intraday', 'daily', or 'unknown'.
+
+    Explicit Spec/universe timeframe wins. A single bar has no spacing, so
+    cadence is unknown unless the caller passed a timeframe.
+    """
+    tf = (timeframe or "").strip().lower()
+    if tf in _INTRADAY_TIMEFRAMES:
+        return "intraday"
+    if tf in _DAILY_TIMEFRAMES:
+        return "daily"
+    if df is None or "date" not in df.columns or len(df) < 2:
+        return "unknown"
+    return "intraday" if is_intraday_frame(df) else "daily"
+
+
+def daily_instrument_vol_series(
+    df: pd.DataFrame, period: int = 14, timeframe: Optional[str] = None
+) -> pd.Series:
     """
     Causal daily price-volatility per input bar, in price units.
 
     Daily frames: ATR on the bar series (NaN during warm-up).
     Intraday frames: ATR on completed daily OHLC, shifted one session so the
     current incomplete day never leaks into sizing.
+    Unknown cadence (e.g. one bar and no timeframe): all-NaN so size stays 0.
     """
     if df is None or len(df) == 0:
         return pd.Series(dtype=float)
 
-    if not is_intraday_frame(df):
+    cadence = resolve_cadence(df, timeframe)
+    if cadence == "unknown":
+        return pd.Series(float("nan"), index=df.index, dtype=float)
+
+    if cadence == "daily":
         vol = atr_series(df, period=period)
         vol.index = df.index
         return vol
@@ -130,12 +160,16 @@ def shares_volatility_target(
     """
     Carver: position = (forecast / 10) × (daily cash vol / instrument value vol).
 
-    `target_annual_vol` may be 0.2 or 20 (percent). Normalized once here.
+    `target_annual_vol` is a fraction (0.2) or percent (20). Callers that already
+    normalized must pass the fraction; values > 1 are treated as percent once.
     For equities, instrument daily vol ≈ daily ATR in price units (1-share block).
     """
     equity = float(equity)
     price = float(price)
-    target = normalize_annual_vol(target_annual_vol)
+    target = float(target_annual_vol)
+    if target > 1.0:
+        target = target / 100.0
+    target = max(0.0, target)
     daily_cash = daily_cash_vol_target(equity, target)
     vol = float(instrument_daily_vol) if instrument_daily_vol == instrument_daily_vol else 0.0
     scalar = volatility_scalar(daily_cash, vol)
@@ -284,6 +318,7 @@ def build_share_sizer(
     max_leverage: float = 1.0,
     forecast_avg_abs: float = DEFAULT_FORECAST_AVG_ABS,
     target_annual_vol: Optional[float] = None,
+    timeframe: Optional[str] = None,
 ) -> Optional[Callable[[float, float, int], float]]:
     """
     Return a callable (equity, price, bar_iloc) -> shares for dynamic modes.
@@ -293,7 +328,7 @@ def build_share_sizer(
     if mode == "percent_equity":
         return None
 
-    vol = daily_instrument_vol_series(df, period=atr_period)
+    vol = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
     # Do NOT bfill: warm-up NaN → 0 shares (no look-ahead).
     vol_values: Sequence[float] = vol.to_numpy()
 
@@ -311,7 +346,6 @@ def build_share_sizer(
     if mode == "volatility_target":
         # Prefer explicit target_annual_vol; otherwise sizing.value.
         raw = target_annual_vol if target_annual_vol is not None else sizing_value
-        # Pass raw through; shares_volatility_target normalizes once.
 
         def vol_sizer(equity: float, price: float, i: int) -> float:
             inst = _vol_at(i)
@@ -355,6 +389,7 @@ def build_stop_distance_fn(
     stop_loss_pct: Optional[float] = None,
     atr_period: int = 14,
     atr_stop_mult: float = 2.0,
+    timeframe: Optional[str] = None,
 ) -> Optional[Callable[[float, int], Optional[float]]]:
     """
     Price-unit stop distance at entry.
@@ -367,7 +402,7 @@ def build_stop_distance_fn(
     if not (stop_loss_pct is not None and stop_loss_pct > 0) and not use_atr_stop:
         return None
 
-    vol_values = daily_instrument_vol_series(df, period=atr_period).to_numpy()
+    vol_values = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe).to_numpy()
 
     def stop_fn(price: float, i: int) -> Optional[float]:
         if stop_loss_pct is not None and stop_loss_pct > 0:

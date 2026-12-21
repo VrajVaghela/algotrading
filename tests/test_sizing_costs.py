@@ -1,5 +1,6 @@
 """Vol targeting, risk% sizing, stops, costs, and paper parity."""
 
+import json
 import os
 import sys
 import tempfile
@@ -106,6 +107,63 @@ class TestSizingMath(unittest.TestCase):
         self.assertAlmostEqual(preview.shares, engine.shares, places=6)
         twenty = shares_volatility_target(100_000, 50, 1.0, 20, max_leverage=20)
         self.assertAlmostEqual(preview.shares, twenty.shares * 10.0, places=5)
+
+    def test_dsl_200_percent_matches_preview_via_riskconfig(self):
+        # Reviewer: 100k equity, price 100, ATR 100, DSL value 200 → 125 shares, not 1.25
+        df = _daily_ohlcv(6, close=100.0, half_range=50.0)
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "volatility_target", "value": 200, "atr_period": 1, "max_leverage": 10},
+            )
+        )
+        risk = RiskConfig.from_spec(spec)
+        shares = risk.share_sizer(df)(100_000, 100.0, 3)
+        preview = preview_sizing(
+            mode="volatility_target",
+            equity=100_000,
+            price=100.0,
+            value=200,
+            atr=100.0,
+            max_leverage=10,
+        )
+        self.assertAlmostEqual(shares, 125.0, places=5)
+        self.assertAlmostEqual(shares, preview.shares, places=5)
+
+    def test_preview_honors_target_annual_vol_override(self):
+        from src.api_server import app
+
+        client = app.test_client()
+        base = client.post(
+            "/api/research/sizing-preview",
+            json={
+                "mode": "volatility_target",
+                "equity": 100_000,
+                "price": 100,
+                "value": 10,
+                "atr": 100,
+                "max_leverage": 10,
+            },
+        )
+        overridden = client.post(
+            "/api/research/sizing-preview",
+            json={
+                "mode": "volatility_target",
+                "equity": 100_000,
+                "price": 100,
+                "value": 10,
+                "target_annual_vol": 0.25,
+                "atr": 100,
+                "max_leverage": 10,
+            },
+        )
+        self.assertEqual(base.status_code, 200, base.get_json())
+        self.assertEqual(overridden.status_code, 200, overridden.get_json())
+        shares_10 = float(base.get_json()["sizing"]["shares"])
+        shares_25 = float(overridden.get_json()["sizing"]["shares"])
+        # value 10 is 10% unless the override of 25% wins
+        self.assertGreater(shares_10, 0.0)
+        self.assertAlmostEqual(shares_25 / shares_10, 0.25 / 0.10, places=5)
+        self.assertAlmostEqual(shares_25, 100_000 * 0.25 / 16.0 / 100.0, places=5)
 
     def test_max_leverage_zero_is_flat(self):
         out = shares_volatility_target(100_000, 50, 1.0, 0.2, max_leverage=0.0)
@@ -231,6 +289,47 @@ class TestLookaheadAndDailyVol(unittest.TestCase):
         # If we had used 1-minute ATR, size would explode vs daily vol
         naive = shares_volatility_target(100_000, float(df["close"].iloc[last]), float(bar_atr.iloc[last]), 20, max_leverage=10)
         self.assertGreater(naive.shares, shares * 3)
+
+    def _five_min_session(self, n: int, start="2024-01-02 09:15:00") -> pd.DataFrame:
+        dates = pd.date_range(start, periods=n, freq="5min")
+        close = [100.0] * n
+        return pd.DataFrame(
+            {
+                "date": dates,
+                "open": close,
+                "high": [101.0] * n,
+                "low": [99.0] * n,
+                "close": close,
+                "volume": [1000] * n,
+            }
+        )
+
+    def test_5m_prefix_matches_appended_same_session_both_atr_modes(self):
+        prefix = self._five_min_session(1)
+        full = self._five_min_session(3)
+        for mode, value in (("volatility_target", 20), ("risk_percent", 1.0)):
+            spec = validate_spec(
+                default_spec(
+                    universe={"symbols": ["BANKNIFTY"], "timeframe": "5m", "market": "IN"},
+                    sizing={"mode": mode, "value": value, "atr_period": 1, "atr_stop_mult": 2.0, "max_leverage": 10},
+                    entry={"long": "close > 0"},
+                    exit={"long": "close < 0"},
+                )
+            )
+            risk_a = RiskConfig.from_spec(spec)
+            risk_b = RiskConfig.from_spec(spec)
+            a = run_backtest(prefix, AlwaysSignal(Signal.BUY.value), initial_capital=100_000, commission=0, slippage=0, risk=risk_a)
+            b = run_backtest(full, AlwaysSignal(Signal.BUY.value), initial_capital=100_000, commission=0, slippage=0, risk=risk_b)
+            shares_a = a.trades[0].shares if a.trades else 0.0
+            # First bar of the full series is the same decision as the prefix
+            sizer_full = risk_b.share_sizer(full)
+            shares_full_first = sizer_full(100_000, 100.0, 0)
+            self.assertAlmostEqual(shares_a, shares_full_first, places=6)
+            # Incomplete first session has no prior daily ATR, so the prefix must not open
+            # a trade that disappears once later same-session bars arrive.
+            self.assertEqual(shares_a, 0.0)
+            self.assertEqual(len(a.trades), 0)
+            self.assertEqual(len(b.trades), 0)
 
 
 class TestDSLAndEngine(unittest.TestCase):
@@ -358,18 +457,33 @@ class TestStopsBacktestAndPaper(unittest.TestCase):
             default_spec(
                 sizing={"mode": "risk_percent", "value": 1.0, "atr_period": 14, "atr_stop_mult": 2.0, "max_leverage": 10},
                 constraints={"allow_short": False},
-                entry={"long": "rsi > 1"},
-                exit={"long": "rsi < 0"},
+                indicators=[{"id": "sma", "type": "sma", "params": {"period": 14}}],
+                entry={"long": "sma > 0"},
+                exit={"long": "sma < 0"},
             )
         )
         risk = RiskConfig.from_spec(spec)
         bt = run_backtest(df, DSLStrategy(spec=spec), initial_capital=100_000, commission=0, slippage=0, risk=risk)
+        self.assertGreaterEqual(len(bt.trades), 1)
+        self.assertGreater(bt.trades[0].shares, 0.0)
         session = start_paper_session(
             self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0
         )
-        payload = step_paper_session(self.db, session, df, bars=len(df))
+        # Step through so a stop can fire on a later bar than the entry
+        step_paper_session(self.db, session, df, bars=16, exhaust_completes=False)
+        self.db.refresh(session)
+        mid = json.loads(session.fills_json or "[]")
+        self.assertTrue(any(f.get("action") == "BUY" for f in mid), mid)
+        self.assertIsNotNone(json.loads(session.position_json or "null"))
+        self.assertGreater(float(json.loads(session.position_json)["shares"]), 0.0)
+        payload = step_paper_session(self.db, session, df, bars=len(df), exhaust_completes=True)
+        actions = [f.get("action") for f in payload["fills"]]
+        self.assertIn("BUY", actions)
+        self.assertIn("STOP", actions)
+        self.assertIsNone(payload["position"])
         self.assertAlmostEqual(bt.final_value, float(payload["equity"]), places=4)
         self.assertLess(100_000 - float(payload["equity"]), 1500.0)
+        self.assertGreater(100_000 - float(payload["equity"]), 0.0)
 
     def test_explicit_stop_matches_backtest_and_paper(self):
         df = self._crash_frame()
@@ -377,20 +491,33 @@ class TestStopsBacktestAndPaper(unittest.TestCase):
             default_spec(
                 sizing={"mode": "risk_percent", "value": 1.0, "atr_period": 14, "max_leverage": 10},
                 constraints={"allow_short": False, "stop_loss_pct": 2.0},
-                entry={"long": "rsi > 1"},
-                exit={"long": "rsi < 0"},
+                indicators=[{"id": "sma", "type": "sma", "params": {"period": 14}}],
+                entry={"long": "sma > 0"},
+                exit={"long": "sma < 0"},
             )
         )
         risk = RiskConfig.from_spec(spec)
         bt = run_backtest(
             df, DSLStrategy(spec=spec), initial_capital=100_000, commission=0, slippage=0, risk=risk
         )
+        self.assertGreaterEqual(len(bt.trades), 1)
         bt_loss = 100_000 - bt.final_value
+        self.assertGreater(bt_loss, 0.0)
 
         session = start_paper_session(
             self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0
         )
-        payload = step_paper_session(self.db, session, df, bars=len(df))
+        # Two-step replay: enter, then stop on the next step; ledger must record STOP
+        step_paper_session(self.db, session, df, bars=17, exhaust_completes=False)
+        self.db.refresh(session)
+        mid_fills = json.loads(session.fills_json or "[]")
+        self.assertTrue(any(f.get("action") == "BUY" for f in mid_fills), mid_fills)
+        self.assertIsNotNone(json.loads(session.position_json or "null"))
+        payload = step_paper_session(self.db, session, df, bars=1, exhaust_completes=False)
+        actions = [f.get("action") for f in payload["fills"]]
+        self.assertIn("BUY", actions)
+        self.assertIn("STOP", actions)
+        self.assertIsNone(payload["position"])
         paper_loss = 100_000 - float(payload["equity"])
         self.assertAlmostEqual(bt_loss, paper_loss, places=4)
         self.assertLess(paper_loss, 1500.0)
@@ -454,6 +581,42 @@ class TestExecutionCostsAndShorts(unittest.TestCase):
         self.assertAlmostEqual(engine.cash, 100_000.0 - 1000.0 - 10.0, places=6)
         engine._close_position(day, 110.0)
         self.assertAlmostEqual(engine.cash, 98_990.0 + 1100.0 - 11.0, places=6)
+
+
+class TestPaperHalfSpread(unittest.TestCase):
+    def setUp(self):
+        init_db()
+        self.db = get_session()
+        self.user = register_user(self.db, f"spread{id(self)}@example.com", "secret12")
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_spec_half_spread_applies_in_paper_and_backtest(self):
+        df = _daily_ohlcv(4, close=100.0, half_range=0.0)
+        spec = validate_spec(
+            default_spec(
+                sizing={"mode": "fixed_shares", "value": 10, "half_spread": 0.01},
+                entry={"long": "close > 0"},
+                exit={"long": "close < 0"},
+            )
+        )
+        risk = RiskConfig.from_spec(spec)
+        bt = run_backtest(
+            df,
+            DSLStrategy(spec=spec),
+            initial_capital=100_000,
+            commission=0,
+            slippage=0,
+            risk=risk,
+        )
+        session = start_paper_session(
+            self.db, self.user.id, df, spec, initial_capital=100_000, commission=0, slippage=0
+        )
+        payload = step_paper_session(self.db, session, df, bars=len(df))
+        self.assertAlmostEqual(bt.final_value, 99_980.0, places=4)
+        self.assertAlmostEqual(float(payload["equity"]), bt.final_value, places=4)
+        self.assertAlmostEqual(float(payload["equity"]), 99_980.0, places=4)
 
 
 if __name__ == "__main__":

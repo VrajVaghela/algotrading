@@ -27,7 +27,9 @@ class RiskConfig:
     atr_stop_mult: float = 2.0
     max_leverage: float = 1.0
     target_annual_vol: float = 0.20
+    vol_target_input: float = 20.0
     half_spread: float = 0.0
+    timeframe: Optional[str] = None
 
     @classmethod
     def from_spec(cls, spec: Dict[str, Any]) -> "RiskConfig":
@@ -41,15 +43,19 @@ class RiskConfig:
         half_spread = float(
             sizing.get("half_spread", constraints.get("half_spread", 0.0)) or 0.0
         )
+        timeframe = (spec.get("universe") or {}).get("timeframe")
 
+        vol_input = value
         if mode == "percent_equity":
             pos = max(0.01, min(1.0, value / 100.0 if value > 1 else value))
             target_vol = 0.20
         elif mode == "volatility_target":
+            # Keep the raw Spec input for the sizer; helper normalizes once.
             if sizing.get("target_annual_vol") is not None:
-                target_vol = normalize_annual_vol(float(sizing["target_annual_vol"]))
+                vol_input = float(sizing["target_annual_vol"])
             else:
-                target_vol = normalize_annual_vol(value)
+                vol_input = value
+            target_vol = normalize_annual_vol(vol_input)
             pos = min(1.0, max(0.0, max_leverage)) if max_leverage > 0 else 0.0
         elif mode == "risk_percent":
             pos = max(0.01, min(1.0, (value * 2) / 100.0 if value <= 50 else 0.5))
@@ -73,12 +79,15 @@ class RiskConfig:
             atr_stop_mult=atr_stop_mult,
             max_leverage=max_leverage,
             target_annual_vol=target_vol,
+            vol_target_input=vol_input,
             half_spread=half_spread,
+            timeframe=timeframe,
         )
 
     def share_sizer(self, df: pd.DataFrame) -> Optional[Callable[[float, float, int], float]]:
         """Bar-aware share calculator for dynamic sizing modes; None → percent equity."""
-        target = self.target_annual_vol if self.sizing_mode == "volatility_target" else None
+        # Pass the raw Spec input so normalize_annual_vol runs once in the helper.
+        target = self.vol_target_input if self.sizing_mode == "volatility_target" else None
         return build_share_sizer(
             self.sizing_mode,
             self.sizing_value,
@@ -88,6 +97,7 @@ class RiskConfig:
             atr_stop_mult=self.atr_stop_mult,
             max_leverage=self.max_leverage,
             target_annual_vol=target,
+            timeframe=self.timeframe,
         )
 
     def stop_distance_fn(self, df: pd.DataFrame) -> Optional[Callable[[float, int], Optional[float]]]:
@@ -97,6 +107,7 @@ class RiskConfig:
             stop_loss_pct=self.stop_loss_pct,
             atr_period=self.atr_period,
             atr_stop_mult=self.atr_stop_mult,
+            timeframe=self.timeframe,
         )
 
     def execution_hooks(

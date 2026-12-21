@@ -37,13 +37,17 @@ def start_paper_session(
     initial_capital: float = 100000.0,
     commission: float = 0.001,
     slippage: float = 0.0005,
-    half_spread: float = 0.0,
+    half_spread: Optional[float] = None,
     market_meta: Optional[Dict[str, Any]] = None,
 ) -> PaperSession:
     strategy = DSLStrategy(spec=spec)
     meta = dict(market_meta or {})
     meta.setdefault("bars_at_start", len(df))
-    meta["half_spread"] = float(half_spread or 0.0)
+    # None → use Spec; explicit request value wins (including 0).
+    if half_spread is None:
+        meta["half_spread"] = float(RiskConfig.from_spec(spec).half_spread or 0.0)
+    else:
+        meta["half_spread"] = float(half_spread)
     session = PaperSession(
         user_id=user_id,
         strategy_id=strategy_id,
@@ -92,7 +96,10 @@ def step_paper_session(
     signals_df = strategy.generate_signals(df.copy())
     risk = RiskConfig.from_spec(spec)
     meta = _session_meta(session)
-    half_spread = float(meta.get("half_spread", risk.half_spread) or 0.0)
+    if "half_spread" in meta and meta.get("half_spread") is not None:
+        half_spread = float(meta.get("half_spread") or 0.0)
+    else:
+        half_spread = float(risk.half_spread or 0.0)
     share_sizer, stop_distance_fn = risk.execution_hooks(df)
 
     engine = BacktestEngine(
@@ -142,9 +149,26 @@ def step_paper_session(
         close = float(row["close"])
         signal = int(row["signal"])
 
+        pos_before = engine.position
         engine.apply_bar_risk(date, close)
+        risk_exit = pos_before is not None and engine.position is None
 
         traded = None
+        if risk_exit:
+            traded = "STOP" if pos_before.stop_price is not None else "RISK_EXIT"
+            # Record the risk fill before any same-bar re-entry overwrites `traded`.
+            eq_after_risk = engine._calculate_equity(close)
+            fills.append({
+                "date": str(date),
+                "equity": eq_after_risk,
+                "cash": engine.cash,
+                "close": close,
+                "signal": signal,
+                "bar_index": idx,
+                "action": traded,
+                "position": _serialize_position(engine.position),
+            })
+            traded = None
         if not engine.halted:
             if signal == 1:
                 if engine.position is None:

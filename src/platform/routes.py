@@ -447,7 +447,7 @@ def api_paper_start():
         initial_capital=float(data.get("initial_capital", 100000)),
         commission=float(data.get("commission", 0.001)),
         slippage=float(data.get("slippage", 0.0005)),
-        half_spread=float(data.get("half_spread", 0.0)),
+        half_spread=float(data["half_spread"]) if data.get("half_spread") is not None else None,
         market_meta=market_meta,
     )
     return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(df))})
@@ -605,7 +605,12 @@ def api_sizing_preview():
         if value is None:
             value = (data.get("sizing") or {}).get("value", 95)
         value = float(value)
-        atr_period = int(data.get("atr_period", (data.get("sizing") or {}).get("atr_period", 14)))
+        sizing_blob = data.get("sizing") or {}
+        if mode == "volatility_target":
+            override = data.get("target_annual_vol", sizing_blob.get("target_annual_vol"))
+            if override is not None:
+                value = float(override)
+        atr_period = int(data.get("atr_period", sizing_blob.get("atr_period", 14)))
         atr_stop_mult = float(data.get("atr_stop_mult", (data.get("sizing") or {}).get("atr_stop_mult", 2.0)))
         max_leverage = float(data.get("max_leverage", (data.get("sizing") or {}).get("max_leverage", 1.0)))
         stop_loss_pct = data.get("stop_loss_pct")
@@ -620,7 +625,8 @@ def api_sizing_preview():
             if price is None:
                 price = float(df["close"].iloc[-1])
             if atr is None and mode in ("volatility_target", "risk_percent"):
-                series = daily_instrument_vol_series(df, period=atr_period)
+                timeframe = data.get("timeframe") or ((data.get("universe") or {}).get("timeframe"))
+                series = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
                 finite = series.dropna()
                 atr = float(finite.iloc[-1]) if finite.size else None
         price = float(price)
