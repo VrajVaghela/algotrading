@@ -574,6 +574,7 @@ document.querySelector('[data-view="paper"]')?.addEventListener('click', () => {
 });
 
 function renderPaper(session) {
+    const stoppedPending = session.status === 'stopped' && !!session.pending_order;
     showMetrics($('paperMetrics'), {
         total_return_pct: session.return_pct,
         final_value: session.equity,
@@ -589,6 +590,10 @@ function renderPaper(session) {
         market_data: session.market_data,
         waiting_for_bar: session.waiting_for_bar,
         pending_order: session.pending_order,
+        reconciliation_error: session.reconciliation_error,
+        warning: stoppedPending
+            ? 'Trading stopped. The broker order may still fill. Reconcile order to update the ledger.'
+            : undefined,
         broker_errors: session.broker_errors,
         broker_rejection: (session.broker_errors && session.broker_errors.length)
             ? 'Broker rejected or failed a live order. Session is ' + session.status + '.'
@@ -621,7 +626,8 @@ function renderPaper(session) {
     $('paperStepBtn').disabled = !active;
     $('paperStep10Btn').disabled = !active;
     $('paperRunBtn').disabled = !active;
-    $('paperStopBtn').disabled = !active;
+    $('paperStopBtn').textContent = stoppedPending ? 'Reconcile order' : 'Stop';
+    $('paperStopBtn').disabled = !active && !stoppedPending;
 }
 
 $('paperStartBtn').addEventListener('click', async () => {

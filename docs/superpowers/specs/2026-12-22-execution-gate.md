@@ -35,7 +35,14 @@ Verify ownership again before sending. On uncertainty reconcile by ID or tag, ne
 resend. Book just `Δquantity` at `Δ(cumulative quantity × VWAP) / Δquantity`; missing
 prices or mismatched evidence require reconciliation. The outcome atomically stores
 book, status and lease release. Pending lookups do not authorize new trades and remain
-available with new submissions disabled.
+available with new submissions disabled. They need no candles or signals. Record the
+observation time of a delayed fill; mark at the confirmed cumulative average price on
+a new delta and otherwise preserve equity. Do not advance the completed-bar watermark.
+
+Stop revokes the sender lease and durably disables trading before checking the broker.
+It does not cancel a broker order. On unresolved evidence, report the pending order;
+the owner can repeat Stop or Step to reconcile it. The dedicated stopped-session lease
+never enters `stepping` and cannot authorize a submission or return to `active`.
 
 The nullable `paper_sessions.step_lease` upgrade is idempotent on SQLite and PostgreSQL.
 Rollback: disable submission, reconcile outstanding orders, stop workers and retain the

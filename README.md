@@ -109,6 +109,9 @@ Weekly/monthly bars and unspecified CSV cadence cannot provide daily ATR. Intrad
 uses only prior completed sessions. A positive percentage stop takes priority over ATR for
 `risk_percent`. Paper can use live data without submitting orders. An acknowledgement
 is not a fill: pending intents are reconciled before any new order, even after a restart.
+**Stop disables trading; it does not cancel broker orders or liquidate holdings.** It
+checks any outstanding order without fetching candles. If still pending, use **Reconcile
+order** (repeat Stop or Step) to book later fills without resuming trading.
 See [the integration contract](docs/superpowers/specs/2026-12-22-execution-gate.md).
 
 ## API highlights

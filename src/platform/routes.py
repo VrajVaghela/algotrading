@@ -41,12 +41,14 @@ from .paper import (
     StepLeaseLost,
     claim_session_for_step,
     commit_owned_session,
+    reconcile_stopped_session,
     release_session_step,
     require_live_fixed_sizing,
     require_live_market,
     session_to_dict,
     start_paper_session,
     step_paper_session,
+    stop_paper_session,
 )
 from .costs import estimate_costs
 from .risk import RiskConfig, merge_risk_into_spec
@@ -586,6 +588,8 @@ def api_paper_step(session_id: int):
     bars = max(1, min(int(data.get("bars", 1)), MAX_PAPER_BARS_PER_STEP))
     meta = session.meta() if hasattr(session, "meta") else {}
     live_exec = str(meta.get("execution_mode") or "paper").lower() == "live"
+    if session.status == "stopped" and meta.get("pending_order"):
+        return _stopped_response(session, reconcile_stopped_session)
     if live_exec and not meta.get("pending_order"):
         try:
             require_live_fixed_sizing(json.loads(session.spec_json), meta)
@@ -611,6 +615,11 @@ def api_paper_step(session_id: int):
     lease = getattr(session, "step_lease", None)
     try:
         require_session_storage(g.db, live=live_exec)
+        # A request that observed a pending intent must never turn into a new
+        # trade if another worker finished settlement before we got the lease.
+        if meta.get("pending_order") or session.meta().get("pending_order"):
+            payload = step_paper_session(g.db, session, None, lease=lease)
+            return jsonify(success=True, session=payload)
         df, market_meta = _frame_for_session(session)
         merged = {**(session.meta() if hasattr(session, "meta") else {}), **market_meta}
         if live_exec:
@@ -647,6 +656,8 @@ def api_paper_status(session_id: int):
     )
     if not session:
         return jsonify({"success": False, "error": "Session not found"}), 404
+    if session.status == "stopped" or session.meta().get("pending_order"):
+        return jsonify(success=True, session=session_to_dict(session, total_bars=session.meta().get("bars")))
     try:
         df, _meta = _frame_for_session(session)
         total = len(df)
@@ -665,9 +676,16 @@ def api_paper_stop(session_id: int):
     )
     if not session:
         return jsonify({"success": False, "error": "Session not found"}), 404
-    session.status = "stopped"
-    g.db.commit()
-    return jsonify({"success": True, "session": session_to_dict(session)})
+    return _stopped_response(session, stop_paper_session)
+
+
+def _stopped_response(session, operation):
+    try:
+        return jsonify(success=True, session=operation(g.db, session))
+    except StepLeaseLost:
+        return jsonify(success=False, error="Order reconciliation already in progress"), 409
+    except (BrokerError, ValueError) as error:
+        return jsonify(success=False, error=sanitize_broker_message(str(error))), 400
 
 
 # --- Phase 2: research, watchlists, marketplace ---

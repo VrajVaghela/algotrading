@@ -21,6 +21,7 @@ from src.platform.auth import create_token, register_user
 from src.platform.broker.base import BrokerError, OrderResult
 from src.platform.dsl import default_spec
 from src.platform.dsl_strategy import DSLStrategy
+from src.platform.marketdata.base import MarketDataError
 from src.platform.risk import RiskConfig
 from src.platform.sizing import CadenceError
 
@@ -241,6 +242,102 @@ class Gate(unittest.TestCase):
         self.assertIsNone(result["pending_order"])
         self.assertEqual(result["position"]["shares"], 3)
         self.assertAlmostEqual(result["cash"], 100000 - 303 * 1.001)
+        self.submit.assert_called_once()
+
+    @patch("src.platform.paper.require_session_storage")
+    def test_acknowledged_buy_settles_without_feed_on_step_or_stop(self, _storage):
+        self.enterContext(patch("src.platform.routes.require_session_storage"))
+        self.feed.side_effect = MarketDataError("candles unavailable")
+        for action, status in (("step", "active"), ("stop", "stopped")):
+            with self.subTest(action=action):
+                row = self.start()
+                self.submit.reset_mock()
+                self.lookup.reset_mock()
+                self.submit.return_value = OrderResult(True, "kite", "a", "open")
+                ack = paper.step_paper_session(self.session, row, bars().iloc[:3])
+                self.assertIsNone(ack["position"])
+                self.lookup.return_value = OrderResult(True, "kite", "a", "filled",
+                                                       filled_quantity=2, average_price=101)
+                with patch.dict(os.environ, BROKER_LIVE_ENABLED="0"), \
+                        patch.object(paper, "_live_predicates", side_effect=AssertionError("no signals")):
+                    resp = self.client.post(f"/api/paper/{row.id}/{action}", headers=self.auth, json={})
+                self.assertEqual(resp.status_code, 200, resp.text)
+                result = resp.json["session"]
+                self.assertEqual(result["status"], status)
+                self.assertIsNone(result["pending_order"])
+                self.assertEqual(result["position"]["shares"], 2)
+                self.assertAlmostEqual(result["cash"], 100000 - 202 * 1.001)
+                self.assertAlmostEqual(result["equity"], 100000 - .202)
+                self.assertEqual(result["market_data"]["last_acted_bar"], ack["market_data"]["last_acted_bar"])
+                self.session.refresh(row)
+                self.assertIsNone(row.step_lease)
+                self.assertEqual(row.cash, result["cash"])
+                self.lookup.assert_called_once()
+                self.submit.assert_called_once()
+        self.feed.assert_not_called()
+
+    @patch("src.platform.paper.require_session_storage")
+    def test_stopped_order_retries_are_owner_only_and_never_resume(self, _storage):
+        self.enterContext(patch("src.platform.routes.require_session_storage"))
+        row = self.start()
+        self.submit.return_value = OrderResult(True, "kite", "a", "open")
+        paper.step_paper_session(self.session, row, bars().iloc[:3])
+        url = f"/api/paper/{row.id}"
+        with db.get_session() as other:
+            foreign = register_user(other, "not-the-owner@example.com", "password123")
+            headers = {"Authorization": "Bearer " + create_token(foreign)}
+        self.assertEqual(self.client.post(url + "/stop", headers=headers, json={}).status_code, 404)
+        self.lookup.side_effect = [BrokerError("unavailable"),
+                                   OrderResult(True, "kite", "a", "partial", filled_quantity=2, average_price=90),
+                                   OrderResult(True, "kite", "a", "filled", filled_quantity=3, average_price=100)]
+        stopped = self.client.post(url + "/stop", headers=self.auth, json={})
+        self.assertEqual(stopped.status_code, 200, stopped.text)
+        self.assertEqual(stopped.json["session"]["status"], "stopped")
+        self.assertTrue(stopped.json["session"]["pending_order"])
+        self.assertTrue(stopped.json["session"]["waiting_for_fill"])
+        self.assertEqual(self.client.post(url + "/step", headers=headers, json={}).status_code, 404)
+        for action, qty in (("step", 2), ("step", 3), ("stop", 3)):
+            resp = self.client.post(url + "/" + action, headers=self.auth, json={})
+            self.assertEqual(resp.status_code, 200, resp.text)
+            result = resp.json["session"]
+            self.assertEqual(result["status"], "stopped")
+            self.assertEqual(result["position"]["shares"], qty)
+        self.assertIsNone(result["pending_order"])
+        self.assertEqual([f["quantity"] for f in result["fills"] if "quantity" in f], [2, 1])
+        self.assertAlmostEqual(result["cash"], 100000 - 300 * 1.001)
+        self.assertEqual(self.client.post(url + "/step", headers=self.auth, json={}).status_code, 400)
+        self.assertEqual(self.lookup.call_count, 3)
+        self.submit.assert_called_once()
+        self.feed.assert_not_called()
+
+    @patch("src.platform.paper.require_session_storage")
+    def test_stop_fences_inflight_worker_and_stopped_lookup(self, _storage):
+        self.enterContext(patch("src.platform.routes.require_session_storage"))
+        row = self.start()
+        self.submit.return_value = OrderResult(True, "kite", "a", "open")
+        paper.step_paper_session(self.session, row, bars().iloc[:3])
+        claimed = paper.claim_session_for_step(self.session, row.id, self.uid)
+        old_lease = claimed.step_lease
+        url = f"/api/paper/{row.id}"
+
+        def during_lookup(**kwargs):
+            with db.get_session() as reader:
+                self.assertEqual(reader.get(db.PaperSession, row.id).status, "stopped")
+            with app.test_client() as client:
+                resp = client.post(url + "/step", headers=self.auth, json={})
+                self.assertEqual(resp.status_code, 409, resp.text)
+            return OrderResult(True, "kite", "a", "open")
+
+        self.lookup.side_effect = during_lookup
+        resp = self.client.post(url + "/stop", headers=self.auth, json={})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.lookup.assert_called_once()
+        with self.assertRaises(paper.StepLeaseLost):
+            paper.commit_owned_session(self.session, claimed, old_lease, {"status": "active"})
+        self.session.refresh(row)
+        self.assertEqual(row.status, "stopped")
+        self.assertIsNone(row.step_lease)
+        self.assertIsNotNone(row.meta()["pending_order"])
         self.submit.assert_called_once()
 
     @patch("src.platform.paper.require_session_storage")
