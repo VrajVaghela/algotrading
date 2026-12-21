@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from ..data.panel import validate_symbols
 from ..dsl import validate_spec
 from ..forecast.combine import _weights
+from ..forecast.spec import basket_rule
 from ..risk import RiskConfig, merge_risk_into_spec
 from ..sizing import MAX_IDM
 
@@ -109,6 +110,10 @@ class PortfolioSpec:
         elif method not in ("equal", "handcrafted", "bootstrap") or weights is not None:
             raise ValueError("Select equal, handcrafted, bootstrap or explicit weights")
         idm = options.get("idm", "auto")
+        if basket_rule(system):
+            if method != "equal" or idm not in ("auto", 1) or preset != "dynamic":
+                raise ValueError("A neutral basket supplies its own weights and gross budget")
+            idm = 1.0
         seed = options.get("seed", 0)
         if idm != "auto" and (type(idm) not in (int, float) or not 1 <= idm <= MAX_IDM):
             raise ValueError("Expected auto IDM or a multiplier in [1,2.5]")

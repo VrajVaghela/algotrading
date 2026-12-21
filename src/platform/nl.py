@@ -51,6 +51,27 @@ def compile_nl_rules(text: str) -> Tuple[Dict[str, Any], List[str], str]:
 
     lower = t.lower()
     symbols = _detect_symbols(t)
+    if re.search(r"\bmean[- ]reversion\b|\bz[- ]?score\b", lower) and not re.search(r"\brsi\b",lower):
+        from .library import get_builtin
+
+        basket = bool(re.search(r"cross[- ]sectional|basket|market[- ]neutral", lower))
+        kind = "xs_linear_mr" if basket else "bollinger_mr" if "bollinger" in lower else "zscore_mr"
+        spec = get_builtin("builtin_"+kind)["spec"]
+        recognized = [s for s in symbols if re.search(rf"\b{s}\b", t.upper())]
+        if basket:
+            if len(recognized) == 1:
+                raise ValueError("Name at least two symbols for a neutral basket")
+            if recognized:
+                spec["universe"]["symbols"] = recognized
+            warnings.append("Simulated borrow, 80% gross. Verify the selected basket before replay.")
+        else:
+            if recognized:
+                spec["universe"]["symbols"] = recognized[:1]
+            params = spec["forecast"]["rules"][0]["params"]
+            params["lookback"] = ("half_life" if re.search(r"half[- ]life", lower) else
+                                  _extract_int(lower, [r"(\d+)[- ](?:day|bar)", r"lookback\s+(\d+)"],20))
+            warnings.append("Daily long-only template, first recognized symbol. Inspect settings before replay.")
+        return validate_spec(spec), warnings, humanize_spec(spec)
     if "ewmac" in lower:
         from .library import get_builtin
         suffix = "breakout_combo" if "breakout" in lower else "trend"

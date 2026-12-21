@@ -97,10 +97,11 @@ function renderTrades(tbody, trades) {
     tbody.innerHTML = (trades || []).slice(0, 40).map(t => `
         <tr>
             <td>${escapeHtml(t.entry_date || '')}</td>
-            <td>${escapeHtml(t.exit_date || '')}</td>
-            <td>${escapeHtml(t.side || '')}</td>
-            <td class="${(t.pnl || t.pnl_percent || 0) >= 0 ? 'pos' : 'neg'}">
+            <td>${escapeHtml(t.exit_date || t.date || '')}</td>
+            <td>${escapeHtml(t.side || t.symbol || '')}</td>
+            <td class="${(t.pnl ?? t.gross_pnl ?? t.pnl_percent ?? 0) >= 0 ? 'pos' : 'neg'}">
                 ${t.pnl != null ? `₹${Number(t.pnl).toFixed(2)}` : ''}
+                ${t.pnl == null && t.gross_pnl != null ? `₹${Number(t.gross_pnl).toFixed(2)} gross` : ''}
                 ${t.pnl_percent != null ? ` (${Number(t.pnl_percent).toFixed(2)}%)` : ''}
             </td>
         </tr>
@@ -201,6 +202,7 @@ function applyRiskToSpec(spec) {
 
 function setSpec(spec, meta = {}) {
     state.currentSpec = spec;
+    state.studioSheet = null;
     $('forecastCharts').hidden = true;
     $('forecastStatus').textContent = '';
     if (spec?.forecast) {
@@ -229,7 +231,7 @@ function setSpec(spec, meta = {}) {
     }
     const ready = !!spec;
     $('studioBacktestBtn').disabled = !ready;
-    $('studioReport').disabled = !ready;
+    $('studioReport').disabled = !ready || !!(spec?.forecast && spec.universe.symbols.length > 1);
     $('studioSaveBtn').disabled = !ready;
     const noPaper = !ready || (spec.forecast && spec.execution.capital_mode === 'fixed');
     $('studioPaperBtn').disabled = !!noPaper;
@@ -240,8 +242,25 @@ function forecastData(spec) {
     if (!spec?.forecast) return {};
     const source = $('forecastSource').value;
     if (!source) throw new Error('Choose daily history under Forecast calibration & replay.');
+    if (spec.universe.symbols.length > 1 && source === 'csv') throw new Error('Choose Yahoo for independent instruments.');
     return {source, timeframe:'1d', lookback:500, symbol:spec.universe.symbols[0]};
 }
+
+$('loadReversion').addEventListener('click', async () => {
+    try {
+        setLoading(true);
+        const {builtin} = await api('/api/library?tag=forecast');
+        const item = builtin.find(t => t.id === $('reversionTemplate').value);
+        if (!item) throw new Error('Template unavailable');
+        setSpec(item.spec, {explanation:item.description});
+        $('forecastSource').value = 'yahoo';
+        $('forecastStatus').textContent = `${item.name} loaded. Preview edits before running.`;
+    } catch (e) {
+        $('forecastStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+});
 
 function showForecast(history) {
     if (!history?.length) return;
@@ -263,18 +282,23 @@ $('previewForecast').addEventListener('click', async () => {
         const symbols = $('forecastSymbols').value.split(',').map(s => s.trim());
         const fdm = $('forecastFdm').value.trim();
         const rules = JSON.parse($('forecastRules').value);
+        const neutral = rules.some(r => r.type === 'xs_linear_mr');
         const fill = $('fillTiming').value === 'next_close' ? 'next_close' : 'next_open';
         const spec = applyRiskToSpec({
             name:'Daily forecast', version:2, universe:{symbols, timeframe:'1d'},
             forecast:{rules, weights_method:$('forecastWeights').value, fdm:fdm === 'auto' ? fdm : Number(fdm)},
+            constraints:{allow_short:neutral},
             sizing:{mode:'volatility_target', value:Number($('forecastVol').value)/100, max_leverage:1},
             execution:{fill, capital_mode:$('forecastCapital').value, cost_preset:$('costPreset').value || undefined},
         });
-        const data = await api('/api/forecast/preview', {
+        const data = await api(symbols.length > 1 ? '/api/backtest/dsl' : '/api/forecast/preview', {
             method:'POST', body:JSON.stringify({spec,...forecastData(spec)}),
         });
         setSpec(data.spec, data);
-        showForecast(data.history);
+        if (data.portfolio) {
+            showFillSummary(data);
+            $('forecastStatus').textContent = $('fillSummary').textContent;
+        } else showForecast(data.history);
     } catch (e) {
         $('forecastStatus').textContent = e.message;
     } finally {
@@ -556,14 +580,15 @@ for (const [id,kind] of [['backtestSaved','backtest'],['checkSaved','checks'],['
         renderPortfolio(data);
     });
 }
-$('portfolioReport').addEventListener('click', () => {
+function openPortfolioReport(sheet) {
     state.reportRequest = (state.reportRequest || 0) + 1;
     $('reportTitle').textContent = 'Portfolio tearsheet';
     $('reportStatus').textContent = 'Matched gross and net on the same fills.';
     $('reportControls').hidden = $('refreshReport').hidden = true;
     $('reportDrawer').showModal();
-    renderReport(state.portfolioSheet);
-});
+    renderReport(sheet);
+}
+$('portfolioReport').addEventListener('click', () => openPortfolioReport(state.portfolioSheet));
 
 function renderReport(sheet) {
     const rows = [
@@ -634,7 +659,7 @@ function openReport(paper) {
 }
 
 $('refreshReport').addEventListener('click', refreshReport);
-$('studioReport').addEventListener('click', () => openReport(false));
+$('studioReport').addEventListener('click', () => state.studioSheet ? openPortfolioReport(state.studioSheet) : openReport(false));
 $('paperReport').addEventListener('click', () => openReport(true));
 
 /* Navigation */
@@ -771,6 +796,20 @@ $('previewFees').addEventListener('click', async () => {
 });
 
 function showFillSummary(data) {
+    if (data.portfolio) {
+        const last = data.portfolio.history.at(-1);
+        const detail = Object.values(last.detail)[0];
+        state.studioSheet = data.tearsheet;
+        $('studioReport').disabled = !data.tearsheet;
+        $('fillSummary').textContent = [
+            `${data.spec.execution.fill.replace('_', ' ')} · ${data.fills.length} fills`,
+            `Gross exposure ${reportNumber(last.gross_exposure,100)}%`,
+            detail.residual != null && `Target net ₹${reportNumber(detail.residual)}`,
+            detail.reason, detail.fill_status,
+            `${Object.keys(last.pending_intent).length} pending legs`, ...(data.warnings || [])
+        ].filter(Boolean).join(' · ');
+        return;
+    }
     $('fillSummary').textContent = [
         `${data.fill.replace('_', ' ')} · ${data.fills.length} fills`,
         data.position ? `Open: ${data.position.side} ${Number(data.position.shares).toFixed(2)} shares` : 'Flat',

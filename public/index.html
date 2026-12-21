@@ -96,6 +96,14 @@
                     <ul class="warnings" id="specWarnings"></ul>
                     <details>
                         <summary>Forecast calibration &amp; replay</summary>
+                        <label>Mean reversion template
+                            <select id="reversionTemplate">
+                                <option value="builtin_zscore_mr">Linear · long only</option>
+                                <option value="builtin_bollinger_mr">Bollinger bands · long only</option>
+                                <option value="builtin_xs_linear_mr">Neutral basket · simulated borrow</option>
+                            </select>
+                        </label>
+                        <button type="button" class="btn-secondary" id="loadReversion">Use template</button>
                         <p class="muted">Automatic scalars need 250 earlier valid observations. Estimating scalars does not change your active strategy.</p>
                         <label>Daily history
                             <select id="forecastSource">
@@ -114,7 +122,7 @@
                         <button type="button" class="btn-secondary" id="estimateScalar">Estimate scalars</button>
                         <p id="scalarStatus" class="muted" role="status"></p>
                         <div class="table-wrap" id="scalarResults"></div>
-                        <h3>Single-symbol simulation</h3>
+                        <h3>Simulation</h3>
                         <label>Rule weights
                             <select id="forecastWeights">
                                 <option value="equal">Equal</option>
@@ -131,7 +139,7 @@
                                 <option value="fixed">Fixed (research only)</option>
                             </select>
                         </label>
-                        <p class="muted">Preview replaces the active draft on success. Daily, long-only, 1× leverage. Not eligible for live orders.</p>
+                        <p class="muted">Preview replaces the active draft on success. Baskets use a common gross budget and simulated borrow, not individual volatility targets. Use Yahoo for multiple instruments. No live orders.</p>
                         <button type="button" class="btn-secondary" id="previewForecast">Preview &amp; use forecast</button>
                         <p class="muted" id="forecastStatus" role="status"></p>
                         <div id="forecastCharts" hidden>

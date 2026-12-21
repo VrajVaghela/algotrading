@@ -195,6 +195,13 @@ symbol selected in Studio. `fixed` capital is research-only; no forecast
 strategy can place live orders. See [forecast replay and restart
 semantics](docs/superpowers/specs/2026-12-22-forecast-replay.md).
 
+In **Studio → Forecast calibration & replay**, load a mean-reversion template
+or compile “linear mean reversion TCS”, “Bollinger mean reversion INFY” or
+“cross-sectional mean reversion TCS INFY RELIANCE”. Preview edits, then
+backtest or start paper. The basket requires independent daily prices, uses
+one gross budget and rejects incomplete rebalances. Shorts are simulated
+borrow only. See [signals and rounding](docs/superpowers/specs/2026-12-22-mean-reversion.md).
+
 ## Portfolio weights
 
 Use **Portfolio → Preview weights** with a forecast system and a list of

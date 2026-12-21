@@ -8,11 +8,13 @@ from .. import limits
 from ..dsl_strategy import _compute_indicators, predicate_values
 from ..forecast.combine import combine
 from ..forecast.engine import round_block, sizing_capital, target_position, trade_delta
+from ..forecast.spec import basket_rule
 from ..forecast.vol import ewma_vol
 from ..risk import RiskConfig
 from ..web import json_safe
 from .book import PortfolioBook
 from .checks import check_target
+from .grouped import NeutralBasket
 from .idm import idm
 from .spec import PortfolioSpec
 from .weights import check_portfolio_work, fit_schedule, subsystem_returns
@@ -93,10 +95,26 @@ class PortfolioReplay:
         limits.bounded_int(len(panel.index), "panel bars", limits.MAX_PANEL_BARS)
         settings = self.spec["forecast"]
         check_portfolio_work(panel, config.method, len(settings["rules"]))
+        self.filters = {}
+        rule = basket_rule(self.spec)
+        self.group = NeutralBasket(panel, config, rule) if rule else None
+        if self.group:
+            self.fits = [
+                {
+                    "source": "neutral_basket",
+                    "as_of": ts,
+                    "warnings": [],
+                    "symbols": self.names,
+                    "idm": 1.0,
+                    "observations": 1,
+                    "fit_end": ts,
+                }
+                for ts in panel.index
+            ]
+            return
         self.fits = _fits(panel, config)
         self.forecasts = combine(panel, settings)
         self.sigma = ewma_vol(panel.close.where(panel.tradable), settings.get("vol_span", 36))
-        self.filters = {}
         if self.spec["entry"] or self.spec["exit"]:
             for s in self.names:
                 self.filters[s] = _compute_indicators(panel.frame(s), self.spec).set_index("date")
@@ -119,9 +137,14 @@ class PortfolioReplay:
                 if i <= intent["decision_bar"] or date <= intent["decision_date"]:
                     raise ValueError("A fill must follow its decision")
                 eligible[s] = intent["target"] if self.config.active(s, date[:10]) else 0
-        reductions, increases, factor = book.batch(
-            eligible, date, self.risk.max_leverage, freeze=stale or book.state["halted"]
-        )
+        if self.group:
+            reductions, increases, factor = self.group.executable(
+                book, eligible, date, self.risk.max_leverage
+            )
+        else:
+            reductions, increases, factor = book.batch(
+                eligible, date, self.risk.max_leverage, freeze=stale or book.state["halted"]
+            )
         fills = []
         for orders in (reductions, increases):
             for s, delta in orders.items():
@@ -181,6 +204,10 @@ class PortfolioReplay:
             state["pending"].clear()
         capital = sizing_capital(self.execution["capital_mode"], self.config.initial_capital, equity)
         fit = self.fits[i]
+        if self.group:
+            details = self.group.decide(self, i, valid, capital, review)
+            fit["weights"] = {s: d["weight"] for s, d in details.items()}
+            return self._record(i, review, equity, capital, dd, details, fills, scale, 1.0, None)
         details, targets = {}, {}
         for s in self.names:
             old = book.positions[s]
@@ -256,13 +283,20 @@ class PortfolioReplay:
                     "reason": detail["reason"],
                     "product": self.execution["product"],
                 }
+        return self._record(
+            i, review, equity, capital, dd, details, fills, scale, risk_scale * decision_scale, desired
+        )
+
+    def _record(self, i, review, equity, capital, dd, details, fills, scale, decision_scale, desired):
+        book = self.book
+        state = book.state
         state["bar_index"] = i + 1
         gross = sum(abs(qty) * book.marks[s] for s, qty in book.positions.items())
         planned = sum(abs(d["position"] + d["delta"]) * d["price"] for d in details.values())
         return json_safe(
             {
                 "bar_index": i,
-                "date": date,
+                "date": self.panel.index[i].isoformat(),
                 "review": review,
                 "positions": book.positions,
                 "equity": equity,
@@ -272,16 +306,18 @@ class PortfolioReplay:
                 "gross_exposure": gross / equity if equity > 0 else None,
                 "drawdown_pct": dd,
                 "halted": state["halted"],
-                "requested_risk": self.risk.target_annual_vol,
+                "requested_risk": None if self.group else self.risk.target_annual_vol,
                 "effective_target": self.risk.target_annual_vol * min(1.0, planned / desired)
                 if desired
+                else None
+                if self.group
                 else 0.0,
                 "detail": details,
-                "fit_date": fit["as_of"],
+                "fit_date": self.fits[i]["as_of"],
                 "fills": fills,
                 "pending_intent": state["pending"],
                 "fill_scale": scale,
-                "decision_scale": risk_scale * decision_scale,
+                "decision_scale": decision_scale,
                 "attribution": state["attribution"],
             }
         )
@@ -301,7 +337,11 @@ def run_portfolio(panel, config):
     if config.preset == "asset_allocator" and not config.holidays:
         warnings.append("Weekday calendar only; supply known exchange holidays for shortened weeks")
     latest = next((point for point in reversed(history) if point["review"]), history[-1])
-    checks = {s: check_target(d, config) for s, d in latest["detail"].items()}
+    if replay.group:
+        warnings.append("Neutral basket: common gross budget, simulated borrow; no per-leg volatility target")
+        checks = {s: {"warnings": []} for s in panel.symbols}
+    else:
+        checks = {s: check_target(d, config) for s, d in latest["detail"].items()}
     return PortfolioResult(
         history, fills, [f["trade"] for f in fills if f["trade"]], json_safe(fits), checks, warnings
     )
