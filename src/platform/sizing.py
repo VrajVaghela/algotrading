@@ -98,36 +98,41 @@ def effective_sizing_timeframe(
     request_timeframe: Optional[str] = None,
 ) -> Optional[str]:
     """
-    Timeframe used for vol/stop cadence.
+    Explicit timeframe for vol/stop cadence, or None to infer causally.
 
-    Request timeframe overrides the Spec when market data is fetched at that
-    interval. CSV/replay does not resample, so a known bar spacing on the
-    loaded frame wins over the request label.
+    Live fetches use the request interval (request overrides Spec). CSV/replay
+    does not resample and must not inherit a Spec/request daily label: cadence
+    is inferred later from bars up to each decision bar. `df` is unused for the
+    explicit choice so a date-filtered window cannot change earlier decisions.
     """
+    del df  # cadence for CSV is decided per bar, not from the filtered window
     meta = meta or {}
     spec_tf = ((spec or {}).get("universe") or {}).get("timeframe")
     requested = request_timeframe or meta.get("timeframe") or spec_tf
     requested = str(requested).strip().lower() if requested else None
     source = str(meta.get("resolved_source") or meta.get("source") or "").strip().lower()
-    detected = infer_frame_timeframe(df)
-    csv_like = source in ("", "csv", "replay", "historical", "auto")
-    if csv_like and detected:
-        return detected
-    return requested or detected
+    if source == "live":
+        return requested
+    # CSV / replay / unspecified: never treat a one-bar window as daily.
+    return None
 
 
 def resolve_cadence(df: pd.DataFrame, timeframe: Optional[str] = None) -> str:
     """
     Return 'intraday', 'daily', or 'unknown'.
 
-    Explicit effective timeframe wins. A single bar has no spacing, so
-    cadence is unknown unless the caller passed a timeframe.
+    Explicit effective timeframe wins. An unrecognized label is unknown rather
+    than inferred from a window that may include bars after the decision.
+    With no label, cadence is inferred only from the frame the caller passed;
+    a single bar has no spacing, so cadence is unknown.
     """
     tf = (timeframe or "").strip().lower()
-    if tf in _INTRADAY_TIMEFRAMES or tf == "intraday":
-        return "intraday"
-    if tf in _DAILY_TIMEFRAMES or tf == "daily":
-        return "daily"
+    if tf:
+        if tf in _INTRADAY_TIMEFRAMES or tf == "intraday":
+            return "intraday"
+        if tf in _DAILY_TIMEFRAMES or tf == "daily":
+            return "daily"
+        return "unknown"
     if df is None or "date" not in df.columns or len(df) < 2:
         return "unknown"
     return "intraday" if is_intraday_frame(df) else "daily"
@@ -147,15 +152,35 @@ def daily_instrument_vol_series(
     if df is None or len(df) == 0:
         return pd.Series(dtype=float)
 
-    cadence = resolve_cadence(df, timeframe)
-    if cadence == "unknown":
-        return pd.Series(float("nan"), index=df.index, dtype=float)
+    if timeframe:
+        cadence = resolve_cadence(df, timeframe)
+        if cadence == "unknown":
+            return pd.Series(float("nan"), index=df.index, dtype=float)
+        if cadence == "daily":
+            return _daily_atr_vol(df, period)
+        return _intraday_completed_daily_vol(df, period)
 
-    if cadence == "daily":
-        vol = atr_series(df, period=period)
-        vol.index = df.index
-        return vol
+    # No explicit timeframe: infer and measure only from bars up to each decision.
+    # A single bar cannot show spacing, so vol stays unknown and size stays 0.
+    values = []
+    for i in range(len(df)):
+        prefix = df.iloc[: i + 1]
+        if len(prefix) < 2:
+            values.append(float("nan"))
+            continue
+        cadence_tf = "intraday" if is_intraday_frame(prefix) else "1d"
+        prefix_vol = daily_instrument_vol_series(prefix, period=period, timeframe=cadence_tf)
+        values.append(float(prefix_vol.iloc[-1]))
+    return pd.Series(values, index=df.index, dtype=float)
 
+
+def _daily_atr_vol(df: pd.DataFrame, period: int) -> pd.Series:
+    vol = atr_series(df, period=period)
+    vol.index = df.index
+    return vol
+
+
+def _intraday_completed_daily_vol(df: pd.DataFrame, period: int) -> pd.Series:
     tmp = df.copy()
     tmp["_dt"] = pd.to_datetime(tmp["date"])
     tmp = tmp.set_index("_dt").sort_index()

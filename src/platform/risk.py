@@ -44,7 +44,9 @@ class RiskConfig:
         half_spread = float(
             sizing.get("half_spread", constraints.get("half_spread", 0.0)) or 0.0
         )
-        timeframe = timeframe or (spec.get("universe") or {}).get("timeframe")
+        # Spec/universe labels are not data cadence. Live bind supplies the
+        # fetch interval; CSV/replay leaves this unset so cadence is inferred
+        # only from bars up to each decision.
 
         vol_input = value
         if mode == "percent_equity":
@@ -120,11 +122,10 @@ class RiskConfig:
         request_timeframe: Optional[str] = None,
     ) -> "RiskConfig":
         """Point sizing and stops at the cadence of the frame actually loaded."""
-        resolved = effective_sizing_timeframe(
+        # None means infer causally per decision bar (CSV / unknown window).
+        self.timeframe = effective_sizing_timeframe(
             df, meta=meta, spec=spec, request_timeframe=request_timeframe
         )
-        if resolved:
-            self.timeframe = resolved
         return self
 
     def execution_hooks(

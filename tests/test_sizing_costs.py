@@ -740,5 +740,221 @@ class TestRequestTimeframeOverride(unittest.TestCase):
         self.assertEqual(bt.get_json().get("trades") or [], [])
 
 
+class TestCausalPrefixDecisions(unittest.TestCase):
+    """Truncate vs extended data must not change decisions on the common prefix."""
+
+    def setUp(self):
+        from src.api_server import app
+
+        init_db()
+        self.db = get_session()
+        self.user = register_user(self.db, f"causal{id(self)}@example.com", "secret12")
+        self.client = app.test_client()
+
+    def tearDown(self):
+        self.db.close()
+
+    def _intraday_two_sessions(self) -> pd.DataFrame:
+        rows = []
+        for day, start in (("2024-01-02", "09:15:00"), ("2024-01-03", "09:15:00")):
+            stamps = pd.date_range(f"{day} {start}", periods=4, freq="5min")
+            for ts in stamps:
+                rows.append(
+                    {
+                        "date": ts,
+                        "open": 100.0,
+                        "high": 101.0,
+                        "low": 99.0,
+                        "close": 100.0,
+                        "volume": 1000,
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    def _spec(self, mode: str, value: float, timeframe: str = "1d", *, delayed_entry: bool = True) -> dict:
+        indicators = [{"id": "sma", "type": "sma", "params": {"period": 5}}] if delayed_entry else []
+        entry = "sma > 0" if delayed_entry else "close > 0"
+        exit_ = "sma < 0" if delayed_entry else "close < 0"
+        return validate_spec(
+            default_spec(
+                universe={"symbols": ["BANKNIFTY"], "timeframe": timeframe, "market": "IN"},
+                sizing={
+                    "mode": mode,
+                    "value": value,
+                    "atr_period": 1,
+                    "atr_stop_mult": 2.0,
+                    "max_leverage": 10,
+                    "half_spread": 0.001,
+                },
+                indicators=indicators,
+                entry={"long": entry},
+                exit={"long": exit_},
+            )
+        )
+
+    def _bind(self, spec, df, source: str, timeframe: str):
+        risk = RiskConfig.from_spec(spec)
+        risk.bind_frame_cadence(
+            df,
+            spec=spec,
+            meta={"resolved_source": source, "timeframe": timeframe},
+            request_timeframe=timeframe if source == "live" else None,
+        )
+        return risk
+
+    def _decision_trace(self, df, spec, source, timeframe):
+        risk = self._bind(spec, df, source, timeframe)
+        sizer = risk.share_sizer(df)
+        stop_fn = risk.stop_distance_fn(df)
+        rows = []
+        for i in range(len(df)):
+            price = float(df["close"].iloc[i])
+            shares = 0.0 if sizer is None else round(float(sizer(100_000, price, i)), 6)
+            stop = None if stop_fn is None else stop_fn(price, i)
+            stop_r = None if stop is None else round(float(stop), 6)
+            rows.append((str(df["date"].iloc[i]), shares, stop_r))
+        return rows
+
+    def _backtest_entries(self, df, spec, source, timeframe):
+        risk = self._bind(spec, df, source, timeframe)
+        result = run_backtest(
+            df,
+            DSLStrategy(spec=spec),
+            initial_capital=100_000,
+            commission=0.001,
+            slippage=0.0005,
+            risk=risk,
+        )
+        return [
+            (str(pd.Timestamp(t.entry_date)), round(float(t.shares), 6), round(float(t.entry_price), 6))
+            for t in result.trades
+        ]
+
+    def _paper_prefix(self, df, spec, source, timeframe, bars: int):
+        session = start_paper_session(
+            self.db,
+            self.user.id,
+            df,
+            spec,
+            initial_capital=100_000,
+            commission=0.001,
+            slippage=0.0005,
+            market_meta={"resolved_source": source, "timeframe": timeframe},
+        )
+        payload = step_paper_session(self.db, session, df, bars=bars, exhaust_completes=False)
+        fills = [
+            (f.get("action"), f.get("bar_index"), round(float((f.get("position") or {}).get("shares") or 0.0), 6))
+            for f in payload["fills"]
+            if f.get("action") != "EOD_FLAT"
+        ]
+        pos = payload["position"]
+        shares = round(float(pos["shares"]), 6) if pos else 0.0
+        return fills, shares, float(payload["cash"])
+
+    def _assert_prefix_stable(self, full, spec, mode, source, timeframe, cuts):
+        full_trace = self._decision_trace(full, spec, source, timeframe)
+        full_entries = self._backtest_entries(full, spec, source, timeframe)
+        self.assertTrue(full_entries, msg=f"{mode} {source} never entered")
+        paper_opened = False
+        for cut in cuts:
+            prefix = full.iloc[:cut].reset_index(drop=True)
+            prefix_trace = self._decision_trace(prefix, spec, source, timeframe)
+            self.assertEqual(
+                prefix_trace,
+                full_trace[:cut],
+                msg=f"size/stop {mode} {source} cut={cut}",
+            )
+            prefix_entries = self._backtest_entries(prefix, spec, source, timeframe)
+            prefix_dates = {str(pd.Timestamp(d)) for d in prefix["date"]}
+            extended_on_prefix = [e for e in full_entries if str(pd.Timestamp(e[0])) in prefix_dates]
+            self.assertEqual(
+                prefix_entries,
+                extended_on_prefix,
+                msg=f"{mode} {source} cut={cut}",
+            )
+
+            paper_fills, paper_shares, paper_cash = self._paper_prefix(
+                prefix, spec, source, timeframe, bars=cut
+            )
+            if any(fill[0] == "BUY" for fill in paper_fills):
+                paper_opened = True
+            session_full = start_paper_session(
+                self.db,
+                self.user.id,
+                full,
+                spec,
+                initial_capital=100_000,
+                commission=0.001,
+                slippage=0.0005,
+                market_meta={"resolved_source": source, "timeframe": timeframe},
+            )
+            stepped = step_paper_session(
+                self.db, session_full, full, bars=cut, exhaust_completes=False
+            )
+            full_fills = [
+                (f.get("action"), f.get("bar_index"), round(float((f.get("position") or {}).get("shares") or 0.0), 6))
+                for f in stepped["fills"]
+                if f.get("action") != "EOD_FLAT"
+            ]
+            self.assertEqual(paper_fills, full_fills, msg=f"paper {mode} {source} cut={cut}")
+            full_pos = stepped["position"]
+            full_shares = round(float(full_pos["shares"]), 6) if full_pos else 0.0
+            self.assertEqual(paper_shares, full_shares)
+            self.assertAlmostEqual(paper_cash, float(stepped["cash"]), places=6)
+        self.assertTrue(paper_opened, msg=f"paper {mode} {source} never opened")
+
+    def test_prefix_matches_extended_backtest_and_paper(self):
+        intraday = self._intraday_two_sessions()
+        daily = _daily_ohlcv(8, close=100.0, half_range=1.0)
+        # Include the one-bar CSV window that previously flipped cadence.
+        for mode, value in (("volatility_target", 20), ("risk_percent", 1.0)):
+            for source, timeframe in (("live", "5m"), ("csv", "1d")):
+                spec = self._spec(mode, value, timeframe="1d")
+                self._assert_prefix_stable(intraday, spec, mode, source, timeframe, (1, 3, 4, 5, 8))
+            for source, timeframe in (("live", "1d"), ("csv", "1d")):
+                spec = self._spec(mode, value, timeframe="1d")
+                self._assert_prefix_stable(daily, spec, mode, source, timeframe, (1, 2, 4, 6))
+
+    def test_csv_end_window_does_not_erase_first_bar_decision(self):
+        from unittest.mock import patch
+
+        full = self._intraday_two_sessions().iloc[:3].reset_index(drop=True)
+        for mode, value in (("volatility_target", 20), ("risk_percent", 1.0)):
+            # Bar-0 entry so a one-bar daily fallback would actually fill.
+            spec = self._spec(mode, value, delayed_entry=False)
+            decisions = []
+            finals = []
+            with patch("src.api_server.get_data", return_value=full):
+                for end in ("2024-01-02 09:15:00", "2024-01-02 09:25:00"):
+                    resp = self.client.post(
+                        "/api/backtest/dsl",
+                        json={
+                            "spec": spec,
+                            "data_source": "csv",
+                            "symbol": "BANKNIFTY",
+                            "end": end,
+                            "initial_capital": 100_000,
+                            "commission": 0.001,
+                            "slippage": 0.0005,
+                        },
+                    )
+                    self.assertEqual(resp.status_code, 200, resp.get_json())
+                    body = resp.get_json()
+                    self.assertEqual(body.get("market_data", {}).get("resolved_source"), "csv")
+                    trades = body.get("trades") or []
+                    first = [
+                        t
+                        for t in trades
+                        if str(t.get("entry_date", "")).startswith("2024-01-02 09:15:00")
+                    ]
+                    decisions.append(
+                        [(t.get("entry_date"), t.get("entry_price"), t.get("pnl")) for t in first]
+                    )
+                    finals.append(round(float(body.get("summary", {}).get("final_value") or body.get("final_value") or 0.0), 2))
+            self.assertEqual(decisions[0], decisions[1], msg=mode)
+            self.assertEqual(decisions[0], [])
+            self.assertEqual(finals[0], finals[1], msg=mode)
+
+
 if __name__ == "__main__":
     unittest.main()

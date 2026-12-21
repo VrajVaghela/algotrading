@@ -637,7 +637,10 @@ def api_sizing_preview():
                     df,
                     spec={"universe": data.get("universe") or {}},
                     request_timeframe=data.get("timeframe"),
-                    meta={"source": "csv", "timeframe": data.get("timeframe")},
+                    meta={
+                        "resolved_source": "live" if data.get("timeframe") else "csv",
+                        "timeframe": data.get("timeframe"),
+                    },
                 )
                 series = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
                 finite = series.dropna()
