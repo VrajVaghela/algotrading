@@ -217,7 +217,9 @@ class BacktestEngine:
             signals_df = strategy.generate_signals(df.copy())
             self._run_classic(signals_df)
 
-        if self.position is not None and (replay is None or replay.legacy):
+        if self.position is not None and replay is not None and replay.legacy:
+            replay.finish_legacy()
+        elif self.position is not None and replay is None:
             last_row = signals_df.iloc[-1]
             close_px = last_row['close']
             if 'tradable' in signals_df:

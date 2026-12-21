@@ -164,7 +164,8 @@ class PerformanceAnalyzer:
         cummax = equity.cummax()
         drawdown = equity - cummax
         max_drawdown = drawdown.min()
-        max_drawdown_pct = (max_drawdown / cummax[drawdown.idxmin()]) * 100 if cummax[drawdown.idxmin()] > 0 else 0
+        # The deepest percentage drawdown need not be the largest rupee loss.
+        max_drawdown_pct = (equity / cummax - 1).min() * 100
         
         # Calmar Ratio (annualized return / max drawdown)
         n_days = len(equity_curve)

@@ -14,6 +14,7 @@ from requests import RequestException
 from sqlalchemy.orm import Session
 
 from ..backtest_engine import BacktestEngine, Position
+from .limits import MAX_PANEL_BARS
 from .broker.base import BrokerError, BrokerTimeoutError, OrderResult, sanitize_broker_message
 from .broker.factory import credentials_present, get_broker, require_live_allowed
 from .broker.service import quantity_from_notional, reconcile_order, submit_and_reconcile
@@ -622,7 +623,8 @@ def _persist_step_outcome(
         "bar_index": bar_index,
         "position_json": json.dumps(_serialize_position(engine.position)),
         "fills_json": json.dumps(fills),
-        "equity_json": json.dumps(equity_hist[-500:]),
+        "equity_json": json.dumps(equity_hist[-500:] if _execution_mode(meta) == "live"
+                                  else equity_hist[-MAX_PANEL_BARS:]),
         "meta_json": json.dumps(meta),
         "status": status,
     }
@@ -1194,20 +1196,9 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         "stepping",
     ):
         if replay.legacy and engine.position is not None:
-            last = last_tradable_row(signals_df)
-            if last is None:
-                last = signals_df.iloc[-1]
-            engine._close_position(last["date"], float(last["close"]))
-            fills.append(
-                {
-                    "date": str(last["date"]),
-                    "action": "EOD_FLAT",
-                    "equity": engine.cash,
-                    "close": float(last["close"]),
-                    "bar_index": next_bar_index - 1,
-                }
-            )
-            last_close = float(last["close"])
+            fill = replay.finish_legacy()
+            fills.append(fill)
+            last_close = float(fill["close"])
         next_status = "completed"
     elif next_status == "stepping":
         next_status = "active"

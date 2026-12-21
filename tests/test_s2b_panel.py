@@ -175,18 +175,21 @@ class API(unittest.TestCase):
             self.assertIn('id="watchNotice"', page.text)
             self.assertIn('id="fillTiming"', page.text)
             self.assertIn('id="costPreset"', page.text)
+            self.assertIn('id="reportDrawer"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
         harness = """
         const assert = require('node:assert/strict');
         const window = {location:{origin:''}}, localStorage = {getItem: () => 'test'};
+        window.matchMedia = () => ({matches:true});
+        class Chart { destroy(){} }
         const elements = {};
         const document = {
             addEventListener(){}, querySelectorAll: () => [], querySelector: () => null,
             getElementById: id => elements[id] ??= {
                 addEventListener(key, fn){ this[key] = fn; }, classList:{toggle(){}},
-                dataset:{}, options:[], value:''
+                dataset:{}, options:[], value:'', showModal(){}
             }
         };
         let result, sent;
@@ -220,6 +223,22 @@ class API(unittest.TestCase):
             result = {success:false, error:'Invalid shares'};
             await $('previewFees').click();
             assert.equal($('costResult').textContent, 'Invalid shares');
+            result = {success:true, tearsheet:{
+                risk:{max_drawdown_pct:-10, longest_underwater:1}, rate:{daily_deduction:0},
+                daily:[{date:'2025-01-01', drawdown_pct:0, rolling_sharpe:null}],
+                symbols:{}, monthly:{'2025-01':-.02}, yearly:{'2025':-.02}, warnings:['<short>']
+            }};
+            await $('studioReport').click();
+            assert.equal(sent.spec.execution.fill, 'next_close');
+            assert.match($('reportCalendar').innerHTML, /class="loss">-2.00/);
+            assert.match($('reportWarnings').innerHTML, /&lt;short&gt;/);
+            assert.match($('reportStatus').textContent, /1 sessions/);
+            state.paperSessionId = 55;
+            result = {success:false, error:'Insufficient history'};
+            await $('paperReport').click();
+            assert.equal(sent.paper_session_id, 55);
+            assert.equal($('reportBody').hidden, true);
+            assert.equal($('reportStatus').textContent, 'Insufficient history');
             state.watchlistId = 1;
             $('watchProvider').value = 'csv';
             result = {success:true, warnings:['Shared replay'], results:[

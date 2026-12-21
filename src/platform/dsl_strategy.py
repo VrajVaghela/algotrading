@@ -274,6 +274,7 @@ class DSLReplay:
         if not self.legacy and pd.Timestamp(date) <= pd.Timestamp(intent["decision_date"]):
             raise ValueError("A queued fill requires a later bar")
         self.pending = None
+        cash_before = engine.cash
         closing = action in ("SELL", "COVER")
         if closing:
             side = "LONG" if action == "SELL" else "SHORT"
@@ -295,18 +296,41 @@ class DSLReplay:
             side = "BUY" if action in ("BUY", "COVER") else "SELL"
             costs = engine.cost_ledger.charge(side, fill, qty, date, intent["decision_date"])
             engine.cash -= sum(costs.values())
-            costs.update(slippage=price * qty * max(0., engine.slippage),
-                         half_spread=price * qty * engine.half_spread)
-            intent = {**intent, "costs": costs}
+        else:
+            # Legacy percent sizing charged commission on allocated cash, not
+            # on the reduced notional. Use the actual cash movement in both cases.
+            flow = (-1 if action in ("BUY", "COVER") else 1) * qty * fill
+            costs = {"commission": max(0., cash_before + flow - engine.cash)}
+        costs.update(slippage=price * qty * max(0., engine.slippage),
+                     half_spread=price * qty * engine.half_spread)
         pos = engine.position
         snapshot = {**asdict(pos), "entry_date": str(pos.entry_date)} if pos else None
         self.fills.append({
-            **intent, "date": str(date), "bar_index": i, "price": fill, "quantity": qty,
+            **intent, "costs": costs, "date": str(date), "bar_index": i, "price": fill, "quantity": qty,
             "action": "STOP" if self.legacy and intent["reason"] == "STOP" else action,
             "signal": Signal[action].value, "position": snapshot, "cash": engine.cash,
             "equity": engine._calculate_equity(price), "close": price, "timing": self.timing,
         })
         return closing
+
+    def finish_legacy(self):
+        """Record legacy end liquidation without rewriting the last decision mark."""
+        pos = self.engine.position
+        i = len(self.data) - 1
+        price = float(self.data.close.iat[i])
+        date = self.data.date.iat[i]
+        if "tradable" in self.data.columns:
+            eligible = self.data.loc[self.data["tradable"].fillna(False).astype(bool)]
+            if not eligible.empty:
+                i = int(self.data.index.get_loc(eligible.index[-1]))
+                price = float(eligible.close.iloc[-1])
+                date = eligible.date.iloc[-1]
+        elif self.last_mark is not None:
+            price = float(self.last_mark)
+        self.pending = {"action": "SELL" if pos.side == "LONG" else "COVER", "reason": "EOD_FLAT"}
+        self._execute(date, price, i)
+        self.fills[-1]["action"] = "EOD_FLAT"
+        return self.fills[-1]
 
     def step(self, i):
         engine = self.engine

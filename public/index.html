@@ -98,6 +98,7 @@
                     <h2>Results</h2>
                     <p id="fillSummary" class="muted" role="status"></p>
                     <div class="metric-grid" id="studioMetrics"></div>
+                    <button type="button" class="btn-secondary" id="studioReport" disabled>Strategy tearsheet</button>
                     <div class="chart-frame">
                         <div class="contour-empty" id="studioContourEmpty">
                             <svg viewBox="0 0 320 72" aria-hidden="true">
@@ -301,6 +302,7 @@
                         <button type="button" class="btn-ghost" id="paperStopBtn" disabled>Stop</button>
                     </div>
                     <div class="metric-grid" id="paperMetrics"></div>
+                    <button type="button" class="btn-secondary" id="paperReport" disabled>Paper tearsheet</button>
                     <pre class="spec-box" id="paperLog">No active paper session.</pre>
                 </div>
                 <div class="panel">
@@ -317,6 +319,34 @@
             </section>
         </main>
     </div>
+    <dialog id="reportDrawer" aria-labelledby="reportTitle">
+        <form method="dialog"><button class="btn-ghost">Close</button></form>
+        <h2 id="reportTitle">Tearsheet</h2>
+        <div class="risk-grid">
+            <label>Financing
+                <select id="reportPolicy">
+                    <option value="funded">Funded overnight</option>
+                    <option value="intraday">Intraday</option>
+                    <option value="self_financing_ex_interest">Self-financing, no interest</option>
+                </select>
+            </label>
+            <label>Annual INR rate % <input id="reportRate" type="number" min="0" max="100" step="0.1" placeholder="5 (assumed)"></label>
+            <label class="check"><input type="checkbox" id="reportBenchmark"> Compare NIFTY 50</label>
+        </div>
+        <button type="button" class="btn-secondary" id="refreshReport">Refresh report</button>
+        <p class="muted" id="reportStatus" role="status"></p>
+        <div id="reportBody" hidden>
+            <div id="reportRisk" class="table-wrap"></div>
+            <h3>Daily drawdown %</h3>
+            <canvas id="reportDrawdown" height="100" aria-label="Daily drawdown"></canvas>
+            <h3>126-session rolling Sharpe</h3>
+            <canvas id="reportSharpe" height="100" aria-label="Rolling Sharpe"></canvas>
+            <h3>Compounded returns %</h3>
+            <div id="reportCalendar" class="table-wrap"></div>
+            <p class="muted" id="reportDetails"></p>
+            <ul id="reportWarnings" class="warnings"></ul>
+        </div>
+    </dialog>
     <div class="loading-overlay hidden" id="loadingOverlay"><div class="spinner"></div><span>Working…</span></div>
     <script src="app.js"></script>
 </body>

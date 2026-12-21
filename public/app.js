@@ -217,10 +217,82 @@ function setSpec(spec, meta = {}) {
     }
     const ready = !!spec;
     $('studioBacktestBtn').disabled = !ready;
+    $('studioReport').disabled = !ready;
     $('studioSaveBtn').disabled = !ready;
     $('studioPaperBtn').disabled = !ready;
     $('paperStartBtn').disabled = !ready;
 }
+
+/* Shared strategy and simulated paper reports */
+const reportNumber = (n, factor = 1) => Number.isFinite(n) ? (n * factor).toFixed(2) : '—';
+
+function renderReport(sheet) {
+    const rows = [
+        ['CAGR %', 'cagr', 100], ['Volatility %', 'volatility', 100],
+        ['Sharpe', 'sharpe'], ['Sortino', 'sortino'], ['Skew', 'skew'],
+        ['Excess kurtosis', 'excess_kurtosis'], ['95:5 tail ratio', 'tail_ratio'],
+    ];
+    $('reportRisk').innerHTML = `<table><thead><tr><th>Risk</th><th>Net</th><th>Matched gross</th></tr></thead>
+        <tbody>${rows.map(([label, key, factor]) => `<tr><td>${label}</td>
+        <td>${reportNumber(sheet.risk[key], factor)}</td>
+        <td>${reportNumber(sheet.gross_risk?.[key], factor)}</td></tr>`).join('')}</tbody></table>`;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const cell = v => `<td class="${v > 0 ? 'gain' : v < 0 ? 'loss' : ''}">${reportNumber(v, 100)}</td>`;
+    $('reportCalendar').innerHTML = `<table class="heatmap"><thead><tr><th>Year</th>
+        ${months.map(m => `<th>${m}</th>`).join('')}<th>Total</th></tr></thead>
+        <tbody>${Object.entries(sheet.yearly).map(([year, total]) =>
+        `<tr><th>${escapeHtml(year)}</th>${months.map((_, i) =>
+            cell(sheet.monthly[`${year}-${String(i + 1).padStart(2, '0')}`])).join('')}${cell(total)}</tr>`
+        ).join('')}</tbody></table>`;
+    const b = sheet.benchmark;
+    $('reportDetails').textContent = [
+        `Worst drawdown ${reportNumber(sheet.risk.max_drawdown_pct)}%`,
+        `Longest underwater ${sheet.risk.longest_underwater} sessions`,
+        `Positive months ${reportNumber(sheet.monthly_hit_rate, 100)}%`,
+        `Positive years ${reportNumber(sheet.yearly_hit_rate, 100)}%`,
+        ...Object.entries(sheet.symbols).map(([symbol, s]) =>
+            `${symbol}: ${reportNumber(s.turnover)} round trips/year, SR drag ${reportNumber(s.annual_sr_drag)}`),
+        b && `NIFTY 50: β ${reportNumber(b.beta)}, annual α ${reportNumber(b.alpha, 100)}%, ` +
+            `correlation ${reportNumber(b.correlation)}, tracking error ${reportNumber(b.tracking_error, 100)}%, ` +
+            `information ratio ${reportNumber(b.information_ratio)}`,
+    ].filter(Boolean).join(' · ');
+    $('reportWarnings').innerHTML = sheet.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('');
+    $('reportBody').hidden = false;
+    const labels = sheet.daily.map(p => p.date);
+    state.ddChart = lineChart($('reportDrawdown'), labels, sheet.daily.map(p => p.drawdown_pct), state.ddChart);
+    state.srChart = lineChart($('reportSharpe'), labels, sheet.daily.map(p => p.rolling_sharpe), state.srChart);
+}
+
+async function refreshReport() {
+    $('reportBody').hidden = true;
+    $('reportStatus').textContent = 'Calculating…';
+    const requestId = state.reportRequest = (state.reportRequest || 0) + 1;
+    const settings = { financing: $('reportPolicy').value };
+    if ($('reportRate').value !== '') settings.annual_rate = Number($('reportRate').value) / 100;
+    if ($('reportBenchmark').checked) settings.benchmark = 'NIFTY 50';
+    try {
+        const data = await api('/api/analytics/tearsheet', {
+            method: 'POST', body: JSON.stringify({ ...state.reportSource, ...settings }),
+        });
+        if (requestId !== state.reportRequest) return;
+        renderReport(data.tearsheet);
+        $('reportStatus').textContent = `${data.tearsheet.daily.length} sessions · ` +
+            `Annualized cash deduction ${reportNumber(data.tearsheet.rate.daily_deduction * 252, 100)}%`;
+    } catch (e) {
+        if (requestId === state.reportRequest) $('reportStatus').textContent = e.message;
+    }
+}
+
+function openReport(paper) {
+    state.reportSource = paper ? {paper_session_id: state.paperSessionId} : {spec: applyRiskToSpec(state.currentSpec)};
+    $('reportTitle').textContent = paper ? 'Paper tearsheet' : 'Strategy tearsheet';
+    $('reportDrawer').showModal();
+    return refreshReport();
+}
+
+$('refreshReport').addEventListener('click', refreshReport);
+$('studioReport').addEventListener('click', () => openReport(false));
+$('paperReport').addEventListener('click', () => openReport(true));
 
 /* Navigation */
 document.querySelectorAll('.nav-tab').forEach(btn => {
@@ -642,6 +714,7 @@ document.querySelector('[data-view="paper"]')?.addEventListener('click', () => {
 });
 
 function renderPaper(session) {
+    $('paperReport').disabled = session.execution_mode !== 'paper' || !session.equity_curve?.length;
     const stoppedPending = session.status === 'stopped' && !!session.pending_order;
     showMetrics($('paperMetrics'), {
         total_return_pct: session.return_pct,
