@@ -60,6 +60,13 @@
                         <label>Take profit % <input type="number" id="riskTake" value="3" step="0.1"></label>
                         <label>Max DD kill % <input type="number" id="riskMaxDd" value="25" step="0.5"></label>
                     </div>
+                    <label for="fillTiming">Simulated fill after a signal</label>
+                    <select id="fillTiming" disabled>
+                        <option value="next_open">Next bar open</option>
+                        <option value="next_close">Next bar close (simulation only)</option>
+                        <option value="same_close" disabled>Same close (legacy replay)</option>
+                    </select>
+                    <p id="fillWarning" class="warnings" hidden>Same-close replay is biased. Do not use it as evidence of readiness for live trading.</p>
                     <div class="row-actions">
                         <button type="button" class="btn-primary" id="compileBtn">Compile to Spec</button>
                         <button type="button" class="btn-secondary" id="studioBacktestBtn" disabled>Backtest Spec</button>
@@ -73,6 +80,7 @@
                 </div>
                 <div class="panel">
                     <h2>Results</h2>
+                    <p id="fillSummary" class="muted" role="status"></p>
                     <div class="metric-grid" id="studioMetrics"></div>
                     <div class="chart-frame">
                         <div class="contour-empty" id="studioContourEmpty">

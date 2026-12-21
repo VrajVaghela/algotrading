@@ -16,6 +16,8 @@ class Signal(Enum):
     """Trading signal types."""
     BUY = 1
     SELL = -1
+    SHORT = -2
+    COVER = 2
     HOLD = 0
 
 

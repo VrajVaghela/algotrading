@@ -22,6 +22,11 @@ ALLOWED_INDICATORS = {
 
 PRICE_FIELDS = {"open", "high", "low", "close", "volume"}
 SPECIAL_FIELDS = {"stop_pct", "take_pct"}
+LEGACY_WARNING = "Legacy same_close replay is biased and cannot be used as readiness evidence."
+
+
+def fill_timing(spec):
+    return (spec.get("execution") or {}).get("fill", "next_open" if spec.get("version") == 2 else "same_close")
 
 
 class DSLValidationError(ValueError):
@@ -31,6 +36,7 @@ class DSLValidationError(ValueError):
 
 
 def default_spec(**overrides: Any) -> Dict[str, Any]:
+    """Original v1 schema builder. New Studio, compiler and library drafts opt into next_open."""
     spec = {
         "version": 1,
         "name": "Untitled strategy",
@@ -100,6 +106,27 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
     spec.setdefault("exit", {})
     spec.setdefault("sizing", {"mode": "percent_equity", "value": 95})
     spec.setdefault("constraints", {"allow_short": False, "session": "NSE"})
+    if type(spec["version"]) is not int or spec["version"] not in (1, 2):
+        raise DSLValidationError(["Unsupported strategy version"])
+    if "execution" in spec and not isinstance(spec["execution"], dict):
+        raise DSLValidationError(["execution must be an object"])
+    if spec["version"] == 2:
+        spec.setdefault("execution", {}).setdefault("fill", "next_open")
+    allowed = ("next_open", "next_close", "same_close") if spec["version"] == 1 else ("next_open", "next_close")
+    if fill_timing(spec) not in allowed:
+        errors.append("Unsupported execution.fill for this version")
+    for field in ("constraints", "entry", "exit", "sizing"):
+        if not isinstance(spec[field], dict):
+            raise DSLValidationError([f"{field} must be an object"])
+    if not isinstance(spec["constraints"].get("allow_short", False), bool):
+        errors.append("constraints.allow_short must be a boolean")
+    if spec["constraints"].get("allow_short") and spec["entry"].get("short"):
+        execution = spec.setdefault("execution", {})
+        if any(str(product).upper() != "SIMULATED_BORROW" for product in (
+            spec.get("product", "SIMULATED_BORROW"), execution.get("product", "SIMULATED_BORROW")
+        )):
+            errors.append("Short DSL positions require simulated borrow, not a delivery product")
+        execution["product"] = "SIMULATED_BORROW"
 
     inds = spec["indicators"]
     if not isinstance(inds, list):
@@ -118,6 +145,8 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
         iid = ind.get("id") or itype
         if not iid:
             errors.append(f"indicators[{i}] missing id")
+        elif iid in PRICE_FIELDS | SPECIAL_FIELDS | {"signal", "tradable", "date", "flags"}:
+            errors.append(f"Reserved indicator id '{iid}'")
         elif iid in ids:
             errors.append(f"Duplicate indicator id '{iid}'")
         else:

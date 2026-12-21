@@ -173,6 +173,7 @@ class API(unittest.TestCase):
         with self.client.get("/") as page:
             self.assertIn('id="watchProvider"', page.text)
             self.assertIn('id="watchNotice"', page.text)
+            self.assertIn('id="fillTiming"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -196,7 +197,17 @@ class API(unittest.TestCase):
         """
         checks = """
         (async () => {
-            state.currentSpec = {}; state.watchlistId = 1;
+            setSpec({version:2});
+            assert.equal($('fillTiming').value, 'next_open');
+            setSpec({version:1});
+            assert.equal($('fillWarning').hidden, false);
+            assert.equal(state.currentSpec.execution, undefined);
+            $('fillTiming').value = 'next_close';
+            $('fillTiming').change();
+            assert.equal($('fillWarning').hidden, true);
+            showFillSummary({fill:'next_close', fills:[], pending_intent:{action:'BUY'}});
+            assert.match($('fillSummary').textContent, /Pending: BUY/);
+            state.watchlistId = 1;
             $('watchProvider').value = 'csv';
             result = {success:true, warnings:['Shared replay'], results:[
                 {symbol:'INFY', provider:'csv', metrics:{total_return_pct:3}},
@@ -204,6 +215,7 @@ class API(unittest.TestCase):
             ]};
             await $('runWatchBtn').click();
             assert.equal(sent.source, 'csv');
+            assert.equal(sent.spec.execution.fill, 'next_close');
             assert.match($('researchTable').innerHTML, /INFY · csv/);
             assert.match($('researchTable').innerHTML, /3\\.00/);
             assert.match($('researchTable').innerHTML, /TCS · csv: &lt;unavailable&gt;/);

@@ -249,53 +249,18 @@ class TechnicalIndicators:
         minus_dm_smooth = minus_dm.ewm(alpha=alpha, adjust=False).mean()
         
         # Calculate DI
-        plus_di = 100 * (plus_dm_smooth / tr_smooth)
-        minus_di = 100 * (minus_dm_smooth / tr_smooth)
+        denominator = tr_smooth.where(tr_smooth > 0)
+        plus_di = 100 * (plus_dm_smooth / denominator)
+        minus_di = 100 * (minus_dm_smooth / denominator)
         
         # Calculate DX
-        dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di)
+        total = plus_di + minus_di
+        dx = (100 * abs(plus_di - minus_di) / total.where(total > 0)).fillna(0.0)
         
         # Calculate ADX (smoothed DX)
         adx = dx.ewm(alpha=alpha, adjust=False).mean()
         
-        return adx
-
-    @staticmethod
-    def adx(high: pd.Series, low: pd.Series, close: pd.Series, period: int = 14) -> pd.Series:
-        """
-        Average Directional Index (ADX).
-        
-        Measures the strength of a trend.
-        
-        Args:
-            high: High prices
-            low: Low prices
-            close: Close prices
-            period: ADX period (default 14)
-            
-        Returns:
-            ADX values
-        """
-        plus_dm = high.diff()
-        minus_dm = low.diff()
-        
-        plus_dm[plus_dm < 0] = 0
-        minus_dm[minus_dm > 0] = 0
-        
-        tr1 = high - low
-        tr2 = abs(high - close.shift(1))
-        tr3 = abs(low - close.shift(1))
-        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-        
-        atr = tr.rolling(window=period).mean()
-        
-        plus_di = 100 * (plus_dm.ewm(alpha=1/period).mean() / atr)
-        minus_di = 100 * (abs(minus_dm).ewm(alpha=1/period).mean() / atr)
-        
-        dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di)
-        adx = dx.ewm(alpha=1/period).mean()
-        
-        return adx
+        return adx.clip(0, 100)
 
     @staticmethod
     def hurst_exponent(series: pd.Series, max_lag: int = 20) -> float:

@@ -32,7 +32,7 @@ class Trade:
             self.pnl_percent = ((self.exit_price / self.entry_price) - 1) * 100
         else:  # SHORT
             self.pnl = (self.entry_price - self.exit_price) * self.shares
-            self.pnl_percent = ((self.entry_price / self.exit_price) - 1) * 100
+            self.pnl_percent = (1 - self.exit_price / self.entry_price) * 100
         
         self.duration_days = (self.exit_date - self.entry_date).days
 
@@ -60,6 +60,9 @@ class BacktestResult:
     signals_df: pd.DataFrame
     strategy_name: str
     strategy_params: Dict[str, Any]
+    fills: List[dict] = field(default_factory=list)
+    pending_intent: Optional[dict] = None
+    position: Optional[Position] = None
 
 
 class BacktestEngine:
@@ -124,6 +127,13 @@ class BacktestEngine:
 
     def apply_bar_risk(self, date: datetime, close: float) -> float:
         """Apply max-DD kill-switch and per-position stop / take-profit. Returns DD %."""
+        dd_pct, reason = self.risk_decision(close)
+        if reason:
+            self._close_position(date, close)
+        return dd_pct
+
+    def risk_decision(self, close: float) -> tuple:
+        """Update the close watermark and decide, without executing an exit."""
         current_equity = self._calculate_equity(close)
         self.peak_equity = max(self.peak_equity, current_equity)
         dd_pct = 0.0
@@ -135,9 +145,8 @@ class BacktestEngine:
             and dd_pct >= self.max_drawdown_pct
             and not self.halted
         ):
-            if self.position is not None:
-                self._close_position(date, close)
             self.halted = True
+            return dd_pct, "MAX_DD"
 
         if self.position is not None and not self.halted:
             hit_stop = False
@@ -169,8 +178,8 @@ class BacktestEngine:
                 hit_tp = favorable >= self.take_profit_pct
 
             if hit_stop or hit_tp:
-                self._close_position(date, close)
-        return dd_pct
+                return dd_pct, "STOP" if hit_stop else "TAKE_PROFIT"
+        return dd_pct, None
     
     def run(self, df: pd.DataFrame, strategy: BaseStrategy) -> BacktestResult:
         """
@@ -191,8 +200,54 @@ class BacktestEngine:
         self.halted = False
         self.peak_equity = self.initial_capital
         
-        # Generate signals
-        signals_df = strategy.generate_signals(df.copy())
+        # A DSL decision needs the actual book. Classic strategies retain their
+        # existing signal-vector interpretation and end liquidation.
+        replay = strategy.prepare_replay(self, df) if hasattr(strategy, "prepare_replay") else None
+        if replay is not None:
+            for i in range(len(df)):
+                self.equity_history.append(replay.step(i))
+            signals_df = replay.data
+        else:
+            signals_df = strategy.generate_signals(df.copy())
+            self._run_classic(signals_df)
+
+        if self.position is not None and (replay is None or replay.legacy):
+            last_row = signals_df.iloc[-1]
+            close_px = last_row['close']
+            if 'tradable' in signals_df:
+                eligible = signals_df.loc[signals_df['tradable'].fillna(False).astype(bool)]
+                if not eligible.empty:
+                    last_row = eligible.iloc[-1]
+                    close_px = last_row['close']
+            self._close_position(last_row['date'], close_px)
+        equity_df = pd.DataFrame(self.equity_history)
+        mark = signals_df.close.iloc[-1]
+        if self.equity_history:
+            mark = self.equity_history[-1].get('mark', self.equity_history[-1].get('close', mark))
+        final_value = self.cash if self.position is None else self._calculate_equity(mark)
+        total_return = final_value - self.initial_capital
+        total_return_pct = (total_return / self.initial_capital) * 100
+        params = dict(strategy.get_params() or {})
+        if replay is not None:
+            params.update(fill=replay.timing, warnings=replay.warnings)
+        params['risk'] = {
+            'stop_loss_pct': self.stop_loss_pct,
+            'take_profit_pct': self.take_profit_pct,
+            'max_drawdown_pct': self.max_drawdown_pct,
+            'halted': self.halted,
+            'dynamic_sizing': self.share_sizer is not None,
+            'half_spread': self.half_spread,
+        }
+        return BacktestResult(
+            initial_capital=self.initial_capital, final_value=final_value,
+            total_return=total_return, total_return_pct=total_return_pct,
+            trades=self.trades, equity_curve=equity_df, signals_df=signals_df,
+            strategy_name=strategy.name, strategy_params=params,
+            fills=replay.fills if replay else [], pending_intent=replay.pending if replay else None,
+            position=self.position,
+        )
+
+    def _run_classic(self, signals_df):
         
         # Iterate through each bar
         last_mark = None
@@ -228,52 +283,18 @@ class BacktestEngine:
                 'cash': self.cash,
                 'position_value': equity - self.cash,
                 'close': observed,
+                'mark': mark,
                 'halted': self.halted,
                 'drawdown_pct': last_dd,
             })
         
-        # Close any remaining position at the last confirmed mark, never a suspect print.
-        if self.position is not None:
-            last_row = signals_df.iloc[-1]
-            close_px = last_mark if last_mark is not None else last_row['close']
-            self._close_position(last_row['date'], close_px)
-        
-        # Create equity curve DataFrame
-        equity_df = pd.DataFrame(self.equity_history)
-        
-        # Calculate results
-        final_value = self.cash
-        total_return = final_value - self.initial_capital
-        total_return_pct = (total_return / self.initial_capital) * 100
-        
-        params = strategy.get_params()
-        params = dict(params) if params else {}
-        params['risk'] = {
-            'stop_loss_pct': self.stop_loss_pct,
-            'take_profit_pct': self.take_profit_pct,
-            'max_drawdown_pct': self.max_drawdown_pct,
-            'halted': self.halted,
-            'dynamic_sizing': self.share_sizer is not None,
-            'half_spread': self.half_spread,
-        }
-        
-        return BacktestResult(
-            initial_capital=self.initial_capital,
-            final_value=final_value,
-            total_return=total_return,
-            total_return_pct=total_return_pct,
-            trades=self.trades,
-            equity_curve=equity_df,
-            signals_df=signals_df,
-            strategy_name=strategy.name,
-            strategy_params=params
-        )
-
-    def _stops_for_entry(self, price: float, fill: float, side: str) -> tuple:
+    def _stops_for_entry(self, price: float, fill: float, side: str, frozen=None) -> tuple:
         stop_price = None
         take_price = None
         distance = None
-        if self.stop_distance_fn is not None:
+        if frozen is not None:
+            distance = frozen.get("stop_distance")
+        elif self.stop_distance_fn is not None:
             distance = self.stop_distance_fn(price, self._bar_iloc)
         if distance is not None and distance > 0:
             if side == 'LONG':
@@ -292,7 +313,7 @@ class BacktestEngine:
                 take_price = fill * (1.0 - float(self.take_profit_pct) / 100.0)
         return stop_price, take_price
     
-    def _open_position(self, date: datetime, price: float, side: str) -> bool:
+    def _open_position(self, date: datetime, price: float, side: str, *, frozen=None) -> bool:
         """Open a new position. Returns True if a fill occurred."""
         impact = self._fill_impact()
         if side == 'LONG':
@@ -301,13 +322,15 @@ class BacktestEngine:
             entry_price = price * (1 - impact)
 
         equity = self._calculate_equity(price)
-        if self.share_sizer is not None:
-            shares = float(self.share_sizer(equity, price, self._bar_iloc))
+        if frozen is not None or self.share_sizer is not None:
+            shares = (float(frozen["quantity"]) if frozen is not None else
+                      float(self.share_sizer(equity, price, self._bar_iloc)))
             shares = max(0.0, shares)
-            if entry_price > 0:
-                if side == 'LONG':
-                    max_affordable = self.cash / (entry_price * (1 + self.commission))
-                    shares = min(shares, max_affordable)
+            if entry_price <= 0:
+                return False
+            if side == 'LONG' or frozen is not None:
+                max_affordable = self.cash / (entry_price * (1 + self.commission))
+                shares = min(shares, max_affordable)
             if shares <= 0:
                 return False
             commission_cost = shares * entry_price * self.commission
@@ -328,7 +351,7 @@ class BacktestEngine:
             else:
                 self.cash += shares * entry_price - commission_cost
 
-        stop_price, take_price = self._stops_for_entry(price, entry_price, side)
+        stop_price, take_price = self._stops_for_entry(price, entry_price, side, frozen)
         self.position = Position(
             entry_date=date,
             entry_price=entry_price,

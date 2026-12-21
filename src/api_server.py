@@ -5,6 +5,7 @@ Flask REST API for backtesting service and frontend.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from flask import Flask, g, has_request_context, jsonify, request, send_from_directory
 from werkzeug.middleware.proxy_fix import ProxyFix
 import os
@@ -218,6 +219,16 @@ def serialize_backtest_result(result: BacktestResult, metrics, initial_capital: 
             'total_return_pct': round(result.total_return_pct, 2)
         }
     }
+    if "fill" in result.strategy_params:
+        response_data.update(
+            fill=result.strategy_params["fill"], warnings=result.strategy_params["warnings"],
+            fills=result.fills, pending_intent=result.pending_intent,
+            position=asdict(result.position) if result.position else None,
+        )
+        for action, signal in (("short", -2), ("cover", 2)):
+            response_data["signals"][action] = signals_df.loc[
+                signals_df.signal == signal, ["date", "close"]
+            ].to_dict("records")
     return json_safe(response_data)
 
 

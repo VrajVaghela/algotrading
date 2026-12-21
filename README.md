@@ -98,6 +98,19 @@ returns a sorted IST index and per-symbol closes, availability, signal eligibili
 Missing observations are null, never filled. An authenticated owner's `watchlist_id` can replace
 `symbols`. See the [panel contract](docs/superpowers/specs/2026-12-22-market-panels.md).
 
+## Simulated fills
+
+New Studio drafts, built-ins and v2 Specs use `execution.fill: "next_open"`. Choose
+`next_close` for the following close. Backtest and paper replay use the same decisions,
+including stops: the last signal can remain pending, and open positions are marked,
+not automatically sold. Check `fills`, `position` and `pending_intent` in the result.
+Saved v1 Specs without a fill setting retain biased same-close replay. They are not
+readiness evidence. Changing the Studio selector explicitly changes the next run.
+
+Shorts require `constraints.allow_short: true` and a short entry rule. They model
+simulated borrow only, never delivery or live orders. ADX now uses mutually exclusive
+directional moves and consistent Wilder smoothing. See the [execution contract](docs/superpowers/specs/2026-12-22-causal-dsl-fills.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.

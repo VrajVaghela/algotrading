@@ -504,7 +504,8 @@ def api_backtest_dsl():
             user_id=g.user.id,
             strategy_id=data.get("strategy_id"),
             strategy_name=strategy.name,
-            params_json=json.dumps({"spec": spec, "market_data": market_meta}),
+            params_json=json.dumps({"spec": spec, "market_data": market_meta,
+                                    "fill": payload["fill"], "warnings": payload["warnings"]}),
             metrics_json=json.dumps(payload.get("metrics") or {}),
             summary_json=json.dumps(payload.get("summary") or {}),
         )
