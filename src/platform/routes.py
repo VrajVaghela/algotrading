@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 from .auth import authenticate, create_token, get_bearer_user, register_user, user_to_dict
 from .analytics.tearsheet import summary
 from .http.analytics_routes import analytics_bp
+from .http.research_routes import research_bp
+from .research.robustness import add_trial, development, family_hash, trial_summary
 from .compare import compare_strategies
 from .data.panel import panel_for_request, validate_symbols
 from .db import (
@@ -65,6 +67,7 @@ MAX_LIBRARY_PUBLIC = 50
 
 platform_bp = Blueprint("platform", __name__, url_prefix="/api")
 platform_bp.register_blueprint(analytics_bp)
+platform_bp.register_blueprint(research_bp)
 
 
 @platform_bp.errorhandler(StorageUnavailable)
@@ -448,6 +451,22 @@ def api_marketdata_ohlcv():
     )
 
 
+def _development_frame(df, market_meta, spec):
+    full_size = len(df)
+    df, dataset = development(g.db, g.user, df, [spec])
+    if dataset:
+        market_meta.update(dataset_id=dataset, development_only=len(df) < full_size)
+    if len(df) < full_size:
+        end = df.date.iat[-1].isoformat()
+        market_meta.update(bars=len(df), as_of=end, end=end,
+                           actions=[a for a in market_meta["actions"] if a["date"] <= end],
+                           warnings=["Locked holdout excluded; development history only."],
+                           coverage=dict(start=df.date.iat[0].isoformat(), end=end, actual=len(df),
+                                         sessions=df.date.dt.normalize().nunique(),
+                                         quarantined=int((~df.tradable).sum())))
+    return df
+
+
 def simulate_dsl(data, spec):
     """Resolve the same inputs and costs for both Studio and research reports."""
     from ..backtest_engine import run_backtest
@@ -456,7 +475,7 @@ def simulate_dsl(data, spec):
     df, market_meta = _load_frame_for_request(data, spec=spec)
     if data.get("risk"):
         spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
-
+    df = _development_frame(df, market_meta, spec)
     timeframe = DataLoader().detect_timeframe(df)
     strategy = DSLStrategy(spec=spec, data_timeframe=timeframe)
     initial_capital = float(data.get("initial_capital", 100000))
@@ -509,8 +528,13 @@ def api_backtest_dsl():
             metrics_json=json.dumps(payload.get("metrics") or {}),
             summary_json=json.dumps(payload.get("summary") or {}),
         )
+        family = family_hash(spec)
+        add_trial(g.db, g.user.id, family, market_meta["dataset_id"], "backtest", "total_return_pct",
+                  {"params": {"spec": spec}, "objective_value": result.total_return_pct},
+                  exposed=not market_meta["development_only"])
         g.db.add(run)
         g.db.commit()
+        payload["research"] = trial_summary(g.db, g.user.id, family)
         payload["run_id"] = run.id
 
     payload["spec"] = spec
@@ -715,8 +739,10 @@ def api_optimize():
         if data.get("risk"):
             spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
         grid = data.get("param_grid") or {}
+        full = get_data()
+        frame, dataset = development(g.db, g.user, full, [spec])
         result = run_grid_search(
-            get_data(),
+            frame,
             spec,
             grid,
             initial_capital=float(data.get("initial_capital", 100000)),
@@ -726,6 +752,13 @@ def api_optimize():
             cadence_meta=_csv_dataset_meta(),
             request_timeframe=data.get("timeframe"),
         )
+        if g.user:
+            family = family_hash(spec)
+            for row in result["results"]:
+                add_trial(g.db, g.user.id, family, dataset, "grid", result["objective"], row,
+                          exposed=len(frame) == len(full))
+            g.db.commit()
+            result.update(trial_summary(g.db, g.user.id, family))
         return jsonify({"success": True, **result})
     except (ValueError, DSLValidationError, KeyError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
@@ -743,19 +776,32 @@ def api_walk_forward():
         spec = _resolve_spec(g.db, data, g.user)
         if data.get("risk"):
             spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
+        full = get_data()
+        frame, dataset = development(g.db, g.user, full, [spec])
+        objective = data.get("objective", "sharpe_ratio")
+
+        def record(row):
+            if g.user:
+                add_trial(g.db, g.user.id, family_hash(spec), dataset, "legacy_walk", objective, row,
+                          exposed=len(frame) == len(full))
+
         result = walk_forward(
-            get_data(),
+            frame,
             spec,
+            record=record,
             n_windows=data.get("n_windows", 4),
             train_ratio=float(data.get("train_ratio", 0.7)),
             mode=data.get("mode", "rolling"),
             param_grid=data.get("param_grid"),
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
-            objective=data.get("objective", "sharpe_ratio"),
+            objective=objective,
             cadence_meta=_csv_dataset_meta(),
             request_timeframe=data.get("timeframe"),
         )
+        if g.user:
+            g.db.commit()
+            result.update(trial_summary(g.db, g.user.id, family_hash(spec)))
         return jsonify({"success": True, **result})
     except (ValueError, DSLValidationError, KeyError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
@@ -773,14 +819,23 @@ def api_compare():
     if len(items) < 2:
         return jsonify({"success": False, "error": "Provide at least 2 strategies to compare"}), 400
     try:
+        specs = [_resolve_spec(g.db, item, g.user) for item in items] if g.user else []
+        full = get_data()
+        frame, dataset = development(g.db, g.user, full, specs)
         result = compare_strategies(
-            get_data(),
+            frame,
             items,
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
             cadence_meta=_csv_dataset_meta(),
             request_timeframe=data.get("timeframe"),
         )
+        for spec, row in zip(specs, result["results"]):
+            add_trial(g.db, g.user.id, family_hash(spec), dataset, "compare", "sharpe_ratio",
+                      {**row, "objective_value": row.get("metrics", {}).get("sharpe_ratio")},
+                      exposed=len(frame) == len(full))
+        if specs:
+            g.db.commit()
         return jsonify({"success": True, **result})
     except (ValueError, KeyError, TypeError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
@@ -1002,6 +1057,7 @@ def api_watchlist_run(watchlist_id: int):
             df = panel.frame(sym)
             if panel.available[sym].sum() != len(df) or not panel.tradable[sym].any():
                 raise ValueError("Invalid OHLC or no eligible bars; inspect market data quality.")
+            df = _development_frame(df, meta, spec)
             risk = RiskConfig.from_spec(spec)
             if "half_spread" in costs:
                 risk.half_spread = costs["half_spread"]
@@ -1014,8 +1070,12 @@ def api_watchlist_run(watchlist_id: int):
                 "max_drawdown_pct": float(metrics.max_drawdown_pct or 0),
                 "total_trades": int(metrics.total_trades),
             }
+            add_trial(g.db, g.user.id, family_hash(spec), meta["dataset_id"], "watchlist", "sharpe_ratio",
+                      {"params": {"symbol": sym}, "objective_value": row["metrics"]["sharpe_ratio"]},
+                      exposed=not meta["development_only"])
         except (ValueError, KeyError, ArithmeticError) as exc:
             row["error"] = str(exc)
+    g.db.commit()
     if all("error" in row for row in per_symbol):
         status = 503 if any(info.get("status") == 503 for info in panel.meta.values()) else 422
         return jsonify(success=False, error="No watchlist simulation succeeded.", results=per_symbol,

@@ -144,9 +144,27 @@
                     <p class="muted">Keys like <code>rsi.period</code>, <code>fast_ma.period</code>, <code>slow_ma.period</code></p>
                     <div class="row-actions">
                         <button type="button" class="btn-primary" id="optimizeBtn">Run optimize</button>
-                        <button type="button" class="btn-secondary" id="walkForwardBtn">Walk-forward</button>
                         <button type="button" class="btn-secondary" id="compareBtn">Compare top builtins</button>
                     </div>
+                    <h2>Walk-forward v2</h2>
+                    <p class="muted">Sign in to reserve the last 20% before searching. The first successful run freezes its final training winner. Prior full-history tests contaminate the holdout.</p>
+                    <div class="row-actions">
+                        <label>Training bars<input id="wfTrain" type="number" value="252" min="252"></label>
+                        <label>Tests<input id="wfFolds" type="number" value="3" min="1" max="12"></label>
+                        <label>Window<select id="wfMode"><option value="rolling">Rolling</option><option value="expanding">Expanding</option></select></label>
+                        <label>Objective<select id="wfObjective">
+                            <option value="net_sr">Net Sharpe</option>
+                            <option value="gross_sr">Gross Sharpe</option>
+                            <option value="calmar">Calmar</option>
+                            <option value="return_dd">Return / drawdown</option>
+                            <option value="cost_penalized_sr">Gross Sharpe − cost drag</option>
+                        </select></label>
+                    </div>
+                    <div class="row-actions">
+                        <button type="button" class="btn-secondary" id="walkForwardBtn">Walk-forward</button>
+                        <button type="button" class="btn-ghost" id="trialHistoryBtn">Private trials</button>
+                    </div>
+                    <pre class="spec-box" id="trialHistory" hidden></pre>
                     <label>Watchlist symbols (comma-separated)
                         <input type="text" id="watchSymbols" value="BANKNIFTY,NIFTY,FINNIFTY">
                     </label>
@@ -166,6 +184,13 @@
                 </div>
                 <div class="panel">
                     <h2>Ranked results</h2>
+                    <p class="muted" role="status" id="wfStatus"></p>
+                    <div id="wfResults" hidden>
+                        <h3>Stitched out-of-sample equity · ₹</h3>
+                        <canvas id="wfCurve"></canvas>
+                        <button type="button" class="btn-secondary" id="claimHoldout" hidden>Use frozen holdout once</button>
+                        <p id="holdoutResult" role="status"></p>
+                    </div>
                     <p class="warnings" id="watchNotice" role="status" hidden></p>
                     <div class="table-wrap">
                         <table>

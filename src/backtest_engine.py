@@ -186,7 +186,7 @@ class BacktestEngine:
                 return dd_pct, "STOP" if hit_stop else "TAKE_PROFIT"
         return dd_pct, None
     
-    def run(self, df: pd.DataFrame, strategy: BaseStrategy) -> BacktestResult:
+    def run(self, df: pd.DataFrame, strategy: BaseStrategy, *, warmup=0, liquidate=False) -> BacktestResult:
         """
         Run backtest on historical data.
         
@@ -210,9 +210,14 @@ class BacktestEngine:
         # existing signal-vector interpretation and end liquidation.
         replay = strategy.prepare_replay(self, df) if hasattr(strategy, "prepare_replay") else None
         if replay is not None:
-            for i in range(len(df)):
+            # Warm indicator/sizing arrays on the prefix, never the test book.
+            for i in range(warmup, len(df)):
                 self.equity_history.append(replay.step(i))
-            signals_df = replay.data
+            signals_df = replay.data.iloc[warmup:]
+            if liquidate:
+                replay.finish_fold()
+                self.equity_history[-1].update(equity=self.cash, cash=self.cash,
+                                               position_value=0., pending_intent=None)
         else:
             signals_df = strategy.generate_signals(df.copy())
             self._run_classic(signals_df)
@@ -431,7 +436,7 @@ def run_backtest(df: pd.DataFrame,
                  take_profit_pct: Optional[float] = None,
                  max_drawdown_pct: Optional[float] = None,
                  half_spread: float = 0.0,
-                 risk=None) -> BacktestResult:
+                 risk=None, *, warmup=0, liquidate=False) -> BacktestResult:
     """
     Convenience function to run a backtest.
     
@@ -478,4 +483,4 @@ def run_backtest(df: pd.DataFrame,
         stop_distance_fn=stop_distance_fn,
         half_spread=half_spread,
     )
-    return engine.run(df, strategy)
+    return engine.run(df, strategy, warmup=warmup, liquidate=liquidate)

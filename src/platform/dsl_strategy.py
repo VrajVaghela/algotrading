@@ -313,6 +313,17 @@ class DSLReplay:
         })
         return closing
 
+    def finish_fold(self):
+        """A pre-scheduled flatten at the fold close, independent of its signal."""
+        self.pending = None
+        pos = self.engine.position
+        if pos:
+            i = len(self.data) - 1
+            self.pending = {"action": "SELL" if pos.side == "LONG" else "COVER",
+                            "reason": "FOLD_END", "decision_date": str(self.data.date.iat[i-1])}
+            self._execute(self.data.date.iat[i], float(self.data.close.iat[i]), i)
+            self.fills[-1]["timing"] = "fold_close"
+
     def finish_legacy(self):
         """Record legacy end liquidation without rewriting the last decision mark."""
         pos = self.engine.position

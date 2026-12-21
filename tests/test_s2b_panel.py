@@ -176,6 +176,7 @@ class API(unittest.TestCase):
             self.assertIn('id="fillTiming"', page.text)
             self.assertIn('id="costPreset"', page.text)
             self.assertIn('id="reportDrawer"', page.text)
+            self.assertIn('id="wfCurve"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -195,7 +196,7 @@ class API(unittest.TestCase):
         let result, sent;
         async function fetch(url, options) {
             if (url === '/api/broker/status') return {ok:true, json:async () => ({})};
-            sent = JSON.parse(options.body);
+            sent = JSON.parse(options.body || '{}');
             return {ok:result.success, json:async () => result};
         }
         """
@@ -239,6 +240,25 @@ class API(unittest.TestCase):
             assert.equal(sent.paper_session_id, 55);
             assert.equal($('reportBody').hidden, true);
             assert.equal($('reportStatus').textContent, 'Insufficient history');
+            $('wfTrain').value = '252';
+            result = {success:true, trial_count:6, windows:[], stitched_equity:[{date:'2025-01-02',equity:99}],
+                      holdout:{id:42, state:'locked', first_date:'2025-02-01', last_date:'2025-03-01'}};
+            await $('walkForwardBtn').click();
+            assert.equal(sent.train_bars, 252);
+            assert.match($('wfStatus').textContent, /locked: 2025-02-01.*6 family trials/);
+            assert.equal($('wfResults').hidden, false);
+            window.confirm = () => true;
+            result = {success:true, bars:10, metrics:{total_return_pct:3}};
+            await $('claimHoldout').click();
+            assert.deepEqual(sent, {holdout_id:42});
+            assert.match($('holdoutResult').textContent, /10 bars/);
+            result = {success:true, trials:[{id:1, family:'abcdef', error:'Invalid period'}]};
+            await $('trialHistoryBtn').click();
+            assert.match($('trialHistory').textContent, /Invalid period/);
+            result = {success:false, error:'Too few bars'};
+            await $('walkForwardBtn').click();
+            assert.equal($('wfResults').hidden, true);
+            assert.equal($('wfStatus').textContent, 'Too few bars');
             state.watchlistId = 1;
             $('watchProvider').value = 'csv';
             result = {success:true, warnings:['Shared replay'], results:[

@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     create_engine,
     event,
     text,
@@ -110,6 +111,39 @@ class ResearchRun(Base):
     params_json = Column(Text, nullable=False)
     result_json = Column(Text, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ResearchTrial(Base):
+    __tablename__ = "research_trials"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    spec_hash = Column(String(64), nullable=False, index=True)
+    dataset_id = Column(String(64), nullable=False)
+    kind = Column(String(32), nullable=False)
+    params_json = Column(Text, nullable=False)
+    objective = Column(String(40), nullable=False)
+    value = Column(Float)
+    error = Column(Text)
+    oos_used = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ResearchHoldout(Base):
+    __tablename__ = "research_holdouts"
+    __table_args__ = (UniqueConstraint("user_id", "family_hash", "dataset_id"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    family_hash = Column(String(64), nullable=False)
+    dataset_id = Column(String(64), nullable=False)
+    cutoff = Column(Integer, nullable=False)
+    state = Column(String(20), nullable=False, default="locked")
+    snapshot_json = Column(Text, nullable=False)
+    chosen_spec_hash = Column(String(64))
+    frozen_json = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    used_at = Column(DateTime)
 
 
 class PaperSession(Base):
