@@ -177,6 +177,7 @@ class API(unittest.TestCase):
             self.assertIn('id="costPreset"', page.text)
             self.assertIn('id="reportDrawer"', page.text)
             self.assertIn('id="wfCurve"', page.text)
+            self.assertIn('id="robustTable"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -259,6 +260,25 @@ class API(unittest.TestCase):
             await $('walkForwardBtn').click();
             assert.equal($('wfResults').hidden, true);
             assert.equal($('wfStatus').textContent, 'Too few bars');
+            $('priceNull').checked = true;
+            result = {success:true, gaussian:{n:63,z:1.645,p:.05}, assumptions:['IID only'],
+                      simulations:{bootstrap:{valid:4,failed:1,ci95:[-.4,1.2]}},shrinkage:{}};
+            await $('significanceBtn').click();
+            assert.deepEqual(sent.nulls, ['bootstrap','prices']);
+            assert.match($('robustTable').innerHTML, /4 valid, 1 failed/);
+            assert.match($('robustNotes').textContent, /IID only/);
+            $('optGrid').value = '{"rsi.period":[2,5]}';
+            result = {success:true, assumptions:[], trial_count:3, holdout:{state:'locked'},
+                      axes:[{key:'rsi.period',values:[2,5]}], matrix:[[-1,1]], selected:[0,1],
+                      members:[{}], errors:[], forecast:[{date:'2025-01-02',forecast:1}],label:'spike'};
+            await $('sensitivityBtn').click();
+            assert.match($('robustTable').innerHTML, /✓ 1.00/);
+            assert.match($('robustStatus').textContent, /3 family trials.*spike/);
+            result = {success:false,error:'Invalid block length'};
+            await $('significanceBtn').click();
+            assert.equal($('robustStatus').textContent, 'Invalid block length');
+            assert.equal($('robustTable').innerHTML, '');
+            assert.equal($('directionPreview').hidden, true);
             state.watchlistId = 1;
             $('watchProvider').value = 'csv';
             result = {success:true, warnings:['Shared replay'], results:[

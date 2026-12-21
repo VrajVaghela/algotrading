@@ -3,14 +3,20 @@
 import ast
 import hashlib
 import json
+import math
 
+import numpy as np
 import pandas as pd
 from sqlalchemy.exc import IntegrityError
 
 from .. import limits
 from ..db import ResearchHoldout, ResearchTrial
 from ..dsl_strategy import _normalize_bool_expr
+from ..optimize import _apply_param_overrides, expand_grid
+from ..sizing import CadenceError
 from ..web import json_safe
+from .objectives import OBJECTIVES, score
+from .walkforward import evaluate, validate_grid
 
 
 def canonical(value):
@@ -141,3 +147,97 @@ def trial_summary(db, owner, family):
     return {"trial_count": count, "warnings": [
         "More than 20 family trials. This is a policy warning, not a significance correction."
     ] if count > 20 else []}
+
+
+def neighborhood(matrix, selection):
+    """Row-major tie breaks. Local smoothing includes the center; plateau excludes it."""
+    if selection not in ("best", "smooth"):
+        raise ValueError("Choose best or smooth selection")
+    cells = {(i,j): value for i, row in enumerate(matrix) for j, value in enumerate(row)
+             if value is not None and math.isfinite(value)}
+    if not cells:
+        raise limits.InsufficientData("No defined training scores")
+
+    def around(key):
+        i, j = key
+        return [p for p in cells if abs(p[0]-i) <= 1 and abs(p[1]-j) <= 1]
+
+    def local(key):
+        return np.mean([cells[p] for p in around(key)])
+
+    peak = max(cells, key=cells.get)
+    adjacent = [cells[k] for k in around(peak) if k != peak]
+    plateau = float(np.mean(adjacent)/cells[peak]) if adjacent and cells[peak] > 0 else None
+    label = ("undefined" if plateau is None else "stable" if plateau >= .8
+             else "spike" if plateau < .5 else "mixed")
+    chosen = peak if selection == "best" else max(cells, key=local)
+    return dict(peak=list(peak), selected=list(chosen), plateau=plateau, label=label,
+                local_mean=float(local(chosen)), neighbors=[list(p) for p in around(chosen)])
+
+
+def _direction(result):
+    """Unit target at the decision close, not realized returns or dollar P&L."""
+    targets = []
+    for mark in result.equity_curve.itertuples():
+        if mark.pending_intent:
+            targets.append({"BUY": 1., "SHORT": -1., "SELL": 0., "COVER": 0.}[mark.pending_intent["action"]])
+        else:
+            targets.append(float(np.sign(mark.position_value)))
+    return targets
+
+
+def sensitivity_grid(frame, spec, grid, *, train_bars=None, selection="best", ensemble=False,
+                     objective="net_sr", penalty=1., record=None, **execution):
+    validate_grid(spec, grid)
+    if not grid or len(grid) > 2 or type(ensemble) is not bool:
+        raise ValueError("Use one or two parameter arrays and a boolean ensemble")
+    if selection not in ("best", "smooth") or objective not in OBJECTIVES or not math.isfinite(penalty) or penalty < 0:
+        raise ValueError("Invalid selection, objective or penalty")
+    if any(not isinstance(axis, list) or not axis for axis in grid.values()):
+        raise ValueError("Each axis must be a nonempty list")
+    combos = expand_grid(grid)
+    for axis in grid.values():
+        if (any(type(x) not in (int, float) or not math.isfinite(x) for x in axis)
+                or sorted(set(axis)) != axis):
+            raise ValueError("Axis values must be finite, unique and increasing")
+    n = len(frame)
+    train = n*4//5 if train_bars is None else limits.bounded_int(train_bars, "train_bars", limits.MAX_PANEL_BARS)
+    if train < 2 or train >= n:
+        raise limits.InsufficientData("Reserve at least one development bar after training")
+    limits.check_work(train*len(combos) + n*(min(len(combos), 9) if ensemble else 1))
+    width = len(list(grid.values())[-1])
+    values, candidates, errors = [], {}, []
+    for idx, params in enumerate(combos):
+        row = {"params": params, "objective_value": None}
+        try:
+            candidate = _apply_param_overrides(spec, params)
+            result = evaluate(frame.iloc[:train], candidate, **execution)
+            _, value = score(result, objective, penalty)
+            if value is None or not math.isfinite(value):
+                raise ValueError("Undefined training objective")
+            row["objective_value"] = value
+            candidates[divmod(idx, width)] = (candidate, params)
+        except CadenceError:
+            raise
+        except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+            row["error"] = str(exc)
+            errors.append(row)
+        if record:
+            record(row)
+        values.append(row["objective_value"])
+    matrix = [values[i:i+width] for i in range(0, len(values), width)]
+    stats = neighborhood(matrix, selection)
+    chosen = stats["neighbors"] if ensemble else [stats["selected"]]
+    members, series = [], []
+    for index in chosen:
+        candidate, params = candidates[tuple(index)]
+        members.append(params)
+        series.append(_direction(evaluate(frame, candidate, warmup=train, liquidate=False, **execution)))
+    forecast = [{"date": str(date), "forecast": value}
+                for date, value in zip(frame.date.iloc[train:], np.mean(series, axis=0))]
+    return dict(axes=[{"key": k, "values": v} for k, v in grid.items()], matrix=matrix, **stats,
+                selection=selection, selected_params=candidates[tuple(stats["selected"])][1],
+                ensemble=ensemble, members=members, forecast=forecast, objective=objective,
+                train_bars=train, errors=errors, candidates_tested=len(values),
+                assumptions=["Training grid only; smoothing selects a single center.",
+                             "Forecast is the mean of aligned unit directions, not averaged realized returns."])
