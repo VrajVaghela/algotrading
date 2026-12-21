@@ -148,6 +148,10 @@ class IntradayReplay:
                     pending.pop(s)
         opening = session and minute == OPEN
         detail = self._observe(ts, i) if opening else {}
+        if opening and book.gate and pending and not any(book.positions.values()):
+            for s in pending:
+                book.marks[s] = detail[s]["open"]
+            book.check_intents(ts.isoformat(),detail)
         # Only now is the completed bar available for marks and *older* orders.
         executable = set()
         for s in book.names:
@@ -171,6 +175,8 @@ class IntradayReplay:
                     self._unresolved(s)
         stale = any(q and s not in executable for s, q in book.positions.items())
         reductions, increases, scale = book.batch(targets, date, 1.0, freeze=stale or state["halted"])
+        if not book.approved("execution",date,reductions,increases):
+            reductions, increases, scale = {}, {}, 0.
         fills = []
         for s in targets:
             intent = pending[s]
@@ -226,6 +232,7 @@ class IntradayReplay:
                 "alerts": state["alerts"],
                 "detail": detail,
                 "pending_intent": pending,
+                **book.risk_detail(date),
                 "fills": fills,
                 "fill_scale": scale,
             }

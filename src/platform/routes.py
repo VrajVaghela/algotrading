@@ -19,6 +19,7 @@ from .http.saved_portfolio_routes import saved_bp, start_saved
 from .portfolio.spec import PortfolioSpec
 from .http.research_routes import research_bp
 from .http.risk_routes import risk_bp
+from .portfolio_risk.policies import record as record_risk_events
 from .research.robustness import add_trial, development, family_hash, trial_summary
 from .compare import compare_strategies
 from .data.panel import panel_for_request, validate_symbols
@@ -42,6 +43,7 @@ from .broker.base import BrokerError, sanitize_broker_message
 from .broker.factory import (
     choose_broker,
     credentials_present,
+    live_enabled,
     require_live_allowed,
     user_authorized_for_live,
 )
@@ -670,6 +672,9 @@ def api_paper_step(session_id: int):
                 user=g.user,
             )
         except (ValueError, BrokerError) as e:
+            if not live_enabled():
+                record_risk_events(g.db,session,[{"kind":"kill_switch","reason":"live_disabled"}])
+                g.db.commit()
             return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
 
     claimed = claim_session_for_step(g.db, session_id, g.user.id)

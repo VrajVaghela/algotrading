@@ -151,6 +151,12 @@ simulations and paper sessions can also set `protection` in Studio, e.g.
 `{"cppi":{"drawdown":0.2,"multiplier":3},"trail":{"x":4}}`.
 See [stop timing and as-published India VIX inputs](docs/superpowers/specs/2026-12-22-protection.md).
 
+**Risk → Pre-trade limits** sets versioned account limits and stricter
+portfolio/session overrides. Research opts in with `risk_limits` on the
+spec. Live requires explicit order notional (INR), daily order count,
+drawdown fraction and maximum symbols. Inspect rejected orders in Paper
+and Risk. See [projection and reservation rules](docs/superpowers/specs/2026-12-22-limits.md).
+
 ## Walk-forward research
 
 Sign in and run **Research → Walk-forward v2** before testing the full history.

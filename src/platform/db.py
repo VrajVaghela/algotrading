@@ -170,6 +170,30 @@ class PortfolioRun(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class RiskLimit(Base):
+    __tablename__ = "risk_limits"
+    __table_args__ = (UniqueConstraint("user_id", "scope", "scope_id"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    scope = Column(String(20), nullable=False)
+    scope_id = Column(Integer, nullable=False)
+    version = Column(Integer, nullable=False)
+    limits_json = Column(Text, nullable=False)
+
+
+class RiskEvent(Base):
+    __tablename__ = "risk_events"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    scope = Column(String(20), nullable=False)
+    scope_id = Column(Integer, nullable=False)
+    kind = Column(String(32), nullable=False)
+    detail_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class PaperSession(Base):
     __tablename__ = "paper_sessions"
 

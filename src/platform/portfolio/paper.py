@@ -8,6 +8,7 @@ import pandas as pd
 from .. import limits
 from ..data.panel import align_panel
 from ..forecast.spec import gap_rule
+from ..portfolio_risk.policies import session_gate, checkpoint as save_limits
 from ..web import json_safe
 from .book import PortfolioBook
 from .intraday import validate_panel
@@ -92,10 +93,12 @@ def step_owned(db, session, panel, bars, exhaust_completes, lease):
     waiting = end == session.bar_index
     if not waiting:
         replay = replay_for(panel, config, state)
+        replay.book.gate = session_gate(db,session,meta,config.spec)
         for i in range(session.bar_index, end):
             point = replay.step(i)
             history.append(point)
             fills.extend(point["fills"])
+        save_limits(db,session,meta,replay.book.gate)
         last = panel.index[end - 1]
         checkpoint["last_bar"] = last.isoformat()
         for s in panel.symbols:

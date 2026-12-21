@@ -194,6 +194,8 @@ class API(unittest.TestCase):
             self.assertIn('id="view-risk"', page.text)
             self.assertIn('id="previewCppi"', page.text)
             self.assertIn('id="getAdvice"', page.text)
+            self.assertIn('id="loadLimits"', page.text)
+            self.assertIn('id="paperRisk"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -219,6 +221,17 @@ class API(unittest.TestCase):
         """
         checks = """
         (async () => {
+            $('limitScope').value = 'account';
+            result = {success:true,version:2,limits:{position:.2},effective:{position:.2},
+                events:[{kind:'limit_block',detail:{session_id:2,stage:'execution',reasons:['order_notional']}}]};
+            await $('loadLimits').click();
+            assert.equal($('saveLimits').disabled,false);
+            assert.match($('limitEvents').innerHTML,/Session 2.*execution.*order notional/);
+            result = {success:false,error:'Limits changed'};
+            await $('saveLimits').click();
+            assert.equal(sent.version,2);
+            assert.equal(sent.limits.position,.2);
+            assert.equal($('limitStatus').textContent,result.error);
             $('volCap').value = '15';
             $('forecastVol').value = '20';
             result = {success:true,expected_sr:.4,target:.15,adjustments:['Personal cap'],turnover:{4:8}};

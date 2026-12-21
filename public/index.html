@@ -236,6 +236,19 @@
 
             <section class="view" id="view-risk">
                 <div class="panel">
+                    <h2>Pre-trade limits</h2>
+                    <p class="muted">Sign in and load limits before editing. Gross and position are multiples of equity; losses are fractions. Live also requires order_notional (₹), daily_orders, drawdown and max_symbols. Overrides may only tighten limits.</p>
+                    <div class="risk-grid">
+                        <label>Scope<select id="limitScope"><option value="account">Account</option><option value="session">Session</option><option value="portfolio">Portfolio</option></select></label>
+                        <label>Session or portfolio ID<input id="limitId" type="number" min="1"></label>
+                    </div>
+                    <label>Limits (JSON) · saving replaces this scope's settings<textarea id="limitValues" rows="5"></textarea></label>
+                    <button type="button" class="btn-secondary" id="loadLimits">Load limits and events</button>
+                    <button type="button" class="btn-secondary" id="saveLimits" disabled>Save limits</button>
+                    <p id="limitStatus" role="status"></p>
+                    <div id="limitEvents" class="table-wrap"></div>
+                </div>
+                <div class="panel">
                     <h2>Annual volatility target</h2>
                     <p class="muted">Enter expected Sharpe after costs, or use a saved significance run with Table 14 shrinkage. Advice never changes an active session.</p>
                     <div class="risk-grid" id="adviceFields">
@@ -665,6 +678,7 @@
                         <button type="button" class="btn-ghost" id="paperStopBtn" disabled>Stop</button>
                     </div>
                     <div class="metric-grid" id="paperMetrics"></div>
+                    <p id="paperRisk" role="status"></p>
                     <button type="button" class="btn-secondary" id="paperReport" disabled>Paper tearsheet</button>
                     <pre class="spec-box" id="paperLog">No active paper session.</pre>
                 </div>

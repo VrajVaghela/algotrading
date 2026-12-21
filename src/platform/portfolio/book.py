@@ -4,6 +4,7 @@ import math
 from copy import deepcopy
 
 from ..analytics.costs_india import IndiaLedger
+from ..portfolio_risk.limits import PRESET, Gate
 
 
 class PortfolioBook:
@@ -34,6 +35,48 @@ class PortfolioBook:
         self.ledger = IndiaLedger(preset, self.state.get("fees")) if preset else None
         if self.ledger:
             self.state["fees"] = self.ledger.state
+        self.gate = None
+        if "risk_limits" in config.spec:
+            self.gate = Gate({**PRESET, **config.spec["risk_limits"]}, initial)
+
+    def projected_orders(self, date, *orders):
+        batch = []
+        for changes in orders:
+            for s, delta in changes.items():
+                if delta:
+                    _, fees = self.quote(s, delta, date)
+                    batch.append(
+                        {"symbol": s, "quantity": delta, "price": self.marks[s], "cost": sum(fees.values())}
+                    )
+        return batch
+
+    def approved(self, stage, date, *orders, reserved=None):
+        if not self.gate:
+            return True
+        batch = self.projected_orders(date, *orders)
+        pending = self.projected_orders(date, reserved or {})
+        return not batch or self.gate.check(
+            stage, date, batch, self.positions, self.marks, self.state["cash"], pending
+        )
+
+    def check_intents(self, date, details):
+        if not self.gate:
+            return
+        self.gate.mark(date, self.equity())
+        pending = self.state["pending"]
+        orders = {s: p["target"] - self.positions[s] for s, p in pending.items()}
+        if not self.approved("intent", date, orders):
+            for s in pending:
+                details[s].update(target=self.positions[s], delta=0, reason="limit_block")
+            pending.clear()
+
+    def risk_detail(self, date):
+        if not self.gate:
+            return {}
+        self.gate.mark(date, self.equity())
+        start = getattr(self, "_event_index", 0)
+        self._event_index = len(self.gate.events)
+        return {"risk_events": self.gate.events[start:]}
 
     def equity(self):
         return self.state["cash"] + sum(self.positions[s] * self.marks[s] for s in self.names)

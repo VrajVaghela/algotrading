@@ -41,6 +41,7 @@ from src.platform.broker.kite import KiteBrokerAdapter
 from src.platform.broker.service import broker_status, place_market_order, quantity_from_notional
 from src.platform.db import PaperSession, get_session, init_db
 from src.platform.auth import register_user
+from src.platform.portfolio_risk.policies import settings
 from src.platform.dsl import default_spec, validate_spec
 from src.platform.library import builtin_strategies
 from src.platform.marketdata.angel import AngelIndiaAdapter
@@ -317,6 +318,12 @@ class TestAngelSymbolMatch(unittest.TestCase):
         self.assertTrue(result.is_terminal())
 
 
+def allow_fixture_orders(db, uid):
+    settings(db,uid,"account",0,{"version":0,"limits":{
+        "position":1, "order_notional":1e7, "daily_orders":100, "max_symbols":10, "drawdown":.95,
+    }})
+
+
 class TestLivePaperSession(unittest.TestCase):
     def setUp(self):
         # Exercise live state transitions on an isolated DB, never a real broker.
@@ -326,6 +333,7 @@ class TestLivePaperSession(unittest.TestCase):
         self.db = get_session()
         email = f"broker-{id(self)}-{os.getpid()}@example.com"
         self.user = register_user(self.db, email, "password123")
+        allow_fixture_orders(self.db,self.user.id)
         os.environ["BROKER_LIVE_ENABLED"] = "1"
         os.environ["BROKER_LIVE_ALLOWED_USERS"] = str(self.user.id)
         os.environ["KITE_API_KEY"] = "key"
@@ -821,8 +829,11 @@ class TestLivePaperSession(unittest.TestCase):
         from src.platform.paper import StepLeaseLost
 
         df = _ohlcv(20, end=_prior_completed())
+        # Leave room for the other subtest's unresolved reservation.
+        strategy = _always_buy_spec()
+        strategy["sizing"] = {"mode":"percent_equity","value":40}
         session = start_paper_session(
-            self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
+            self.db, user_id=self.user.id, df=df, spec=strategy,
             market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         sid = session.id
@@ -1017,6 +1028,7 @@ class TestBrokerRoutes(unittest.TestCase):
         self.db = get_session()
         self.email = f"route-{id(self)}-{os.getpid()}@example.com"
         self.user = register_user(self.db, self.email, "password123")
+        allow_fixture_orders(self.db,self.user.id)
         login = self.client.post(
             "/api/auth/login",
             json={"email": self.email, "password": "password123"},
