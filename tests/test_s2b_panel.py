@@ -196,6 +196,8 @@ class API(unittest.TestCase):
             self.assertIn('id="getAdvice"', page.text)
             self.assertIn('id="loadLimits"', page.text)
             self.assertIn('id="paperRisk"', page.text)
+            self.assertIn('id="opsReconcile"', page.text)
+            self.assertIn('id="paperParity"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -221,6 +223,17 @@ class API(unittest.TestCase):
         """
         checks = """
         (async () => {
+            $('opsSession').value = '4';
+            result = {success:true,matched:false,issues:['slippage'],history:[{date:'2026-04-17',difference:-10}],
+                fills:[{date:'2026-04-17',quantity:1,expected_quantity:1,slippage_bps:100,fee_delta:0}]};
+            await $('opsCompare').click();
+            assert.match($('opsStatus').textContent,/slippage/);
+            assert.match($('opsResults').innerHTML,/100.00 bps/);
+            result = {success:false,error:'Session unavailable'};
+            await $('opsReconcile').click();
+            assert.equal(sent.session_id,4);
+            assert.equal($('opsStatus').textContent,result.error);
+            assert.equal($('opsResults').innerHTML,'');
             $('limitScope').value = 'account';
             result = {success:true,version:2,limits:{position:.2},effective:{position:.2},
                 events:[{kind:'limit_block',detail:{session_id:2,stage:'execution',reasons:['order_notional']}}]};

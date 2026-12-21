@@ -80,6 +80,7 @@ class Gate(unittest.TestCase):
                                     BROKER_LIVE_ALLOWED_USERS=str(self.uid),
                                     KITE_API_KEY="fake", KITE_ACCESS_TOKEN="fake"))
         self.submit = self.enterContext(patch.object(paper, "submit_and_reconcile"))
+        self.enterContext(patch("src.platform.ops.reconcile.require_account"))
         self.lookup = self.enterContext(patch.object(paper, "reconcile_order"))
         self.enterContext(patch.object(paper, "get_broker"))
         self.enterContext(patch.object(paper, "live_bar_is_fresh", return_value=True))

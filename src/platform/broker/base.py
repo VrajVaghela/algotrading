@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
@@ -87,11 +88,97 @@ class OrderResult:
         return status in ("filled", "complete") and filled > 0
 
 
+@dataclass
+class AccountSnapshot:
+    """Delivery holdings, unsettled stock and signed same-day changes are separate."""
+
+    account_id: str
+    cash: float
+    settled: dict[str, int]
+    unsettled: dict[str, int]
+    positions: dict[str, int]
+    orders: list[OrderResult]
+
+
+def quantities(rows, field, *, day=False):
+    result = {}
+    if not isinstance(rows, list):
+        raise BrokerError("Missing broker inventory")
+    for row in rows:
+        try:
+            quantity = float(row[field])
+            symbol = row["tradingsymbol"].upper().removesuffix("-EQ")
+            exchange = row["exchange"].upper()
+        except (AttributeError, KeyError, ValueError, TypeError) as exc:
+            raise BrokerError("Incomplete broker inventory") from exc
+        if (
+            not math.isfinite(quantity)
+            or not quantity.is_integer()
+            or not symbol
+            or exchange not in ("NSE", "BSE")
+            or (not day and quantity < 0)
+        ):
+            raise BrokerError("Invalid broker inventory")
+        if quantity:
+            key = f"{exchange}:{symbol}"
+            if key in result:
+                raise BrokerError("Ambiguous broker inventory")
+            result[key] = int(quantity)
+    return result
+
+
 class BrokerAdapter(ABC):
     """Place / inspect orders at an India broker."""
 
     name: str = "abstract"
     supports_live: bool = True
+    supports_cancel: bool = False
+
+    def account_id(self) -> str:
+        raise BrokerError("Broker identity unavailable")
+
+    def snapshot(self) -> AccountSnapshot:
+        raise BrokerError("Account lookup unavailable")
+
+    def cancel_order(self, order_id: str):
+        raise BrokerError("Cancellation unsupported")
+
+    def _account_data(self, path, *, cancel_id=None):
+        """Never surface broker payloads, tokens or upstream errors to Ops."""
+        import requests
+
+        from ..limits import remaining
+
+        method = "GET"
+        body = None
+        if cancel_id is not None:
+            if not self.supports_cancel or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cancel_id):
+                raise BrokerError("Invalid cancellation")
+            if self.name == "kite":
+                method = "DELETE"
+            else:
+                method = "POST"
+                body = {"variety": "NORMAL", "orderid": cancel_id}
+        try:
+            result = requests.request(
+                method,
+                f"{self.BASE}/{path}",
+                headers=self._headers(),
+                timeout=min(6.0, remaining()),
+                json=body,
+                allow_redirects=False,
+            )
+            payload = result.json()
+            expected = "success" if self.name == "kite" else True
+            if (
+                result.status_code != 200
+                or payload.get("status") != expected
+                or payload.get("data") is None
+            ):
+                raise BrokerError("Broker account operation unavailable")
+            return payload["data"]
+        except (requests.RequestException, AttributeError, ValueError) as exc:
+            raise BrokerError("Broker account operation unavailable") from exc
 
     @abstractmethod
     def place_order(self, request: OrderRequest) -> OrderResult:

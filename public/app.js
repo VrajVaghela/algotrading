@@ -352,6 +352,75 @@ $('previewForecast').addEventListener('click', async () => {
 /* Shared strategy and simulated paper reports */
 const reportNumber = (n, factor = 1) => Number.isFinite(n) ? (n * factor).toFixed(2) : '—';
 
+let opsRequest = 0, accessRequest = 0, parityRequest = 0;
+function clearOps() {
+    opsRequest++;
+    $('opsStatus').textContent = $('opsUnits').textContent = '';
+    $('opsResults').innerHTML = '';
+    state.opsChart?.destroy();
+    state.opsChart = null;
+}
+function matchStatus(data) {
+    if (data.cancel_pending) return 'Cancellation unconfirmed. Reconcile again; fills can still arrive.';
+    return data.matched ? 'Matched' : `Check: ${data.issues.join(', ').replaceAll('_', ' ')}`;
+}
+async function inspectOps(action) {
+    const session_id = Number($('opsSession').value);
+    const order = $('opsOrder').value.trim();
+    const cancel = action === 'cancel';
+    if (cancel && (!order || !window.confirm(`Request cancellation of order ${order} in session ${session_id}?`))) return;
+    clearOps();
+    const request = opsRequest;
+    $('opsStatus').textContent = 'Checking…';
+    try {
+        const path = cancel ? `orders/${encodeURIComponent(order)}/cancel` : 'reconcile';
+        const data = action === 'compare' ? await api(`/api/ops/divergence/${session_id}`)
+            : await api(`/api/ops/${path}`, {method:'POST',body:JSON.stringify(cancel ? {session_id,confirm_cancel:true} : {session_id})});
+        if (opsRequest !== request) return;
+        $('opsStatus').textContent = [matchStatus(data), ...(data.hypotheses || [])].join(' · ');
+        const rows = data.history ? [
+            ['Residual P&L (₹)', reportNumber(data.residual_pnl)],
+            ...data.fills.slice(-50).map(f => [f.date, `${f.quantity}/${f.expected_quantity} shares · ${reportNumber(f.slippage_bps)} bps · ${f.fee_delta == null ? 'estimated fees' : 'fee difference'} ₹${reportNumber(f.fee_delta ?? f.fee_estimate)}`])
+        ] : [
+            ['Cash (broker / ledger)', `₹${reportNumber(data.cash)} / ₹${reportNumber(data.expected_cash)}`],
+            ['Pending IDs', data.pending.join(', ') || 'None'],
+            ...Array.from(new Set([...Object.keys(data.positions),...Object.keys(data.expected_positions)]))
+                .map(s => [s, `${data.positions[s] || 0} broker / ${data.expected_positions[s] || 0} ledger · ${data.settled[s] || 0} settled available · ${data.unsettled[s] || 0} unsettled`])
+        ];
+        $('opsResults').innerHTML = `<table><tbody>${rows.map(([label,value]) =>
+            `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join('')}</tbody></table>`;
+        if (data.history?.length) {
+            $('opsUnits').textContent = data.mode === 'paper' ? 'Equity difference (₹)' : 'Requested minus expected shares';
+            state.opsChart = lineChart($('opsChart'),data.history.map(p=>p.date),data.history.map(p=>p.difference));
+        }
+    } catch (e) {
+        if (opsRequest === request) $('opsStatus').textContent = e.message;
+    }
+}
+$('opsSession').addEventListener('input',clearOps);
+$('opsReconcile').addEventListener('click',()=>inspectOps('reconcile'));
+$('opsCompare').addEventListener('click',()=>inspectOps('compare'));
+$('opsCancel').addEventListener('click',()=>inspectOps('cancel'));
+$('opsHealth').addEventListener('click',async ()=>{
+    const request = ++accessRequest;
+    try {
+        const {brokers} = await api('/api/ops/health');
+        if (request === accessRequest) $('opsAccess').textContent = Object.entries(brokers)
+            .map(([name,info])=>`${name}: ${info.ok ? 'connected' : 'unavailable'}`).join(' · ') || 'No authorized broker.';
+    } catch (e) {
+        if (request === accessRequest) $('opsAccess').textContent = e.message;
+    }
+});
+$('paperParity').addEventListener('click',async ()=>{
+    const request = ++parityRequest;
+    try {
+        const data = await api(`/api/ops/divergence/${state.paperSessionId}`);
+        if (request === parityRequest) $('paperParityStatus').textContent = matchStatus(data);
+    } catch (e) {
+        if (request === parityRequest) $('paperParityStatus').textContent = e.message;
+    }
+});
+
 function riskMessage(event) {
     const info = event.detail ?? event;
     return [info.date, info.stage, event.kind, info.reasons?.join(', ') || info.reason]
@@ -919,6 +988,12 @@ $('authToggleBtn').addEventListener('click', () => {
         clearRiskScenario();
         resetAdvice();
         resetLimits();
+        clearOps();
+        accessRequest++;
+        parityRequest++;
+        $('opsSession').value = $('opsOrder').value = '';
+        $('opsAccess').textContent = $('paperParityStatus').textContent = '';
+        $('paperParity').disabled = true;
         $('paperRisk').textContent = '';
         $('cppiResults').innerHTML = '';
         $('cppiStatus').textContent = '';
@@ -1346,6 +1421,14 @@ document.querySelector('[data-view="paper"]')?.addEventListener('click', () => {
 });
 
 function renderPaper(session) {
+    parityRequest++;
+    $('paperParityStatus').textContent = '';
+    $('paperParity').disabled = !session.bar_index;
+    if (String(session.id) !== $('opsSession').value) {
+        clearOps();
+        $('opsSession').value = session.id;
+        $('opsOrder').value = '';
+    }
     $('paperRisk').textContent = (session.market_data?.risk_events || []).map(riskMessage).join(' · ');
     $('paperReport').disabled = session.execution_mode !== 'paper' || !session.equity_curve?.length;
     const stoppedPending = session.status === 'stopped' && !!session.pending_order;

@@ -194,6 +194,32 @@ class RiskEvent(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class OrderAudit(Base):
+    __tablename__ = "order_audit"
+    __table_args__ = (UniqueConstraint("user_id", "account", "intent_id", "transition"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    session_id = Column(Integer, nullable=False, index=True)
+    portfolio_id = Column(Integer)
+    mode = Column(String(8), nullable=False)
+    account = Column(String(80), nullable=False)
+    broker = Column(String(16))
+    symbol = Column(String(128), nullable=False)
+    side = Column(String(16), nullable=False)
+    qty = Column(Float, nullable=False)
+    intended_price = Column(Float)
+    fill_price = Column(Float)
+    filled_delta = Column(Float, nullable=False, default=0)
+    order_id = Column(String(128))
+    intent_id = Column(String(128), nullable=False)
+    transition = Column(String(96), nullable=False)
+    status = Column(String(40), nullable=False)
+    message = Column(Text)
+    detail_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class PaperSession(Base):
     __tablename__ = "paper_sessions"
 

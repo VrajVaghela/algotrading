@@ -327,6 +327,7 @@ def allow_fixture_orders(db, uid):
 class TestLivePaperSession(unittest.TestCase):
     def setUp(self):
         # Exercise live state transitions on an isolated DB, never a real broker.
+        self.enterContext(patch("src.platform.ops.reconcile.require_account"))
         self.enterContext(patch("src.platform.paper.require_session_storage"))
         self.enterContext(patch("src.platform.routes.require_session_storage"))
         init_db()
@@ -1022,6 +1023,7 @@ class TestBrokerRoutes(unittest.TestCase):
 
     def setUp(self):
         # Exercise live state transitions on an isolated DB, never a real broker.
+        self.enterContext(patch("src.platform.ops.reconcile.require_account"))
         self.enterContext(patch("src.platform.paper.require_session_storage"))
         self.enterContext(patch("src.platform.routes.require_session_storage"))
         init_db()

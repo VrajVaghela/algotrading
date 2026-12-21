@@ -7,11 +7,13 @@ from typing import Dict, Optional
 
 from ..marketdata.symbols import to_kite_instrument
 from .base import (
+    AccountSnapshot,
     BrokerAdapter,
     BrokerError,
     BrokerTimeoutError,
     OrderRequest,
     OrderResult,
+    quantities,
     sanitize_broker_message,
 )
 
@@ -44,6 +46,7 @@ class KiteBrokerAdapter(BrokerAdapter):
 
     name = "kite"
     supports_live = True
+    supports_cancel = True
     BASE = "https://api.kite.trade"
 
     def __init__(
@@ -200,6 +203,30 @@ class KiteBrokerAdapter(BrokerAdapter):
         if not matches:
             return None
         return self._result_from_row(matches[-1])
+
+    def holdings(self):
+        rows = self._account_data("portfolio/holdings")
+        return quantities(rows,"quantity"), quantities(rows,"t1_quantity")
+
+    def positions(self):
+        rows = self._account_data("portfolio/positions")["day"]
+        if any(row.get("product") != "CNC" and float(row["quantity"]) for row in rows):
+            raise BrokerError("Unexpected non-delivery exposure")
+        return quantities(rows,"quantity",day=True)
+
+    def orders(self):
+        return [self._result_from_row(row) for row in self._account_data("orders")]
+
+    def account_id(self):
+        return self._account_data("user/profile")["user_id"]
+
+    def snapshot(self):
+        account = self.account_id()
+        cash = float(self._account_data("user/margins/equity")["available"]["cash"])
+        return AccountSnapshot(account,cash,*self.holdings(),self.positions(),self.orders())
+
+    def cancel_order(self, order_id):
+        self._account_data(f"orders/regular/{order_id}",cancel_id=order_id)
 
     def health(self) -> dict:
         try:

@@ -157,6 +157,19 @@ spec. Live requires explicit order notional (INR), daily order count,
 drawdown fraction and maximum symbols. Inspect rejected orders in Paper
 and Risk. See [projection and reservation rules](docs/superpowers/specs/2026-12-22-limits.md).
 
+## Account reconciliation
+
+Use **Ops → Reconcile** with a session ID. Paper replays the original
+observations; live compares all strategies on the bound account against
+broker cash, inventory and orders. **Compare decisions and fills** shows
+differences from the recorded decision clock. A cancellation request is
+not a settlement: check again for late fills.
+
+Live requires a dedicated account with server-side `KITE_OWNER_ID` and
+`KITE_ACCOUNT_ID` (or `ANGEL_OWNER_ID` and `ANGEL_ACCOUNT_ID`) in addition to
+the existing authorization and risk gates. Missing or mismatched records
+block dispatch. See [assumptions, audit and recovery](docs/superpowers/specs/2026-12-22-reconciliation.md).
+
 ## Walk-forward research
 
 Sign in and run **Research → Walk-forward v2** before testing the full history.
