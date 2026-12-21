@@ -178,6 +178,7 @@ class API(unittest.TestCase):
             self.assertIn('id="reportDrawer"', page.text)
             self.assertIn('id="wfCurve"', page.text)
             self.assertIn('id="robustTable"', page.text)
+            self.assertIn('id="estimateScalar"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -205,6 +206,22 @@ class API(unittest.TestCase):
         (async () => {
             setSpec({version:2});
             assert.equal($('fillTiming').value, 'next_open');
+            $('forecastSource').value = 'csv';
+            $('forecastSymbols').value = 'ABC';
+            $('forecastRules').value = '[{"type":"breakout"}]';
+            result = {success:true, as_of:'2024-12-20', forecast_units:'points',warnings:[],
+                      rules:[{id:'<br>', method:'auto', units:'range', prior_count:30,
+                              symbols:{ABC:{blocked:'Need 250 prior observations'}}}]};
+            await $('estimateScalar').click();
+            assert.deepEqual(sent.symbols, ['ABC']);
+            assert.match($('scalarStatus').textContent, /As of 2024-12-20/);
+            assert.match($('scalarResults').innerHTML, /&lt;br&gt;/);
+            assert.match($('scalarResults').innerHTML, /Need 250/);
+            assert.match($('scalarResults').innerHTML, /30 prior/);
+            result = {success:false, error:'Expected daily bars'};
+            await $('estimateScalar').click();
+            assert.equal($('scalarResults').innerHTML, '');
+            assert.equal($('scalarStatus').textContent, 'Expected daily bars');
             setSpec({version:1});
             assert.equal($('fillWarning').hidden, false);
             assert.equal($('costPreset').disabled, true);

@@ -93,6 +93,27 @@
                     <pre class="spec-box" id="specPreview" aria-live="polite">Spec will appear here…</pre>
                     <p class="muted" id="specExplanation"></p>
                     <ul class="warnings" id="specWarnings"></ul>
+                    <details>
+                        <summary>Forecast calibration</summary>
+                        <p class="muted">Daily research preview only. Automatic scalars use at least 250 earlier valid observations. This does not change the active strategy.</p>
+                        <label>Daily history
+                            <select id="forecastSource">
+                                <option value="" selected disabled>Select daily data…</option>
+                                <option value="csv">CSV · I confirm daily bars</option>
+                                <option value="yahoo">Yahoo · adjusted, delayed</option>
+                            </select>
+                        </label>
+                        <label>Symbols (CSV: one symbol)<input id="forecastSymbols" value="RELIANCE"></label>
+                        <label>Forecast rules (JSON)
+                            <textarea id="forecastRules" rows="5">[
+  {"type":"ewmac","params":{"fast":16,"slow":64}},
+  {"type":"breakout","params":{"lookback":40}}
+]</textarea>
+                        </label>
+                        <button type="button" class="btn-secondary" id="estimateScalar">Estimate scalars</button>
+                        <p id="scalarStatus" class="muted" role="status"></p>
+                        <div class="table-wrap" id="scalarResults"></div>
+                    </details>
                 </div>
                 <div class="panel">
                     <h2>Results</h2>
