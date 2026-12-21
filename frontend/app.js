@@ -450,6 +450,7 @@ if (uploadBtn) {
         if (!csvUpload.files.length) return;
         const fd = new FormData();
         fd.append('file', csvUpload.files[0]);
+        if ($('csvTimeframe').value) fd.append('timeframe', $('csvTimeframe').value);
         setLoading(true);
         try {
             const headers = {};
@@ -512,12 +513,15 @@ function syncPaperExecModeUI() {
     if (!live && $('paperConfirmLive')) $('paperConfirmLive').checked = false;
     const source = $('paperDataSource');
     if (live && source) {
+        source.dataset.paperSource ??= source.value;
         source.value = 'live';
         [...source.options].forEach((opt) => {
             opt.disabled = opt.value === 'csv';
         });
     } else if (source) {
         [...source.options].forEach((opt) => { opt.disabled = false; });
+        if (source.dataset.paperSource) source.value = source.dataset.paperSource;
+        delete source.dataset.paperSource;
     }
 }
 
@@ -530,9 +534,12 @@ function renderBrokerStatus(payload) {
     const selected = payload.selected_broker;
     let stateName = 'paper';
     let label = 'Execution: Paper (default). Live routing disabled on server.';
-    if (liveOn && ready.length) {
+    if (liveOn && !payload.durable_storage) {
+        stateName = 'warn';
+        label = 'Live routing blocked: durable PostgreSQL storage required.';
+    } else if (liveOn && ready.length) {
         stateName = 'live-ready';
-        label = `Live ready via ${selected || ready.map(b => b.id).join('/')}. Paper still default until you opt in.`;
+        label = `Broker configured: ${selected || ready.map(b => b.id).join('/')}. Live orders require authorization and confirmation.`;
     } else if (liveOn) {
         stateName = 'warn';
         label = 'BROKER_LIVE_ENABLED is on, but no broker credentials are configured.';
@@ -577,10 +584,11 @@ function renderPaper(session) {
         execution_mode: session.execution_mode,
         broker: session.broker,
         bar_index: session.bar_index,
-        total_bars: session.total_bars,
+        total_bars: session.total_bars ?? session.market_data?.bars ?? session.market_data?.bars_at_start,
         position: session.position,
         market_data: session.market_data,
         waiting_for_bar: session.waiting_for_bar,
+        pending_order: session.pending_order,
         broker_errors: session.broker_errors,
         broker_rejection: (session.broker_errors && session.broker_errors.length)
             ? 'Broker rejected or failed a live order. Session is ' + session.status + '.'
@@ -648,7 +656,8 @@ $('paperStartBtn').addEventListener('click', async () => {
                 data_source: executionMode === 'live' ? 'live' : ($('paperDataSource')?.value || 'csv'),
                 symbol: ($('paperSymbol')?.value || 'RELIANCE').trim(),
                 provider: $('paperProvider')?.value || 'auto',
-                timeframe: '1d',
+                timeframe: executionMode === 'live' || $('paperDataSource')?.value === 'live'
+                    ? state.currentSpec.universe?.timeframe || '1d' : undefined,
                 lookback: 180,
             }),
         });

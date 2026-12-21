@@ -151,6 +151,19 @@
                             <span id="fileName">Upload CSV (optional)</span>
                             <input type="file" id="csvUpload" accept=".csv" hidden>
                         </label>
+                        <label>CSV bar interval
+                            <select id="csvTimeframe">
+                                <option value="">Unknown (no ATR sizing)</option>
+                                <option value="1m">1 minute</option>
+                                <option value="5m">5 minutes</option>
+                                <option value="15m">15 minutes</option>
+                                <option value="30m">30 minutes</option>
+                                <option value="1h">1 hour</option>
+                                <option value="1d">Daily</option>
+                                <option value="1wk">Weekly</option>
+                                <option value="1mo">Monthly</option>
+                            </select>
+                        </label>
                         <button type="button" class="btn-secondary" id="uploadBtn" disabled>Upload Data</button>
                         <div id="uploadStatus" class="muted">Using: Default Data</div>
                         <label>Strategy
@@ -195,7 +208,35 @@
             <section class="view" id="view-paper">
                 <div class="panel">
                     <h2>Paper trading</h2>
-                    <p class="muted">Same DSL execution path as backtest. Use CSV replay or a live India market-data adapter (Yahoo delayed by default; Kite/Angel when credentials are set). Sign in required.</p>
+                    <p class="muted">Same DSL execution path as backtest. Paper (simulated fills) is the default. Live broker orders require server opt-in plus credentials — never hardcoded.</p>
+                    <div class="broker-status" id="brokerStatus" aria-live="polite">
+                        <span class="broker-status-dot" id="brokerStatusDot" data-state="unknown"></span>
+                        <span id="brokerStatusText">Checking broker connection…</span>
+                    </div>
+                    <div class="form-row paper-data-row">
+                        <label>
+                            Execution mode
+                            <select id="paperExecMode">
+                                <option value="paper" selected>Paper (simulated)</option>
+                                <option value="live">Live broker</option>
+                            </select>
+                        </label>
+                        <label>
+                            Broker
+                            <select id="paperBroker">
+                                <option value="auto">Auto</option>
+                                <option value="kite">Zerodha Kite</option>
+                                <option value="angel">Angel One</option>
+                            </select>
+                        </label>
+                        <label class="paper-confirm-live hidden" id="paperConfirmLiveWrap">
+                            Confirm live
+                            <span class="confirm-live-row">
+                                <input type="checkbox" id="paperConfirmLive">
+                                <span>I understand real orders will be placed</span>
+                            </span>
+                        </label>
+                    </div>
                     <div class="form-row paper-data-row">
                         <label>
                             Data source
@@ -209,7 +250,7 @@
                             <input id="paperSymbol" type="text" value="RELIANCE" placeholder="NSE symbol e.g. RELIANCE">
                         </label>
                         <label>
-                            Provider
+                            Market data
                             <select id="paperProvider">
                                 <option value="auto">Auto</option>
                                 <option value="yahoo">Yahoo (free/delayed)</option>
@@ -218,8 +259,9 @@
                             </select>
                         </label>
                     </div>
+                    <p class="live-warning hidden" id="paperLiveWarning">Live orders require PostgreSQL, broker credentials, account authorization and confirmation. Only single-symbol, long-only CNC with percent-equity sizing is supported. Historical bars warm indicators; only fresh completed bars from a live feed can trigger orders.</p>
                     <div class="row-actions">
-                        <button type="button" class="btn-primary" id="paperStartBtn">Start from current Spec</button>
+                        <button type="button" class="btn-primary" id="paperStartBtn" disabled>Start from current Spec</button>
                         <button type="button" class="btn-secondary" id="paperStepBtn" disabled>Step 1 bar</button>
                         <button type="button" class="btn-secondary" id="paperStep10Btn" disabled>Step 10 bars</button>
                         <button type="button" class="btn-secondary" id="paperRunBtn" disabled>Auto-run</button>

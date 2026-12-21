@@ -319,6 +319,9 @@ class TestAngelSymbolMatch(unittest.TestCase):
 
 class TestLivePaperSession(unittest.TestCase):
     def setUp(self):
+        # Exercise live state transitions on an isolated DB, never a real broker.
+        self.enterContext(patch("src.platform.paper.require_session_storage"))
+        self.enterContext(patch("src.platform.routes.require_session_storage"))
         init_db()
         self.db = get_session()
         email = f"broker-{id(self)}-{os.getpid()}@example.com"
@@ -344,7 +347,7 @@ class TestLivePaperSession(unittest.TestCase):
                 df=df,
                 spec=_always_buy_spec(),
                 market_meta={
-                    "execution_mode": "live",
+                    "execution_mode": "live", "confirm_live": True,
                     "broker": "kite",
                     "symbol": "RELIANCE",
                     "resolved_source": "csv",
@@ -362,7 +365,7 @@ class TestLivePaperSession(unittest.TestCase):
             df=df,
             spec=_always_buy_spec(),
             market_meta={
-                "execution_mode": "live",
+                "execution_mode": "live", "confirm_live": True,
                 "broker": "kite",
                 "symbol": "RELIANCE",
                 "resolved_source": "live",
@@ -394,7 +397,7 @@ class TestLivePaperSession(unittest.TestCase):
             df=df,
             spec=_always_buy_spec(),
             market_meta={
-                "execution_mode": "live",
+                "execution_mode": "live", "confirm_live": True,
                 "broker": "kite",
                 "symbol": "RELIANCE",
                 "resolved_source": "live",
@@ -431,7 +434,7 @@ class TestLivePaperSession(unittest.TestCase):
             df=df,
             spec=_always_buy_spec(),
             market_meta={
-                "execution_mode": "live",
+                "execution_mode": "live", "confirm_live": True,
                 "broker": "kite",
                 "symbol": "RELIANCE",
                 "resolved_source": "live",
@@ -461,7 +464,7 @@ class TestLivePaperSession(unittest.TestCase):
             df=df,
             spec=_always_buy_spec(),
             market_meta={
-                "execution_mode": "live",
+                "execution_mode": "live", "confirm_live": True,
                 "broker": "kite",
                 "symbol": "RELIANCE",
                 "resolved_source": "live",
@@ -503,7 +506,7 @@ class TestLivePaperSession(unittest.TestCase):
             df=df,
             spec=spec,
             market_meta={
-                "execution_mode": "live",
+                "execution_mode": "live", "confirm_live": True,
                 "broker": "kite",
                 "symbol": "RELIANCE",
                 "resolved_source": "live",
@@ -554,7 +557,7 @@ class TestLivePaperSession(unittest.TestCase):
             df=df,
             spec=_always_buy_spec(),
             market_meta={
-                "execution_mode": "live",
+                "execution_mode": "live", "confirm_live": True,
                 "broker": "kite",
                 "symbol": "RELIANCE",
                 "resolved_source": "live",
@@ -575,7 +578,7 @@ class TestLivePaperSession(unittest.TestCase):
         start_df = _ohlcv(30, end=_prior_completed())
         session = start_paper_session(
             self.db, user_id=self.user.id, df=start_df, spec=_always_buy_spec(),
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         rolled = _ohlcv(30, end=_completed_end())
         self.assertEqual(len(rolled), len(start_df))
@@ -590,7 +593,7 @@ class TestLivePaperSession(unittest.TestCase):
         start_df = _ohlcv(20, end=_prior_completed())
         session = start_paper_session(
             self.db, user_id=self.user.id, df=start_df, spec=_always_buy_spec(),
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         stale = start_df.copy()
         extra = stale.iloc[[-1]].copy()
@@ -617,7 +620,7 @@ class TestLivePaperSession(unittest.TestCase):
         df = _ohlcv(20, end=_prior_completed())
         session = start_paper_session(
             self.db, user_id=self.user.id, df=df, spec=spec, initial_capital=100000.0,
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         session.cash = 90000.0
         session.equity = 90000.0
@@ -640,7 +643,7 @@ class TestLivePaperSession(unittest.TestCase):
         df = _ohlcv(20, end=_prior_completed())
         session = start_paper_session(
             self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         fresh = _ohlcv(20, end=_completed_end())
         out = step_paper_session(self.db, session, fresh, exhaust_completes=False)
@@ -666,7 +669,7 @@ class TestLivePaperSession(unittest.TestCase):
         df = _ohlcv(20, end=_prior_completed())
         session = start_paper_session(
             self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         # Simulate crash after intent+fill report, before position persist: pending remains.
         meta = session.meta()
@@ -689,7 +692,7 @@ class TestLivePaperSession(unittest.TestCase):
             success=True, broker="kite", order_id="ORD-C", status="filled",
             filled_quantity=4, average_price=111.0,
         )
-        out = step_paper_session(self.db, claimed, _ohlcv(20, end=_completed_end()), exhaust_completes=False)
+        out = step_paper_session(self.db, claimed, _ohlcv(20, end=_completed_end()), exhaust_completes=False, lease=claimed.step_lease)
         mock_submit.assert_not_called()
         self.assertTrue(mock_recon.called)
         self.assertEqual(int(out["position"]["shares"]), 4)
@@ -702,7 +705,7 @@ class TestLivePaperSession(unittest.TestCase):
         df = _ohlcv(12, end=_prior_completed())
         session = start_paper_session(
             self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         session.status = "stepping"
         session.step_lease = "stale-lease"
@@ -743,7 +746,7 @@ class TestLivePaperSession(unittest.TestCase):
         df = _ohlcv(20, end=_prior_completed())
         session = start_paper_session(
             self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         sid = session.id
         uid = self.user.id
@@ -820,7 +823,7 @@ class TestLivePaperSession(unittest.TestCase):
         df = _ohlcv(20, end=_prior_completed())
         session = start_paper_session(
             self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         sid = session.id
         uid = self.user.id
@@ -929,7 +932,7 @@ class TestLivePaperSession(unittest.TestCase):
         start_df = _ohlcv(20, end=_weekday_back(2))
         session = start_paper_session(
             self.db, user_id=self.user.id, df=start_df, spec=spec,
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
         )
         buy_frame = _ohlcv(20, end=_weekday_back(1))
         step_paper_session(self.db, session, buy_frame, exhaust_completes=False)
@@ -956,7 +959,7 @@ class TestLivePaperSession(unittest.TestCase):
         df = _ohlcv(20, end=_prior_completed())
         session = start_paper_session(
             self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
-            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+            market_meta={"execution_mode": "live", "confirm_live": True, "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
             commission=0.0,
         )
         fresh = _ohlcv(20, end=_completed_end())
@@ -1007,6 +1010,9 @@ class TestBrokerRoutes(unittest.TestCase):
         cls.client = app.test_client()
 
     def setUp(self):
+        # Exercise live state transitions on an isolated DB, never a real broker.
+        self.enterContext(patch("src.platform.paper.require_session_storage"))
+        self.enterContext(patch("src.platform.routes.require_session_storage"))
         init_db()
         self.db = get_session()
         self.email = f"route-{id(self)}-{os.getpid()}@example.com"

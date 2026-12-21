@@ -93,6 +93,8 @@ class KiteBrokerAdapter(BrokerAdapter):
                 "order_id": row.get("order_id"),
                 "tag": row.get("tag"),
                 "transaction_type": row.get("transaction_type"),
+                "tradingsymbol": row.get("tradingsymbol"),
+                "exchange": row.get("exchange"),
                 "quantity": row.get("quantity"),
             },
         )

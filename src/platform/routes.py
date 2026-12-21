@@ -14,11 +14,13 @@ from .compare import compare_strategies
 from .db import (
     BacktestRun,
     PaperSession,
+    StorageUnavailable,
     StrategyLike,
     StrategyRecord,
     Watchlist,
     get_session,
     init_db,
+    require_session_storage,
 )
 from .dsl import DSLValidationError, humanize_spec, spec_to_python_stub, validate_spec
 from .dsl_strategy import DSLStrategy
@@ -27,8 +29,8 @@ from .nl import MAX_NL_CHARS, compile_natural_language
 from .broker.base import BrokerError, sanitize_broker_message
 from .broker.factory import (
     choose_broker,
+    credentials_present,
     require_live_allowed,
-    require_live_user,
     user_authorized_for_live,
 )
 from .broker.service import broker_status
@@ -40,6 +42,7 @@ from .paper import (
     claim_session_for_step,
     commit_owned_session,
     release_session_step,
+    require_live_fixed_sizing,
     require_live_market,
     session_to_dict,
     start_paper_session,
@@ -48,12 +51,17 @@ from .paper import (
 from .costs import estimate_costs
 from .risk import RiskConfig, merge_risk_into_spec
 from .sanitize import sanitize_text
-from .sizing import daily_instrument_vol_series, preview_sizing
+from .sizing import cadence_requires_timeframe, daily_instrument_vol_series, preview_sizing, resolve_sizing_timeframe
 
 MAX_PAPER_BARS_PER_STEP = 100
 MAX_LIBRARY_PUBLIC = 50
 
 platform_bp = Blueprint("platform", __name__, url_prefix="/api")
+
+
+@platform_bp.errorhandler(StorageUnavailable)
+def storage_unavailable(error):
+    return jsonify(success=False, error=str(error)), 503
 
 
 def with_db(fn):
@@ -62,6 +70,8 @@ def with_db(fn):
         db = get_session()
         try:
             g.db = db
+            if request.endpoint in ("platform.api_register", "platform.api_login"):
+                require_session_storage(db)
             return fn(*args, **kwargs)
         finally:
             db.close()
@@ -73,6 +83,7 @@ def auth_required(fn):
     @wraps(fn)
     @with_db
     def wrapper(*args, **kwargs):
+        require_session_storage(g.db)
         user = get_bearer_user(g.db)
         if not user:
             return jsonify({"success": False, "error": "Authentication required"}), 401
@@ -87,6 +98,8 @@ def optional_auth(fn):
     @with_db
     def wrapper(*args, **kwargs):
         g.user = get_bearer_user(g.db)
+        if g.user:
+            require_session_storage(g.db)
         return fn(*args, **kwargs)
 
     return wrapper
@@ -390,6 +403,11 @@ def api_broker_status():
             return jsonify({"success": False, "error": "Broker-account authorization required for probe"}), 403
     try:
         payload = broker_status(probe=want_probe)
+        try:
+            require_session_storage(g.db, live=True)
+            payload["durable_storage"] = True
+        except StorageUnavailable:
+            payload["durable_storage"] = False
     except BrokerError as e:
         return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
     return jsonify({"success": True, **payload})
@@ -504,19 +522,29 @@ def api_paper_start():
             user=g.user,
         )
         spec = _resolve_spec(g.db, data, g.user)
+        if data.get("risk"):
+            spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
+        if execution_mode == "live":
+            require_live_fixed_sizing(spec, data)
+            if data.get("strategy_id"):
+                owned = g.db.query(StrategyRecord).filter_by(
+                    id=int(data["strategy_id"]), user_id=g.user.id
+                ).first()
+                if not owned:
+                    return jsonify(success=False, error="Strategy not found"), 404
+            resolved_broker = choose_broker(broker_req)
+            if not credentials_present(resolved_broker):
+                raise BrokerError("Selected broker credentials unavailable.")
+            require_session_storage(g.db, live=True)
         df, market_meta = _load_frame_for_request(data, spec=spec)
         if execution_mode == "live":
             require_live_market(market_meta or {})
-    except (ValueError, DSLValidationError, KeyError, MarketDataError, BrokerError) as e:
+    except (TypeError, ValueError, DSLValidationError, KeyError, MarketDataError, BrokerError) as e:
         return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
 
     market_meta = dict(market_meta or {})
     market_meta["execution_mode"] = "live" if execution_mode == "live" else "paper"
     if execution_mode == "live":
-        try:
-            resolved_broker = choose_broker(broker_req)
-        except BrokerError as e:
-            return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
         market_meta["broker"] = resolved_broker
         market_meta["resolved_broker"] = resolved_broker
         market_meta["broker_product"] = str(data.get("broker_product") or "CNC").upper()
@@ -527,18 +555,6 @@ def api_paper_start():
         market_meta["resolved_broker"] = None
 
     try:
-        if execution_mode == "live":
-            from .paper import require_live_fixed_sizing
-
-            require_live_fixed_sizing(spec)
-        else:
-            risk = RiskConfig.from_spec(spec)
-            risk.bind_frame_cadence(
-                df,
-                meta=market_meta,
-                spec=spec,
-                request_timeframe=data.get("timeframe"),
-            )
         session = start_paper_session(
             g.db,
             user_id=g.user.id,
@@ -551,7 +567,7 @@ def api_paper_start():
             half_spread=float(data["half_spread"]) if data.get("half_spread") is not None else None,
             market_meta=market_meta,
         )
-    except (ValueError, BrokerError) as e:
+    except (ValueError, TypeError, BrokerError) as e:
         return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
     return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(df))})
 
@@ -570,16 +586,15 @@ def api_paper_step(session_id: int):
     bars = max(1, min(int(data.get("bars", 1)), MAX_PAPER_BARS_PER_STEP))
     meta = session.meta() if hasattr(session, "meta") else {}
     live_exec = str(meta.get("execution_mode") or "paper").lower() == "live"
-    if live_exec:
+    if live_exec and not meta.get("pending_order"):
         try:
+            require_live_fixed_sizing(json.loads(session.spec_json), meta)
             require_live_allowed(
                 execution_mode="live",
-                confirm_live=True,
+                confirm_live=meta.get("confirm_live"),
                 user=g.user,
-                require_confirm=False,
             )
-            require_live_user(g.user)
-        except BrokerError as e:
+        except (ValueError, BrokerError) as e:
             return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
 
     claimed = claim_session_for_step(g.db, session_id, g.user.id)
@@ -595,11 +610,12 @@ def api_paper_step(session_id: int):
     session = claimed
     lease = getattr(session, "step_lease", None)
     try:
+        require_session_storage(g.db, live=live_exec)
         df, market_meta = _frame_for_session(session)
         merged = {**(session.meta() if hasattr(session, "meta") else {}), **market_meta}
-        commit_owned_session(g.db, session, lease, {"meta_json": json.dumps(merged), "status": "stepping"})
         if live_exec:
-            require_live_market(merged)
+            require_live_market(market_meta)
+        commit_owned_session(g.db, session, lease, {"meta_json": json.dumps(merged), "status": "stepping"})
         live_feed = market_meta.get("resolved_source") == "live"
         payload = step_paper_session(
             g.db,
@@ -742,44 +758,43 @@ def api_sizing_preview():
     data = request.json or {}
     try:
         equity = float(data.get("equity", data.get("initial_capital", 100000)))
-        mode = data.get("mode") or (data.get("sizing") or {}).get("mode") or "percent_equity"
+        spec = data.get("spec") if isinstance(data.get("spec"), dict) else {}
+        sizing_blob = {**(spec.get("sizing") or {}), **(data.get("sizing") or {})}
+        mode = data.get("mode") or sizing_blob.get("mode") or "percent_equity"
+        if mode not in ("percent_equity", "fixed_shares", "risk_percent", "volatility_target"):
+            raise ValueError("Unsupported sizing mode")
         value = data.get("value")
         if value is None:
-            value = (data.get("sizing") or {}).get("value", 95)
+            default_value = {"percent_equity": 95, "volatility_target": 20}.get(mode, 1)
+            value = sizing_blob.get("value", default_value)
         value = float(value)
-        sizing_blob = data.get("sizing") or {}
         if mode == "volatility_target":
             override = data.get("target_annual_vol", sizing_blob.get("target_annual_vol"))
             if override is not None:
                 value = float(override)
         atr_period = int(data.get("atr_period", sizing_blob.get("atr_period", 14)))
-        atr_stop_mult = float(data.get("atr_stop_mult", (data.get("sizing") or {}).get("atr_stop_mult", 2.0)))
-        max_leverage = float(data.get("max_leverage", (data.get("sizing") or {}).get("max_leverage", 1.0)))
+        atr_stop_mult = float(data.get("atr_stop_mult", sizing_blob.get("atr_stop_mult", 2.0)))
+        max_leverage = float(data.get("max_leverage", sizing_blob.get("max_leverage", 1.0)))
         stop_loss_pct = data.get("stop_loss_pct")
         if stop_loss_pct is None:
-            stop_loss_pct = ((data.get("constraints") or {}).get("stop_loss_pct"))
+            stop_loss_pct = (data.get("constraints") or spec.get("constraints") or {}).get("stop_loss_pct")
         stop_loss_pct = float(stop_loss_pct) if stop_loss_pct is not None else None
 
         price = data.get("price")
         atr = data.get("atr")
-        needs_frame = price is None or (atr is None and mode in ("volatility_target", "risk_percent"))
+        needs_atr = atr is None and cadence_requires_timeframe(mode, stop_loss_pct)
+        needs_frame = price is None or needs_atr
         market_meta = None
         if needs_frame:
-            spec = data.get("spec") if isinstance(data.get("spec"), dict) else None
             df, market_meta = _load_frame_for_request(data, spec=spec)
+            if df.empty:
+                raise ValueError("No bars available for sizing")
             if price is None:
                 price = float(df["close"].iloc[-1])
-            if atr is None and mode in ("volatility_target", "risk_percent"):
-                from .sizing import cadence_requires_timeframe, resolve_sizing_timeframe
-
-                if cadence_requires_timeframe(mode, stop_loss_pct):
-                    timeframe = resolve_sizing_timeframe(
-                        meta=market_meta,
-                        request_timeframe=data.get("timeframe"),
-                    )
-                    series = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
-                    finite = series.dropna()
-                    atr = float(finite.iloc[-1]) if finite.size else None
+            if needs_atr:
+                timeframe = resolve_sizing_timeframe(meta=market_meta, request_timeframe=data.get("timeframe"))
+                series = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
+                atr = float(series.iloc[-1]) if series.notna().iloc[-1] else 0.0
         price = float(price)
 
         result = preview_sizing(

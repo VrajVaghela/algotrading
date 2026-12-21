@@ -13,6 +13,7 @@ from ..performance import calculate_metrics
 from .dsl import validate_spec
 from .dsl_strategy import DSLStrategy
 from .risk import RiskConfig
+from .sizing import CadenceError
 
 
 def _score_metrics(metrics, result) -> Dict[str, float]:
@@ -93,6 +94,8 @@ def run_grid_search(
                 "metrics": score,
                 "objective_value": score.get(objective, score["sharpe_ratio"]),
             })
+        except CadenceError:
+            raise
         except Exception as e:
             results.append({
                 "params": overrides,

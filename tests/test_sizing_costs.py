@@ -1181,6 +1181,8 @@ class TestLiveSizingAndCoarseBars(unittest.TestCase):
     def test_live_rejects_dynamic_sizing_and_atr_stops(self):
         from unittest.mock import patch
 
+        self.enterContext(patch("src.platform.routes.require_session_storage"))
+        self.enterContext(patch("src.platform.paper.require_session_storage"))
         cases = (
             {"mode": "volatility_target", "value": 20, "atr_period": 14, "max_leverage": 2},
             {"mode": "risk_percent", "value": 1.0, "atr_period": 14, "atr_stop_mult": 2.0, "max_leverage": 2},
