@@ -191,6 +191,7 @@ class API(unittest.TestCase):
             self.assertIn('id="gapDeadline"', page.text)
             self.assertIn('id="runMomentum"', page.text)
             self.assertIn('id="seasonalHolidays"', page.text)
+            self.assertIn('id="view-risk"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -216,6 +217,29 @@ class API(unittest.TestCase):
         """
         checks = """
         (async () => {
+            $('riskReturns').value = '[[0.1],[0.2],[0.3]]';
+            $('riskHalf').checked = true;
+            const allocation = {weights:[.4],gross:.4,idle_cash:.6,volatility:.1,growth:.02};
+            const scenario = {success:true,train_bars:2,period:'monthly',excluded:1,binding:['gross_cap'],warnings:[]};
+            result = {...scenario,constrained:allocation,unconstrained:allocation,iterations:10,penalty:2,
+                residual:1e-9,condition:1,ridge:0,alternatives:{equal_vol:allocation}};
+            await $('compareRisk').click();
+            assert.equal(sent.half,true);
+            assert.match($('riskStatus').textContent,/Half Kelly/);
+            assert.match($('riskResults').innerHTML,/equal vol/);
+            $('riskCandidate').value = '[1]';
+            $('riskBudget').value = '10';
+            result = {...scenario,best:{historical:.5,empirical:.25},one_period_bound:.5,
+                curve:[{factor:1,violations:['simulated_drawdown']}]};
+            await $('stressRisk').click();
+            assert.equal(sent.budget,.1);
+            assert.equal($('growthPlot').hidden,false);
+            assert.match($('riskResults').innerHTML,/simulated drawdown/);
+            result = {success:false,error:'Solver did not converge'};
+            await $('solveKelly').click();
+            assert.equal($('growthPlot').hidden,true);
+            assert.equal($('riskResults').innerHTML,'');
+            assert.equal($('riskStatus').textContent,result.error);
             $('momentumSymbol').value = 'TCS';
             $('momentumStride').value = 'strict';
             const training = {success:true,through:'2025-04-15',train_bars:600,excluded:150,warnings:['Diagnostic only']};

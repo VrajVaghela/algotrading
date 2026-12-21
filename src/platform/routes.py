@@ -18,6 +18,7 @@ from .http.portfolio_routes import (portfolio_bp, portfolio_requested, portfolio
 from .http.saved_portfolio_routes import saved_bp, start_saved
 from .portfolio.spec import PortfolioSpec
 from .http.research_routes import research_bp
+from .http.risk_routes import risk_bp
 from .research.robustness import add_trial, development, family_hash, trial_summary
 from .compare import compare_strategies
 from .data.panel import panel_for_request, validate_symbols
@@ -76,6 +77,7 @@ platform_bp.register_blueprint(forecast_bp)
 platform_bp.register_blueprint(portfolio_bp)
 platform_bp.register_blueprint(saved_bp)
 platform_bp.register_blueprint(research_bp)
+platform_bp.register_blueprint(risk_bp)
 
 
 @platform_bp.errorhandler(StorageUnavailable)

@@ -24,6 +24,7 @@
                 <button type="button" class="nav-tab" data-view="library">Library</button>
                 <button type="button" class="nav-tab" data-view="research">Research</button>
                 <button type="button" class="nav-tab" data-view="portfolio">Portfolio</button>
+                <button type="button" class="nav-tab" data-view="risk">Risk</button>
                 <button type="button" class="nav-tab" data-view="classic">Classic</button>
                 <button type="button" class="nav-tab" data-view="paper">Paper</button>
             </nav>
@@ -226,6 +227,45 @@
                         <button type="button" class="btn-secondary" id="libraryRefreshBtn">Refresh</button>
                     </div>
                     <div class="library-grid" id="libraryGrid"></div>
+                </div>
+            </section>
+
+            <section class="view" id="view-risk">
+                <div class="panel">
+                    <h2>Growth scenarios</h2>
+                    <p class="muted">Use aligned returns after fees and funding, in fractions. The sample below is illustrative. Nothing here changes a trading session.</p>
+                    <label>Net excess returns · oldest first, one row per period (JSON)
+                        <textarea id="riskReturns" rows="5">[[0.02,0.01],[-0.03,0.02],[0.01,-0.02],[0.04,0.01],[0.01,-0.03],[-0.01,0.01],[0.03,0.02],[0.01,0.01],[-0.04,-0.02],[0.01,0.04]]</textarea>
+                    </label>
+                    <div class="risk-grid">
+                        <label>Period<select id="riskPeriod">
+                            <option value="daily">Daily</option><option value="weekly">Weekly</option>
+                            <option value="monthly">Monthly</option><option value="annual">Annual</option>
+                        </select></label>
+                        <label>Training rows<input id="riskTrain" type="number" min="2" max="5000" placeholder="First 80%"></label>
+                        <label>Gross cap (×)<input id="riskGross" type="number" min="0" step=".1" value="2"></label>
+                    </div>
+                    <div class="row-actions">
+                        <label><input type="checkbox" id="riskLongOnly" checked> Long only</label>
+                        <label><input type="checkbox" id="riskHalf"> Half Kelly</label>
+                    </div>
+                    <button type="button" id="solveKelly" class="btn-primary">Solve Kelly</button>
+                    <button type="button" id="compareRisk" class="btn-secondary">Compare allocations</button>
+                    <h3>Leverage stress test</h3>
+                    <p class="muted">Use candidate weights with absolute values totaling one. Tests 100 resampled paths of 126 periods each. The drawdown limits apply to this curve only.</p>
+                    <label>Candidate weights in column order (JSON)<input id="riskCandidate" value="[0.5,0.5]"></label>
+                    <div class="row-actions">
+                        <label>Maximum drawdown (%)<input id="riskBudget" type="number" value="20" min="0" max="99"></label>
+                        <label>Seed<input id="riskSeed" type="number" value="7" min="0"></label>
+                        <button type="button" id="stressRisk" class="btn-secondary">Test leverage</button>
+                    </div>
+                </div>
+                <div class="panel">
+                    <h2>Scenario results</h2>
+                    <p id="riskStatus" role="status">Run a scenario to compare growth and exposure.</p>
+                    <div id="growthPlot" hidden><canvas id="growthChart" aria-label="Historical and resampled mean log growth"></canvas></div>
+                    <div id="riskResults" class="table-wrap"></div>
+                    <p class="muted" id="riskNotes"></p>
                 </div>
             </section>
 

@@ -349,6 +349,76 @@ $('previewForecast').addEventListener('click', async () => {
 /* Shared strategy and simulated paper reports */
 const reportNumber = (n, factor = 1) => Number.isFinite(n) ? (n * factor).toFixed(2) : '—';
 
+function clearRiskScenario() {
+    $('riskStatus').textContent = '';
+    $('riskNotes').textContent = '';
+    $('riskResults').innerHTML = '';
+    $('growthPlot').hidden = true;
+    state.growthChart?.destroy();
+    state.growthChart = null;
+}
+
+function showAllocation(data) {
+    const choices = {Unconstrained:data.unconstrained, Constrained:data.constrained, ...data.alternatives};
+    const rows = Object.entries(choices).map(([label,a]) => `<tr>
+        <th>${escapeHtml(label.replaceAll('_',' '))}</th>
+        <td>${a.weights.map(w => reportNumber(w)).join(', ')}</td><td>${reportNumber(a.gross)}×</td>
+        <td>${reportNumber(a.idle_cash,100)}%</td><td>${reportNumber(a.volatility,100)}%</td>
+        <td>${reportNumber(a.growth,100)}%</td></tr>`).join('');
+    $('riskResults').innerHTML = `<table><thead><tr><th>Method</th><th>Weights</th><th>Gross</th>
+        <th>Idle</th><th>Volatility</th><th>Quadratic growth</th></tr></thead><tbody>${rows}</tbody></table>`;
+    $('riskStatus').textContent += ` ${data.penalty === 2 ? 'Half' : 'Full'} Kelly · ${data.iterations} iterations` +
+        ` · residual ${data.residual.toExponential(2)} · condition ${reportNumber(data.condition)} · ridge ${data.ridge.toPrecision(3)}.`;
+}
+
+function showGrowth(data) {
+    $('riskStatus').textContent += ` Best historical ${reportNumber(data.best.historical)}× · ` +
+        `resampled ${reportNumber(data.best.empirical)}× · one-period bound ${reportNumber(data.one_period_bound)}×.`;
+    const rows = data.curve.map(c => `<tr><th>${reportNumber(c.factor)}×</th>
+        <td>${reportNumber(c.historical,100)}</td><td>${reportNumber(c.empirical,100)}</td>
+        <td>${reportNumber(c.max_drawdown,100)}</td><td>${reportNumber(c.p95_drawdown,100)}</td>
+        <td>${escapeHtml(c.violations.join(', ').replaceAll('_',' ') || 'Eligible')}</td></tr>`).join('');
+    $('riskResults').innerHTML = `<table><thead><tr><th>Gross</th><th>Log growth %</th><th>Resampled %</th>
+        <th>Max DD %</th><th>95th DD %</th><th>Limits</th></tr></thead><tbody>${rows}</tbody></table>`;
+    $('growthPlot').hidden = false;
+    state.growthChart = new Chart($('growthChart'), {type:'line',data:{datasets:
+        [['historical','#2f4a6e'],['empirical','#a65434']].map(([key,borderColor]) => ({
+            label:`${key} log growth (%)`,borderColor,
+            data:data.curve.map(p => ({x:p.factor,y:p[key] == null ? null : p[key]*100})),
+        }))},options:{scales:{x:{type:'linear',title:{display:true,text:'Gross leverage (×)'}}}}});
+}
+
+async function riskScenario(kind) {
+    clearRiskScenario();
+    $('riskStatus').textContent = 'Evaluating training observations…';
+    try {
+        setLoading(true);
+        const body = {period:$('riskPeriod').value, returns:JSON.parse($('riskReturns').value),
+            cap:Number($('riskGross').value)};
+        if ($('riskTrain').value) body.train_bars = Number($('riskTrain').value);
+        if (kind === 'leverage') {
+            body.weights = JSON.parse($('riskCandidate').value);
+            body.seed = Number($('riskSeed').value);
+            body.budget = Number($('riskBudget').value)/100;
+        } else {
+            body.long_only = $('riskLongOnly').checked;
+            body.half = $('riskHalf').checked;
+        }
+        const data = await api(`/api/risk/${kind}`, {method:'POST',body:JSON.stringify(body)});
+        $('riskStatus').textContent = `${data.train_bars} ${data.period} rows · ${data.excluded} excluded.`;
+        if (kind === 'leverage') showGrowth(data); else showAllocation(data);
+        $('riskNotes').textContent = `Binding limits: ${data.binding.join(', ').replaceAll('_',' ') || 'none'}. ${data.warnings.join(' ')}`;
+    } catch (e) {
+        clearRiskScenario();
+        $('riskStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+}
+$('solveKelly').addEventListener('click', () => riskScenario('kelly'));
+$('compareRisk').addEventListener('click', () => riskScenario('allocate'));
+$('stressRisk').addEventListener('click', () => riskScenario('leverage'));
+
 $('estimateScalar')?.addEventListener('click', async () => {
     $('scalarResults').innerHTML = '';
     $('scalarStatus').textContent = 'Calculating prior-only scalars…';
@@ -741,6 +811,8 @@ $('authToggleBtn').addEventListener('click', () => {
         state.user = null;
         localStorage.removeItem('at_token');
         loadPortfolio({});
+        clearRiskScenario();
+        for (const el of document.querySelectorAll('#view-risk textarea, #view-risk input')) el.value = el.defaultValue;
         clearPortfolioReport();
         selectRows('portfolioSaved', []);
         selectRows('portfolioWatch', []);

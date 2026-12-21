@@ -212,7 +212,10 @@ body {
 #view-library.active { grid-template-columns: 1fr; }
 #view-research.active { grid-template-columns: 1.05fr 1fr; }
 #view-classic.active { grid-template-columns: 300px 1fr; }
-#view-portfolio .panel { min-width: 0; }
+#view-portfolio .panel, #view-risk .panel { min-width: 0; }
+#view-risk button { margin-block: var(--space-2); }
+#view-risk .table-wrap:empty { display: none; }
+#view-risk canvas { max-height: 18rem; }
 #view-portfolio .panel:last-child { grid-column: 1 / -1; }
 #view-portfolio .table-wrap:empty, #reportControls[hidden], #refreshReport[hidden] { display: none; }
 #portfolioEditor input { min-width: 7rem; margin: 0; }
