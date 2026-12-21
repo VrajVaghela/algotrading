@@ -23,6 +23,7 @@
                 <button type="button" class="nav-tab active" data-view="studio">Studio</button>
                 <button type="button" class="nav-tab" data-view="library">Library</button>
                 <button type="button" class="nav-tab" data-view="research">Research</button>
+                <button type="button" class="nav-tab" data-view="portfolio">Portfolio</button>
                 <button type="button" class="nav-tab" data-view="classic">Classic</button>
                 <button type="button" class="nav-tab" data-view="paper">Paper</button>
             </nav>
@@ -193,6 +194,40 @@
                         <button type="button" class="btn-secondary" id="libraryRefreshBtn">Refresh</button>
                     </div>
                     <div class="library-grid" id="libraryGrid"></div>
+                </div>
+            </section>
+
+            <section class="view" id="view-portfolio">
+                <div class="panel">
+                    <h2>Instrument weights</h2>
+                    <p class="muted">Preview only. Each instrument runs independently with ₹100,000. Yahoo daily history is adjusted, delayed and subject to revision.</p>
+                    <label>Symbols, comma-separated<input id="portfolioSymbols" value="RELIANCE, TCS, INFY"></label>
+                    <label>System
+                        <select id="portfolioSystem">
+                            <option value="builtin_ewmac_trend">EWMAC trend</option>
+                            <option value="builtin_ewmac_breakout_combo">EWMAC and breakout</option>
+                            <option value="studio">Current Studio forecast</option>
+                        </select>
+                    </label>
+                    <label>Allocation method
+                        <select id="portfolioMethod">
+                            <option value="equal">Equal</option>
+                            <option value="handcrafted">Handcrafted</option>
+                            <option value="bootstrap">Bootstrap · 100 draws</option>
+                        </select>
+                    </label>
+                    <div class="risk-grid">
+                        <label>Daily bars<input id="portfolioBars" type="number" value="750" min="1" max="5000"></label>
+                        <label>Seed<input id="portfolioSeed" type="number" value="7" min="0"></label>
+                    </div>
+                    <button type="button" class="btn-primary" id="previewWeights">Preview weights</button>
+                    <p class="muted" id="portfolioStatus" role="status"></p>
+                </div>
+                <div class="panel">
+                    <h2>Weights &amp; correlations</h2>
+                    <div class="table-wrap" id="portfolioMatrix"></div>
+                    <p class="muted">Negative correlations count as zero for diversification. The diagonal is one. The instrument diversification multiplier (IDM) is capped at 2.5.</p>
+                    <details><summary>Fit inputs, refits &amp; solver diagnostics</summary><pre id="portfolioDetails"></pre></details>
                 </div>
             </section>
 

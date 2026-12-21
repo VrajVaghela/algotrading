@@ -181,6 +181,16 @@ symbol selected in Studio. `fixed` capital is research-only; no forecast
 strategy can place live orders. See [forecast replay and restart
 semantics](docs/superpowers/specs/2026-12-22-forecast-replay.md).
 
+## Portfolio weights
+
+Use **Portfolio → Preview weights** with a forecast system and a list of
+instruments. `POST /api/portfolios/preview-weights` accepts `symbols` or an
+owned `watchlist_id`, `method` (`equal`, `handcrafted`, `bootstrap`), a
+nonnegative integer `seed`, daily data selectors and a forecast Spec or
+template. Review the correlation source, fit dates and solver diagnostics
+before interpreting an allocation. This preview runs each symbol separately;
+it does not trade. See [portfolio assumptions](docs/superpowers/specs/2026-12-22-portfolio-weights.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.
