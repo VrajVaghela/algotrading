@@ -731,6 +731,90 @@ class TestLivePaperSession(unittest.TestCase):
         self.assertNotEqual(winners[0].step_lease, "stale-lease")
 
     @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.reconcile_order")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_lost_lease_cannot_overwrite_recovery_owner(self, mock_submit, mock_recon, mock_broker):
+        from src.platform.paper import StepLeaseLost
+
+        mock_broker.return_value = MagicMock()
+        mock_recon.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-B", status="open", filled_quantity=0,
+        )
+        df = _ohlcv(20, end=_prior_completed())
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+        )
+        sid = session.id
+        uid = self.user.id
+        fresh = _ohlcv(20, end=_completed_end())
+        db_a = get_session()
+        claimed_a = claim_session_for_step(db_a, sid, uid)
+        self.assertIsNotNone(claimed_a)
+        lease_a = claimed_a.step_lease
+        owner_state = {}
+
+        def _submit(**kwargs):
+            if not owner_state:
+                # A is blocked in broker I/O. Expire A's lease and let B recover.
+                ager = get_session()
+                try:
+                    row = ager.query(PaperSession).filter_by(id=sid).one()
+                    row.updated_at = datetime.utcnow() - timedelta(seconds=120)
+                    ager.commit()
+                finally:
+                    ager.close()
+                db_b = get_session()
+                try:
+                    claimed_b = claim_session_for_step(db_b, sid, uid)
+                    self.assertIsNotNone(claimed_b)
+                    self.assertNotEqual(claimed_b.step_lease, lease_a)
+                    step_paper_session(
+                        db_b,
+                        claimed_b,
+                        fresh,
+                        exhaust_completes=False,
+                        lease=claimed_b.step_lease,
+                    )
+                    db_b.refresh(claimed_b)
+                    owner_state["status"] = claimed_b.status
+                    owner_state["lease"] = claimed_b.step_lease
+                    owner_state["pending"] = claimed_b.meta().get("pending_order")
+                    owner_state["position"] = claimed_b.position_json
+                    owner_state["cash"] = claimed_b.cash
+                    owner_state["fills"] = claimed_b.fills_json
+                    owner_state["meta"] = claimed_b.meta_json
+                finally:
+                    db_b.close()
+                return OrderResult(
+                    success=True, broker="kite", order_id="ORD-A", status="filled",
+                    filled_quantity=4, average_price=111.0,
+                )
+            return OrderResult(
+                success=True, broker="kite", order_id="ORD-B", status="open", filled_quantity=0,
+            )
+
+        mock_submit.side_effect = _submit
+        with self.assertRaises(StepLeaseLost):
+            step_paper_session(
+                db_a, claimed_a, fresh, exhaust_completes=False, lease=lease_a,
+            )
+        db_a.close()
+        check = get_session()
+        try:
+            row = check.query(PaperSession).filter_by(id=sid).one()
+            self.assertEqual(row.status, owner_state["status"])
+            self.assertNotEqual(row.status, "stopped")
+            self.assertEqual(row.position_json, owner_state["position"])
+            self.assertEqual(row.cash, owner_state["cash"])
+            self.assertEqual(row.fills_json, owner_state["fills"])
+            self.assertEqual(row.meta().get("pending_order"), owner_state["pending"])
+            self.assertEqual(row.meta_json, owner_state["meta"])
+            self.assertIsNotNone(owner_state["pending"])
+        finally:
+            check.close()
+
+    @patch("src.platform.paper.get_broker")
     @patch("src.platform.paper.submit_and_reconcile")
     def test_rolling_buy_sell_tags_are_unique(self, mock_submit, mock_broker):
         mock_broker.return_value = MagicMock()

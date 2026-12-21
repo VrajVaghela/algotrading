@@ -241,6 +241,10 @@ def _new_step_lease() -> str:
     return secrets.token_hex(16)
 
 
+class StepLeaseLost(Exception):
+    """This worker no longer owns the step. Callers must not write session state."""
+
+
 def holds_step_lease(db: Session, session: PaperSession, lease: Optional[str]) -> bool:
     if not lease:
         return True
@@ -254,7 +258,39 @@ def holds_step_lease(db: Session, session: PaperSession, lease: Optional[str]) -
 
 def require_step_lease(db: Session, session: PaperSession, lease: Optional[str]) -> None:
     if not holds_step_lease(db, session, lease):
-        raise BrokerError("Step lease lost; refusing to submit or commit this worker's orders")
+        raise StepLeaseLost("Step lease lost; refusing to submit or commit this worker's orders")
+
+
+def commit_owned_session(
+    db: Session,
+    session: PaperSession,
+    lease: Optional[str],
+    values: Dict[str, Any],
+) -> None:
+    """Persist session fields only while this lease still owns the stepping row."""
+    payload = dict(values)
+    payload["updated_at"] = datetime.utcnow()
+    if not lease:
+        for key, value in payload.items():
+            setattr(session, key, value)
+        db.commit()
+        return
+    # Drop dirty ORM state so a later flush cannot bypass the lease predicate.
+    db.expire(session)
+    updated = (
+        db.query(PaperSession)
+        .filter(
+            PaperSession.id == session.id,
+            PaperSession.status == "stepping",
+            PaperSession.step_lease == lease,
+        )
+        .update(payload, synchronize_session=False)
+    )
+    if updated != 1:
+        db.rollback()
+        raise StepLeaseLost("Step lease lost; no writes applied")
+    db.commit()
+    db.refresh(session)
 
 
 def claim_session_for_step(db: Session, session_id: int, user_id: int) -> Optional[PaperSession]:
@@ -298,22 +334,31 @@ def claim_session_for_step(db: Session, session_id: int, user_id: int) -> Option
     return db.query(PaperSession).filter_by(id=session_id, user_id=user_id).first()
 
 
-def _finish_owned_step(db: Session, session: PaperSession, lease: Optional[str]) -> None:
-    if session.status != "stepping":
-        return
-    require_step_lease(db, session, lease)
-    session.status = "active"
-    session.step_lease = None
-
-
 def release_session_step(db: Session, session: PaperSession, lease: Optional[str] = None) -> None:
-    db.refresh(session)
-    if session.status != "stepping":
+    """Release a step only if this worker still owns the lease. Lost leases write nothing."""
+    if not lease:
+        db.refresh(session)
+        if session.status == "stepping":
+            session.status = "active"
+            session.step_lease = None
+            db.commit()
         return
-    if lease and session.step_lease and session.step_lease != lease:
+    db.expire(session)
+    updated = (
+        db.query(PaperSession)
+        .filter(
+            PaperSession.id == session.id,
+            PaperSession.status == "stepping",
+            PaperSession.step_lease == lease,
+        )
+        .update(
+            {"status": "active", "step_lease": None, "updated_at": datetime.utcnow()},
+            synchronize_session=False,
+        )
+    )
+    if updated != 1:
+        db.rollback()
         return
-    session.status = "active"
-    session.step_lease = None
     db.commit()
 
 
@@ -447,14 +492,20 @@ def _commit_live_book(
     close: float,
     lease: Optional[str] = None,
 ) -> None:
-    require_step_lease(db, session, lease)
-    session.cash = engine.cash
-    session.equity = engine._calculate_equity(close)
-    session.position_json = json.dumps(_serialize_position(engine.position))
-    session.fills_json = json.dumps(fills)
-    session.equity_json = json.dumps(equity_hist[-500:])
-    session.meta_json = json.dumps(meta)
-    db.commit()
+    commit_owned_session(
+        db,
+        session,
+        lease,
+        {
+            "cash": engine.cash,
+            "equity": engine._calculate_equity(close),
+            "position_json": json.dumps(_serialize_position(engine.position)),
+            "fills_json": json.dumps(fills),
+            "equity_json": json.dumps(equity_hist[-500:]),
+            "meta_json": json.dumps(meta),
+            "status": session.status,
+        },
+    )
 
 
 def _settle_fill_delta(
@@ -537,8 +588,7 @@ def _submit_live(
     }
     meta["pending_order"] = intent
     meta["last_acted_bar"] = bar_key
-    _persist_meta(session, meta)
-    db.commit()
+    commit_owned_session(db, session, lease, {"meta_json": json.dumps(meta), "status": session.status})
 
     try:
         result = submit_and_reconcile(
@@ -552,21 +602,18 @@ def _submit_live(
     except BrokerTimeoutError:
         intent["status"] = "uncertain"
         meta["pending_order"] = intent
-        _persist_meta(session, meta)
-        db.commit()
+        commit_owned_session(db, session, lease, {"meta_json": json.dumps(meta), "status": session.status})
         raise
     except BrokerError:
         intent["status"] = "error"
         meta["pending_order"] = intent
-        _persist_meta(session, meta)
-        db.commit()
+        commit_owned_session(db, session, lease, {"meta_json": json.dumps(meta), "status": session.status})
         raise
 
     if result and not order_matches_intent(result, intent):
         intent["status"] = "mismatch"
         meta["pending_order"] = intent
-        _persist_meta(session, meta)
-        db.commit()
+        commit_owned_session(db, session, lease, {"meta_json": json.dumps(meta), "status": session.status})
         raise BrokerError("Broker order does not match the submitted intent")
 
     # Keep the durable intent until fill delta and position are committed together.
@@ -574,9 +621,7 @@ def _submit_live(
     intent["status"] = result.status or "open"
     intent["filled_quantity"] = int(result.filled_quantity or 0)
     meta["pending_order"] = intent
-    require_step_lease(db, session, lease)
-    _persist_meta(session, meta)
-    db.commit()
+    commit_owned_session(db, session, lease, {"meta_json": json.dumps(meta), "status": session.status})
     return result
 
 
@@ -645,9 +690,11 @@ def step_paper_session(
         if meta.get("pending_order"):
             try:
                 pending_result = _reconcile_pending(meta)
+            except StepLeaseLost:
+                db.rollback()
+                raise
             except BrokerError as e:
-                _finish_owned_step(db, session, lease)
-                db.commit()
+                release_session_step(db, session, lease)
                 raise BrokerError(sanitize_broker_message(str(e))) from e
             pending = meta.get("pending_order") or {}
             ref_idx = latest_completed_index(signals_df, timeframe)
@@ -675,8 +722,7 @@ def step_paper_session(
                 _commit_live_book(
                     db, session, engine, fills, equity_hist, meta, float(ref_row["close"]), lease
                 )
-                _finish_owned_step(db, session, lease)
-                db.commit()
+                release_session_step(db, session, lease)
                 out = session_to_dict(session, total_bars=len(signals_df))
                 out["waiting_for_fill"] = True
                 out["pending_order"] = {
@@ -704,8 +750,6 @@ def step_paper_session(
                 db, session, engine, fills, equity_hist, meta, float(ref_row["close"]), lease
             )
             if session.status == "stopped":
-                if session.status == "stopped":
-                    db.commit()
                 out = session_to_dict(session, total_bars=len(signals_df))
                 if broker_errors:
                     out["broker_errors"] = broker_errors
@@ -713,8 +757,7 @@ def step_paper_session(
 
         live_idx = latest_completed_index(signals_df, timeframe)
         if live_idx is None:
-            _finish_owned_step(db, session, lease)
-            db.commit()
+            release_session_step(db, session, lease)
             out = session_to_dict(session, total_bars=len(signals_df))
             out["waiting_for_bar"] = True
             return out
@@ -722,8 +765,7 @@ def step_paper_session(
         if (not _bar_after(cand_key, last_acted)) or (
             not live_bar_is_fresh(signals_df.iloc[live_idx]["date"], timeframe)
         ):
-            _finish_owned_step(db, session, lease)
-            db.commit()
+            release_session_step(db, session, lease)
             out = session_to_dict(session, total_bars=len(signals_df))
             out["waiting_for_bar"] = True
             return out
@@ -735,8 +777,10 @@ def step_paper_session(
         end = min(len(signals_df), start + max(1, bars))
         if start >= len(signals_df):
             if exhaust_completes:
-                session.status = "completed"
-                db.commit()
+                values = {"status": "completed"}
+                if lease:
+                    values["step_lease"] = None
+                commit_owned_session(db, session, lease, values)
             out = session_to_dict(session, total_bars=len(signals_df))
             out["waiting_for_bar"] = False if exhaust_completes else True
             return out
@@ -895,7 +939,11 @@ def step_paper_session(
                     meta["last_acted_bar"] = key
                     _commit_live_book(db, session, engine, fills, equity_hist, meta, close, lease)
                     break
+                except StepLeaseLost:
+                    db.rollback()
+                    raise
                 except BrokerError as e:
+                    require_step_lease(db, session, lease)
                     broker_errors.append(
                         {
                             "error": sanitize_broker_message(str(e)),
@@ -957,36 +1005,37 @@ def step_paper_session(
     if live:
         meta["peak_equity"] = peak_equity
         meta["halted"] = halted
-        session.meta_json = json.dumps(meta)
 
+    next_bar_index = session.bar_index
     if not live:
-        session.bar_index = end
+        next_bar_index = end
     elif live_idx is not None:
-        session.bar_index = max(session.bar_index, completed)
+        next_bar_index = max(session.bar_index, completed)
 
-    session.cash = engine.cash
-    mark_idx = live_idx if live and live_idx is not None else min(max(session.bar_index, 1), len(signals_df)) - 1
+    mark_idx = live_idx if live and live_idx is not None else min(max(next_bar_index, 1), len(signals_df)) - 1
     last_close = float(signals_df.iloc[mark_idx]["close"])
-    session.equity = engine._calculate_equity(last_close)
-    session.position_json = json.dumps(_serialize_position(engine.position))
-    session.fills_json = json.dumps(fills)
-    session.equity_json = json.dumps(equity_hist[-500:])
+    next_cash = engine.cash
+    next_equity = engine._calculate_equity(last_close)
+    next_position = json.dumps(_serialize_position(engine.position))
+    next_fills = json.dumps(fills)
+    next_equity_hist = json.dumps(equity_hist[-500:])
     if broker_errors:
-        meta = dict(session.meta())
+        meta = dict(meta)
         meta["last_broker_errors"] = broker_errors[-5:]
-        session.meta_json = json.dumps(meta)
+    next_meta = json.dumps(meta)
+    next_status = session.status
 
-    if (not live) and session.bar_index >= len(signals_df) and exhaust_completes and session.status in (
+    if (not live) and next_bar_index >= len(signals_df) and exhaust_completes and next_status in (
         "active",
         "stepping",
     ):
         if engine.position is not None:
             last = signals_df.iloc[-1]
             engine._close_position(last["date"], float(last["close"]))
-            session.cash = engine.cash
-            session.equity = engine.cash
-            session.position_json = "null"
-            session.fills_json = json.dumps(
+            next_cash = engine.cash
+            next_equity = engine.cash
+            next_position = "null"
+            next_fills = json.dumps(
                 fills
                 + [
                     {
@@ -994,15 +1043,27 @@ def step_paper_session(
                         "action": "EOD_FLAT",
                         "equity": engine.cash,
                         "close": float(last["close"]),
-                        "bar_index": session.bar_index - 1,
+                        "bar_index": next_bar_index - 1,
                     }
                 ]
             )
-        session.status = "completed"
-    elif session.status == "stepping":
-        _finish_owned_step(db, session, lease)
+        next_status = "completed"
+    elif next_status == "stepping":
+        next_status = "active"
 
-    db.commit()
+    values = {
+        "cash": next_cash,
+        "equity": next_equity,
+        "bar_index": next_bar_index,
+        "position_json": next_position,
+        "fills_json": next_fills,
+        "equity_json": next_equity_hist,
+        "meta_json": next_meta,
+        "status": next_status,
+    }
+    if next_status != "stepping":
+        values["step_lease"] = None
+    commit_owned_session(db, session, lease, values)
     db.refresh(session)
     out = session_to_dict(session, total_bars=len(signals_df))
     if broker_errors:

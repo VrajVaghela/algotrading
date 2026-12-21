@@ -36,7 +36,9 @@ from .marketdata.base import MarketDataError
 from .marketdata.service import MarketDataRequest, load_market_frame, provider_status
 from .optimize import run_grid_search, walk_forward
 from .paper import (
+    StepLeaseLost,
     claim_session_for_step,
+    commit_owned_session,
     release_session_step,
     require_live_market,
     session_to_dict,
@@ -546,7 +548,7 @@ def api_paper_step(session_id: int):
     try:
         df, market_meta = _frame_for_session(session)
         merged = {**(session.meta() if hasattr(session, "meta") else {}), **market_meta}
-        session.meta_json = json.dumps(merged)
+        commit_owned_session(g.db, session, lease, {"meta_json": json.dumps(merged), "status": "stepping"})
         if live_exec:
             require_live_market(merged)
         live_feed = market_meta.get("resolved_source") == "live"
@@ -559,6 +561,9 @@ def api_paper_step(session_id: int):
             lease=lease,
         )
         return jsonify({"success": True, "session": payload})
+    except StepLeaseLost:
+        # Lost the lease: do not release or otherwise write the new owner's row.
+        return jsonify({"success": False, "error": "Session step already in progress"}), 409
     except (ValueError, MarketDataError, BrokerError) as e:
         release_session_step(g.db, session, lease)
         return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
