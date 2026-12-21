@@ -179,6 +179,7 @@ class API(unittest.TestCase):
             self.assertIn('id="wfCurve"', page.text)
             self.assertIn('id="robustTable"', page.text)
             self.assertIn('id="estimateScalar"', page.text)
+            self.assertIn('id="previewForecast"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -222,6 +223,23 @@ class API(unittest.TestCase):
             await $('estimateScalar').click();
             assert.equal($('scalarResults').innerHTML, '');
             assert.equal($('scalarStatus').textContent, 'Expected daily bars');
+            $('forecastFdm').value = 'auto';
+            $('forecastVol').value = '20';
+            $('forecastCapital').value = 'fixed';
+            $('forecastWeights').value = 'equal';
+            result = {success:true, spec:{version:2, universe:{symbols:['ABC']}, forecast:{rules:[]},
+                      sizing:{value:.2}, execution:{capital_mode:'fixed'}},
+                      history:[{inputs:{as_of:'2025-01-01'}, forecast:10, target:100, delta:5, reason:'rebalance'}]};
+            await $('previewForecast').click();
+            assert.equal(sent.spec.sizing.value, .2);
+            assert.equal(sent.source, 'csv');
+            assert.equal($('paperStartBtn').disabled, true);
+            assert.match($('forecastStatus').textContent, /Target 100 shares/);
+            assert.equal($('forecastCharts').hidden, false);
+            result = {success:false, error:'Bad forecast inputs'};
+            await $('previewForecast').click();
+            assert.equal($('forecastCharts').hidden, true);
+            assert.equal($('forecastStatus').textContent, 'Bad forecast inputs');
             $('targetScenario').value = '{"correlations":[[1]]}';
             result = {success:true, weights:[1], warnings:[], fdm:1, combined:10,
                       target:{target:1000, delta:0, reason:'inertia'}};

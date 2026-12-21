@@ -1,9 +1,23 @@
-"""Pure target calculation at a completed close. Nothing here places an order."""
+"""Daily forecast sizing and shared simulation clock. No broker dependencies."""
 
+from copy import deepcopy
+from dataclasses import asdict
 import math
 from numbers import Integral, Real
 
+import pandas as pd
+
+from ...backtest_engine import Position, Trade
+from ...strategy import Signal
+from .. import limits
+from ..data.panel import Panel
+from ..dsl_strategy import DSLReplay, predicate_values
+from ..marketdata.base import IST
+from ..risk import RiskConfig
 from ..sizing import DEFAULT_FORECAST_AVG_ABS, MAX_IDM, daily_cash_vol_target
+from ..web import json_safe
+from .combine import combine
+from .vol import ewma_vol
 
 
 def round_block(value):
@@ -63,3 +77,178 @@ def target_position(*, capital, annual_target, price, sigma, forecast, position=
                   else "inertia" if not delta else "rebalance")
     return dict(**detail, daily_cash_vol=daily_cash, icv=icv, scalar=scalar, subsystem=subsystem,
                 desired=desired, leverage_limit=bound, target=target, delta=delta, reason=reason)
+
+
+def _daily_panel(frame, symbol):
+    """The replay already has quality flags. Never reload, sort or drop a bar."""
+    limits.bounded_int(len(frame), "daily bars", limits.MAX_PANEL_BARS)
+    df = frame.copy()
+    index = pd.DatetimeIndex(df.date)
+    index = index.tz_localize(IST) if index.tz is None else index.tz_convert(IST)
+    if index.hasnans or not index.is_monotonic_increasing or index.normalize().has_duplicates:
+        raise ValueError("Expected ordered daily bars, one per session")
+    df["date"] = index
+    if "tradable" not in df:
+        df["tradable"] = True
+    def column(name):
+        return pd.DataFrame({symbol:df[name].to_numpy()}, index=index)
+    fields = {k:column(k) for k in ("open","high","low","close","volume")}
+    return Panel([symbol], index, **fields, meta={symbol:{}}, available=fields["close"].notna(),
+                 tradable=column("tradable").eq(True), _observed={symbol:df})
+
+
+def signed_shares(position):
+    if position is None:
+        return 0
+    return int(position.shares) * (1 if position.side == "LONG" else -1)
+
+
+def sizing_capital(mode, initial, equity, net_flows=0.):
+    """Track net deposits separately from trading gains; no client-supplied book overrides."""
+    funded = initial + net_flows
+    if mode == "compounding":
+        return equity
+    if mode == "loss_only":
+        return min(funded, equity)
+    if mode == "fixed":
+        return funded
+    raise ValueError("Unknown capital mode")
+
+
+class TargetPositionEngine(DSLReplay):
+    """Decision quantities are frozen; only the fill event can reduce them."""
+
+    def __init__(self, engine, data, spec, state):
+        super().__init__(engine, data, spec, state)
+        self.symbol = spec["universe"]["symbols"][0]
+        self.execution = spec["execution"]
+        if not (0 <= engine.slippage < 1 - engine.half_spread):
+            raise ValueError("Invalid spread or slippage")
+        self.risk = RiskConfig.from_spec(spec)
+        panel = _daily_panel(data, self.symbol)
+        self.forecasts = combine(panel, spec["forecast"])
+        self.sigma = ewma_vol(panel.close.where(panel.tradable), spec["forecast"].get("vol_span",36))
+        self.warnings.extend(b.warning for b in self.forecasts.rules.values() if b.warning)
+        self.detail = None
+
+    def _capital(self, price):
+        equity = self.engine._calculate_equity(price)
+        return sizing_capital(self.execution["capital_mode"], self.engine.initial_capital, equity)
+
+    def _decide(self, row, risk_reason, closed):
+        book = self.engine
+        i = book._bar_iloc
+        forecast = self.forecasts.combined[self.symbol].iat[i]
+        position = signed_shares(book.position)
+        side = "short" if forecast < 0 or (not _finite(forecast) and position < 0) else "long"
+        entry, exit_ = ("SHORT", "COVER") if side == "short" else ("BUY", "SELL")
+        predicates = predicate_values(self.spec, row, book.position)
+        filtered = predicates[exit_] or (bool(self.spec["entry"].get(side)) and not predicates[entry])
+        reason = risk_reason or ("halted" if book.halted else "filter" if filtered else None)
+        price = float(row["close"])
+        equity = book._calculate_equity(price)
+        self.detail = target_position(
+            price=price, position=position, sigma=self.sigma[self.symbol].iat[i], forecast=forecast,
+            annual_target=self.risk.target_annual_vol, capital=self._capital(price),
+            max_leverage=self.risk.max_leverage, allow_short=self.shorts,
+            force_flat=bool(reason) or equity <= 0, inertia=self.execution["inertia"], cash=max(0.,book.cash),
+        )
+        # Fixed risk budgets do not exempt an account from actual equity limits.
+        bound = max(0, math.floor(equity * self.risk.max_leverage / price))
+        if abs(self.detail["target"]) > bound or abs(position) > bound:
+            target = max(-bound, min(bound, self.detail["target"]))
+            delta = (target-position if abs(position) > bound else
+                     trade_delta(target, position, self.execution["inertia"]))
+            self.detail.update(target=target, delta=delta, reason="leverage_limit")
+        if reason:
+            self.detail["reason"] = reason
+        delta = self.detail["delta"]
+        if delta > 0:
+            return "BUY" if position >= 0 else "COVER"
+        if delta < 0:
+            return "SELL" if position > 0 else "SHORT"
+
+    def _intent(self, action, date, price, i, reason):
+        return dict(action=action, decision_date=str(date), decision_price=price, decision_bar=i,
+                    target=self.detail["target"], quantity=abs(self.detail["delta"]),
+                    product=self.execution["product"], reason=self.detail["reason"])
+
+    def _fill(self, intent, action, qty, price, date, i):
+        book = self.engine
+        buy = action in ("BUY", "COVER")
+        side = "BUY" if buy else "SELL"
+        fill = price * (1 + (1 if buy else -1)*book._fill_impact())
+        old = book.position
+        entering = action in ("BUY","SHORT")
+        if entering:
+            if book.halted or (not buy and not self.shorts):
+                return
+            equity = book._calculate_equity(price)
+            # Check collateral and exposure including fees and the opening gap.
+            def fits(n):
+                cost = (sum(deepcopy(book.cost_ledger).charge(side,fill,n,date,intent["decision_date"]).values())
+                        if book.cost_ledger else n*fill*book.commission)
+                net = equity - cost - n*abs(fill-price)
+                gross = (abs(signed_shares(old))+n)*price
+                return (gross <= max(0.,net)*self.risk.max_leverage
+                        and (not buy or n*fill+cost <= book.cash))
+            low, high = 0, qty
+            while low < high:
+                mid = (low+high+1)//2
+                if fits(mid):
+                    low = mid
+                else:
+                    high = mid-1
+            qty = low
+            if not qty:
+                self.warnings.append("Queued increase blocked by execution cash or leverage")
+                return
+        costs = (book.cost_ledger.charge(side, fill, qty, date, intent["decision_date"])
+                 if book.cost_ledger else {"commission":qty*fill*book.commission})
+        book.cash += (-1 if buy else 1)*qty*fill - sum(costs.values())
+        if entering:
+            if old:
+                old.entry_price = (old.entry_price*old.shares+fill*qty)/(old.shares+qty)
+                old.shares += qty
+            else:
+                book.position = Position(date, fill, qty, "LONG" if buy else "SHORT")
+        else:
+            book.trades.append(Trade(old.entry_date, old.entry_price, date, fill, qty, old.side))
+            old.shares -= qty
+            if not old.shares:
+                book.position = None
+        costs.update(slippage=price*qty*book.slippage, half_spread=price*qty*book.half_spread)
+        pos = book.position
+        self.fills.append({
+            **intent, "action":action, "quantity":qty, "date":str(date), "bar_index":i,
+            "price":fill, "close":price, "signal":Signal[action].value, "timing":self.timing,
+            "cash":book.cash, "equity":book._calculate_equity(price), "costs":costs,
+            "position":{**asdict(pos), "entry_date":str(pos.entry_date)} if pos else None,
+        })
+
+    def _execute(self, date, price, i):
+        intent = self.pending
+        if pd.Timestamp(date) <= pd.Timestamp(intent["decision_date"]) or not _finite(price) or price <= 0:
+            raise ValueError("Expected a later valid execution event")
+        self.pending = None
+        current = signed_shares(self.engine.position)
+        target = intent.get("target", 0)  # scheduled fold liquidation
+        # A reversal must close the old side before checking collateral for the new side.
+        if current and (current*target <= 0 or abs(target) < abs(current)):
+            close = abs(current) if current*target <= 0 else abs(current-target)
+            self._fill(intent, "SELL" if current > 0 else "COVER", close, price, date, i)
+        remaining = target - signed_shares(self.engine.position)
+        if remaining:
+            self._fill(intent, "BUY" if remaining > 0 else "SHORT", abs(remaining), price, date, i)
+        return current != 0 and current*target <= 0
+
+    def step(self, i):
+        limits.remaining()
+        self.detail = None
+        point = super().step(i)
+        shares = signed_shares(self.engine.position)
+        detail = self.detail or dict(reason="ineligible", target=shares, delta=0,
+                                     capital=self._capital(point["close"]), forecast=None)
+        detail.update(inputs=self.forecasts.detail(self.symbol,i), capital_mode=self.execution["capital_mode"])
+        point.update(detail=json_safe(detail), shares=shares)
+        return point

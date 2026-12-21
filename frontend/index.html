@@ -94,8 +94,8 @@
                     <p class="muted" id="specExplanation"></p>
                     <ul class="warnings" id="specWarnings"></ul>
                     <details>
-                        <summary>Forecast calibration</summary>
-                        <p class="muted">Daily research preview only. Automatic scalars use at least 250 earlier valid observations. This does not change the active strategy.</p>
+                        <summary>Forecast calibration &amp; replay</summary>
+                        <p class="muted">Automatic scalars need 250 earlier valid observations. Estimating scalars does not change your active strategy.</p>
                         <label>Daily history
                             <select id="forecastSource">
                                 <option value="" selected disabled>Select daily data…</option>
@@ -113,6 +113,33 @@
                         <button type="button" class="btn-secondary" id="estimateScalar">Estimate scalars</button>
                         <p id="scalarStatus" class="muted" role="status"></p>
                         <div class="table-wrap" id="scalarResults"></div>
+                        <h3>Single-symbol simulation</h3>
+                        <label>Rule weights
+                            <select id="forecastWeights">
+                                <option value="equal">Equal</option>
+                                <option value="handcrafted">Handcrafted</option>
+                                <option value="explicit">Explicit (weight on each rule)</option>
+                            </select>
+                        </label>
+                        <label>Forecast diversification (auto or 1–2.5)<input id="forecastFdm" value="auto"></label>
+                        <label>Annual volatility target (%)<input id="forecastVol" type="number" step="any" min="0.01" max="100" value="20"></label>
+                        <label>Capital
+                            <select id="forecastCapital">
+                                <option value="compounding">Current equity</option>
+                                <option value="loss_only">Reduce after losses</option>
+                                <option value="fixed">Fixed (research only)</option>
+                            </select>
+                        </label>
+                        <p class="muted">Preview replaces the active draft on success. Daily, long-only, 1× leverage. Not eligible for live orders.</p>
+                        <button type="button" class="btn-secondary" id="previewForecast">Preview &amp; use forecast</button>
+                        <p class="muted" id="forecastStatus" role="status"></p>
+                        <div id="forecastCharts" hidden>
+                            <h3>Combined forecast (points)</h3>
+                            <canvas id="forecastCurve" height="120"></canvas>
+                            <h3>Target (shares)</h3>
+                            <canvas id="forecastTargets" height="120"></canvas>
+                            <details><summary>Latest decision</summary><pre id="forecastDecision"></pre></details>
+                        </div>
                     </details>
                     <details>
                         <summary>Forecast weights &amp; target</summary>

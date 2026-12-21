@@ -218,6 +218,8 @@ class BacktestEngine:
                 replay.finish_fold()
                 self.equity_history[-1].update(equity=self.cash, cash=self.cash,
                                                position_value=0., pending_intent=None)
+                if "shares" in self.equity_history[-1]:
+                    self.equity_history[-1]["shares"] = 0
         else:
             signals_df = strategy.generate_signals(df.copy())
             self._run_classic(signals_df)

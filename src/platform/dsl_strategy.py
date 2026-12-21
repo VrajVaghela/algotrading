@@ -165,6 +165,9 @@ class DSLStrategy(BaseStrategy):
         return run_backtest(df, self, risk=risk).signals_df
 
     def prepare_replay(self, engine, df, state=None):
+        if "forecast" in self.spec:
+            from .forecast.engine import TargetPositionEngine
+            return TargetPositionEngine(engine, _compute_indicators(df, self.spec), self.spec, state or {})
         return DSLReplay(engine, _compute_indicators(df, self.spec), self.spec, state or {})
 
 

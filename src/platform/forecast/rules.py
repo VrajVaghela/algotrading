@@ -81,10 +81,14 @@ class Breakout(ForecastRule):
     default_scalar = "auto"
     units = "fraction of trailing close range"
 
-    def raw(self, panel, params):
+    def period(self, params):
         length = limits.bounded_int(params.get("lookback", 40), "lookback", limits.MAX_PANEL_BARS)
         if length < 2:
             raise ValueError("Breakout requires a lookback of at least two")
+        return length
+
+    def raw(self, panel, params):
+        length = self.period(params)
         price = panel.close.where(panel.tradable)
         high, low = price.rolling(length).max(), price.rolling(length).min()
         deviation = (price - (high+low)/2) / (high-low).where(high > low)
@@ -109,11 +113,14 @@ class DSLCondition(ForecastRule):
     default_scalar = 1.
     fixed_scale = True
 
-    def raw(self, panel, params):
+    def condition(self, params):
         entry = {k: params[k] for k in ("long", "short") if k in params}
         if any("stop_pct" in s or "take_pct" in s for s in entry.values()):
             raise ValueError("Forecast predicates cannot reference a position")
-        spec = validate_spec(dict(entry=entry, indicators=params.get("indicators", [])))
+        return validate_spec(dict(entry=entry, indicators=params.get("indicators", [])))
+
+    def raw(self, panel, params):
+        spec = self.condition(params)
         ids = [ind["id"] for ind in spec["indicators"]]
         values = pd.DataFrame(np.nan, index=panel.index, columns=panel.symbols)
         for sym in panel.symbols:
