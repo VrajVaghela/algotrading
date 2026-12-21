@@ -10,6 +10,7 @@ import pandas as pd
 from .sizing import (
     build_share_sizer,
     build_stop_distance_fn,
+    effective_sizing_timeframe,
     normalize_annual_vol,
 )
 
@@ -32,7 +33,7 @@ class RiskConfig:
     timeframe: Optional[str] = None
 
     @classmethod
-    def from_spec(cls, spec: Dict[str, Any]) -> "RiskConfig":
+    def from_spec(cls, spec: Dict[str, Any], *, timeframe: Optional[str] = None) -> "RiskConfig":
         constraints = spec.get("constraints") or {}
         sizing = spec.get("sizing") or {}
         mode = sizing.get("mode") or "percent_equity"
@@ -43,7 +44,7 @@ class RiskConfig:
         half_spread = float(
             sizing.get("half_spread", constraints.get("half_spread", 0.0)) or 0.0
         )
-        timeframe = (spec.get("universe") or {}).get("timeframe")
+        timeframe = timeframe or (spec.get("universe") or {}).get("timeframe")
 
         vol_input = value
         if mode == "percent_equity":
@@ -109,6 +110,22 @@ class RiskConfig:
             atr_stop_mult=self.atr_stop_mult,
             timeframe=self.timeframe,
         )
+
+    def bind_frame_cadence(
+        self,
+        df: pd.DataFrame,
+        *,
+        meta: Optional[Dict[str, Any]] = None,
+        spec: Optional[Dict[str, Any]] = None,
+        request_timeframe: Optional[str] = None,
+    ) -> "RiskConfig":
+        """Point sizing and stops at the cadence of the frame actually loaded."""
+        resolved = effective_sizing_timeframe(
+            df, meta=meta, spec=spec, request_timeframe=request_timeframe
+        )
+        if resolved:
+            self.timeframe = resolved
+        return self
 
     def execution_hooks(
         self, df: pd.DataFrame

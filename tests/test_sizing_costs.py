@@ -23,6 +23,7 @@ from src.platform.costs import estimate_costs, round_trip_cost_bps, round_trip_c
 from src.platform.db import get_session, init_db
 from src.platform.dsl import DSLValidationError, default_spec, validate_spec
 from src.platform.dsl_strategy import DSLStrategy
+from src.platform.marketdata.service import MarketDataRequest
 from src.platform.paper import start_paper_session, step_paper_session
 from src.platform.risk import RiskConfig
 from src.platform.sizing import (
@@ -617,6 +618,126 @@ class TestPaperHalfSpread(unittest.TestCase):
         self.assertAlmostEqual(bt.final_value, 99_980.0, places=4)
         self.assertAlmostEqual(float(payload["equity"]), bt.final_value, places=4)
         self.assertAlmostEqual(float(payload["equity"]), 99_980.0, places=4)
+
+
+class TestRequestTimeframeOverride(unittest.TestCase):
+    """Flask path: request timeframe must drive sizing, not only the Spec label."""
+
+    def setUp(self):
+        from src.api_server import app
+
+        init_db()
+        self.client = app.test_client()
+        reg = self.client.post(
+            "/api/auth/register",
+            json={"email": f"tf{id(self)}@example.com", "password": "secret12"},
+        )
+        self.assertEqual(reg.status_code, 200, reg.get_json())
+        self.token = reg.get_json()["token"]
+        self.headers = {"Authorization": f"Bearer {self.token}"}
+
+    def _five_min_first_session(self) -> pd.DataFrame:
+        dates = pd.date_range("2024-01-02 09:15:00", periods=3, freq="5min")
+        close = [100.0, 100.0, 100.0]
+        return pd.DataFrame(
+            {
+                "date": dates,
+                "open": close,
+                "high": [101.0, 101.0, 101.0],
+                "low": [99.0, 99.0, 99.0],
+                "close": close,
+                "volume": [1000, 1000, 1000],
+            }
+        )
+
+    def _spec(self, mode: str, value: float) -> dict:
+        return default_spec(
+            universe={"symbols": ["BANKNIFTY"], "timeframe": "1d", "market": "IN"},
+            sizing={
+                "mode": mode,
+                "value": value,
+                "atr_period": 1,
+                "atr_stop_mult": 2.0,
+                "max_leverage": 10,
+            },
+            entry={"long": "close > 0"},
+            exit={"long": "close < 0"},
+        )
+
+    def _fake_load(self, req: MarketDataRequest):
+        df = self._five_min_first_session()
+        meta = {
+            **req.to_meta(),
+            "resolved_source": "live",
+            "resolved_provider": "mock",
+            "bars": len(df),
+        }
+        return df, meta
+
+    def test_request_5m_override_blocks_first_session_trades(self):
+        from unittest.mock import patch
+
+        for mode, value in (("volatility_target", 20), ("risk_percent", 1.0)):
+            spec = self._spec(mode, value)
+            payload = {
+                "spec": spec,
+                "timeframe": "5m",
+                "data_source": "live",
+                "provider": "yahoo",
+                "symbol": "BANKNIFTY",
+                "initial_capital": 100_000,
+                "commission": 0,
+                "slippage": 0,
+            }
+            with patch("src.platform.routes.load_market_frame", side_effect=self._fake_load):
+                bt = self.client.post("/api/backtest/dsl", json=payload)
+                self.assertEqual(bt.status_code, 200, bt.get_json())
+                body = bt.get_json()
+                self.assertEqual(body.get("market_data", {}).get("timeframe"), "5m")
+                self.assertEqual(body.get("trades") or [], [])
+
+                started = self.client.post("/api/paper/start", json=payload, headers=self.headers)
+                self.assertEqual(started.status_code, 200, started.get_json())
+                session_id = started.get_json()["session"]["id"]
+                stepped = self.client.post(
+                    f"/api/paper/{session_id}/step",
+                    json={"bars": 3},
+                    headers=self.headers,
+                )
+                self.assertEqual(stepped.status_code, 200, stepped.get_json())
+                fills = stepped.get_json()["session"]["fills"]
+                buys = [f for f in fills if f.get("action") == "BUY"]
+                self.assertEqual(buys, [])
+                self.assertIsNone(stepped.get_json()["session"]["position"])
+
+    def test_csv_uses_loaded_bar_spacing_not_spec_label(self):
+        from unittest.mock import patch
+
+        spec = self._spec("volatility_target", 20)
+
+        def fake_csv(req: MarketDataRequest):
+            df = self._five_min_first_session()
+            meta = {
+                **req.to_meta(),
+                "resolved_source": "csv",
+                "resolved_provider": "csv",
+                "bars": len(df),
+            }
+            return df, meta
+
+        with patch("src.platform.routes.load_market_frame", side_effect=fake_csv):
+            bt = self.client.post(
+                "/api/backtest/dsl",
+                json={
+                    "spec": spec,
+                    "data_source": "csv",
+                    "initial_capital": 100_000,
+                    "commission": 0,
+                    "slippage": 0,
+                },
+            )
+        self.assertEqual(bt.status_code, 200, bt.get_json())
+        self.assertEqual(bt.get_json().get("trades") or [], [])
 
 
 if __name__ == "__main__":

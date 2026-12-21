@@ -72,6 +72,7 @@ def run_grid_search(
         try:
             spec = _apply_param_overrides(base_spec, overrides) if overrides else deepcopy(base_spec)
             risk = RiskConfig.from_spec(spec)
+            risk.bind_frame_cadence(df, spec=spec)
             strategy = DSLStrategy(spec=spec)
             bt = run_backtest(
                 df,
@@ -180,7 +181,9 @@ def walk_forward(
 
         risk = RiskConfig.from_spec(used_spec)
         strategy = DSLStrategy(spec=used_spec)
+        risk.bind_frame_cadence(train_df, spec=used_spec)
         is_bt = run_backtest(train_df, strategy, initial_capital=initial_capital, commission=commission, risk=risk)
+        risk.bind_frame_cadence(test_df, spec=used_spec)
         oos_bt = run_backtest(test_df, DSLStrategy(spec=used_spec), initial_capital=initial_capital, commission=commission, risk=risk)
         is_m = calculate_metrics(is_bt)
         oos_m = calculate_metrics(oos_bt)

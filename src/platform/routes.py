@@ -395,6 +395,12 @@ def api_backtest_dsl():
     commission = float(data.get("commission", 0.001))
     slippage = float(data.get("slippage", 0.0005))
     risk = RiskConfig.from_spec(spec)
+    risk.bind_frame_cadence(
+        df,
+        meta=market_meta,
+        spec=spec,
+        request_timeframe=data.get("timeframe"),
+    )
     if data.get("half_spread") is not None:
         risk.half_spread = float(data.get("half_spread") or 0.0)
     result = run_backtest(
@@ -625,7 +631,14 @@ def api_sizing_preview():
             if price is None:
                 price = float(df["close"].iloc[-1])
             if atr is None and mode in ("volatility_target", "risk_percent"):
-                timeframe = data.get("timeframe") or ((data.get("universe") or {}).get("timeframe"))
+                from .sizing import effective_sizing_timeframe
+
+                timeframe = effective_sizing_timeframe(
+                    df,
+                    spec={"universe": data.get("universe") or {}},
+                    request_timeframe=data.get("timeframe"),
+                    meta={"source": "csv", "timeframe": data.get("timeframe")},
+                )
                 series = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
                 finite = series.dropna()
                 atr = float(finite.iloc[-1]) if finite.size else None
@@ -752,6 +765,7 @@ def api_watchlist_run(watchlist_id: int):
 
     df = get_data()
     risk = RiskConfig.from_spec(spec)
+    risk.bind_frame_cadence(df, spec=spec, meta={"source": "csv"}, request_timeframe=data.get("timeframe"))
     # Phase 2: single shared OHLC series; report per watchlist symbol as labeled runs
     # (multi-file symbol routing lands with live/marketdata adapters in Phase 3)
     base_result = run_backtest(

@@ -74,17 +74,59 @@ def is_intraday_frame(df: pd.DataFrame) -> bool:
     return float(median.total_seconds()) < _INTRADAY_MAX_SECONDS
 
 
+def infer_frame_timeframe(df: pd.DataFrame) -> Optional[str]:
+    """Cadence label from bar spacing, or None when the frame cannot show it."""
+    if df is None or "date" not in df.columns or len(df) < 2:
+        return None
+    dates = pd.to_datetime(df["date"])
+    median = dates.diff().dropna().median()
+    if pd.isna(median):
+        return None
+    seconds = float(median.total_seconds())
+    if seconds <= 0:
+        return None
+    if seconds < _INTRADAY_MAX_SECONDS:
+        return "5m" if 240 <= seconds <= 360 else "1m" if seconds < 120 else "15m"
+    return "1d"
+
+
+def effective_sizing_timeframe(
+    df: pd.DataFrame,
+    *,
+    meta: Optional[Dict[str, Any]] = None,
+    spec: Optional[Dict[str, Any]] = None,
+    request_timeframe: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Timeframe used for vol/stop cadence.
+
+    Request timeframe overrides the Spec when market data is fetched at that
+    interval. CSV/replay does not resample, so a known bar spacing on the
+    loaded frame wins over the request label.
+    """
+    meta = meta or {}
+    spec_tf = ((spec or {}).get("universe") or {}).get("timeframe")
+    requested = request_timeframe or meta.get("timeframe") or spec_tf
+    requested = str(requested).strip().lower() if requested else None
+    source = str(meta.get("resolved_source") or meta.get("source") or "").strip().lower()
+    detected = infer_frame_timeframe(df)
+    csv_like = source in ("", "csv", "replay", "historical", "auto")
+    if csv_like and detected:
+        return detected
+    return requested or detected
+
+
 def resolve_cadence(df: pd.DataFrame, timeframe: Optional[str] = None) -> str:
     """
     Return 'intraday', 'daily', or 'unknown'.
 
-    Explicit Spec/universe timeframe wins. A single bar has no spacing, so
+    Explicit effective timeframe wins. A single bar has no spacing, so
     cadence is unknown unless the caller passed a timeframe.
     """
     tf = (timeframe or "").strip().lower()
-    if tf in _INTRADAY_TIMEFRAMES:
+    if tf in _INTRADAY_TIMEFRAMES or tf == "intraday":
         return "intraday"
-    if tf in _DAILY_TIMEFRAMES:
+    if tf in _DAILY_TIMEFRAMES or tf == "daily":
         return "daily"
     if df is None or "date" not in df.columns or len(df) < 2:
         return "unknown"

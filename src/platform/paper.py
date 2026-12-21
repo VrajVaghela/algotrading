@@ -94,8 +94,9 @@ def step_paper_session(
     spec = json.loads(session.spec_json)
     strategy = DSLStrategy(spec=spec)
     signals_df = strategy.generate_signals(df.copy())
-    risk = RiskConfig.from_spec(spec)
     meta = _session_meta(session)
+    risk = RiskConfig.from_spec(spec)
+    risk.bind_frame_cadence(df, meta=meta, spec=spec, request_timeframe=meta.get("timeframe"))
     if "half_spread" in meta and meta.get("half_spread") is not None:
         half_spread = float(meta.get("half_spread") or 0.0)
     else:

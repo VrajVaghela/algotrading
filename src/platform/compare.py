@@ -35,6 +35,7 @@ def compare_strategies(
                 spec = validate_spec(item.get("spec") or {})
                 label = item.get("name") or spec.get("name") or label
             risk = RiskConfig.from_spec(spec)
+            risk.bind_frame_cadence(df, spec=spec)
             result = run_backtest(
                 df,
                 DSLStrategy(spec=spec),
