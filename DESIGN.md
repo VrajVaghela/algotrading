@@ -278,4 +278,4 @@ White chart frame with contour tick lattice; empty state shows stroke-only isoli
 - **Don't** use contour blue as full-bleed decorative topography unrelated to data or focus.
 - **Don't** scatter vermillion fills, badges, or promo chips outside pin + primary.
 - **Don't** round metric survey cells or the auth card—those stay square by system.
-- **Don't** invent capabilities (live brokerage, marketplace, SSO) in visual chrome the product does not ship.
+- **Don't** invent capabilities (SSO, paid marketplace) in visual chrome the product does not ship; live broker mode must match real readiness status.
