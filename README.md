@@ -85,14 +85,14 @@ Paper (simulated fills) remains the default. Live places real India equity marke
 |------|-------------|
 | Default mode | `BROKER_EXECUTION_MODE=paper` (or unset) |
 | Server kill-switch | `BROKER_LIVE_ENABLED=1` (re-checked at order submission) |
-| Broker-account auth | `BROKER_LIVE_ALLOWED_USERS` must include the signed-in Studio user |
+| Broker-account auth | `BROKER_LIVE_ALLOWED_USERS` must include the signed-in Studio user's numeric id |
 | Credentials | Kite and/or Angel env vars (same as market data) |
 | Session opt-in | `execution_mode=live` + JSON `confirm_live: true` on start |
 | Market data | Live feed only — CSV / upload replay cannot drive real orders |
 
 ```bash
 export BROKER_LIVE_ENABLED=1
-export BROKER_LIVE_ALLOWED_USERS=you@example.com
+export BROKER_LIVE_ALLOWED_USERS=1   # numeric Studio user id from login/register
 export BROKER_PROVIDER=kite   # or angel | auto
 export KITE_API_KEY=...
 export KITE_ACCESS_TOKEN=...

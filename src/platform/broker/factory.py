@@ -106,27 +106,35 @@ def parse_confirm_live(value: Any) -> bool:
     return value is True
 
 
-def allowed_live_users() -> List[str]:
+def allowed_live_user_ids() -> List[int]:
+    """Operator-approved immutable Studio user ids. Emails are ignored (unverified)."""
     raw = (os.environ.get("BROKER_LIVE_ALLOWED_USERS") or "").strip()
     if not raw:
         return []
-    return [part.strip().lower() for part in raw.split(",") if part.strip()]
+    ids: List[int] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if token.isdigit():
+            ids.append(int(token))
+    return ids
 
 
 def user_authorized_for_live(user: Any) -> bool:
     """
     App login is not broker-account authorization.
 
-    Live routing uses the server's shared broker credentials, so the operator
-    must allow-list Studio users via BROKER_LIVE_ALLOWED_USERS (email or user id).
-    Empty allow-list fails closed.
+    Registration does not verify email ownership, so live routing is granted
+    only to operator-approved immutable user ids in BROKER_LIVE_ALLOWED_USERS.
+    Empty allow-list fails closed. Email entries are not accepted.
     """
-    allowed = allowed_live_users()
+    allowed = allowed_live_user_ids()
     if not allowed or user is None:
         return False
-    email = str(getattr(user, "email", "") or "").strip().lower()
-    uid = str(getattr(user, "id", "") or "").strip().lower()
-    return email in allowed or uid in allowed
+    try:
+        uid = int(getattr(user, "id"))
+    except (TypeError, ValueError):
+        return False
+    return uid in allowed
 
 
 def require_kill_switch() -> None:
@@ -141,8 +149,8 @@ def require_live_user(user: Any) -> None:
     if not user_authorized_for_live(user):
         raise BrokerError(
             "Broker-account authorization required for live trading. "
-            "App sign-in is not enough; the operator must list this user in "
-            "BROKER_LIVE_ALLOWED_USERS."
+            "App sign-in is not enough; the operator must list this user's "
+            "numeric id in BROKER_LIVE_ALLOWED_USERS."
         )
 
 

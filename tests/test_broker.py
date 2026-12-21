@@ -7,7 +7,9 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Optional
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -41,11 +43,29 @@ from src.platform.db import PaperSession, get_session, init_db
 from src.platform.auth import register_user
 from src.platform.dsl import default_spec, validate_spec
 from src.platform.library import builtin_strategies
-from src.platform.paper import start_paper_session, step_paper_session
+from src.platform.marketdata.angel import AngelIndiaAdapter
+from src.platform.marketdata.angel_instrument import clear_angel_instrument_cache
+from src.platform.marketdata.base import MarketDataError
+from src.platform.paper import (
+    claim_session_for_step,
+    start_paper_session,
+    step_paper_session,
+)
 
 
-def _ohlcv(n: int = 40, start: str = "2024-01-01") -> pd.DataFrame:
-    dates = pd.date_range(start, periods=n, freq="B")
+def _completed_end() -> pd.Timestamp:
+    now = pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None).normalize()
+    day = now - pd.Timedelta(days=1)
+    while int(day.weekday()) >= 5:
+        day -= pd.Timedelta(days=1)
+    return day
+
+
+def _ohlcv(n: int = 40, end: Optional[pd.Timestamp] = None, start: Optional[str] = None) -> pd.DataFrame:
+    if start:
+        dates = pd.date_range(start, periods=n, freq="B")
+    else:
+        dates = pd.bdate_range(end=end or _completed_end(), periods=n)
     close = pd.Series([100 + i * 0.5 for i in range(n)], dtype=float)
     return pd.DataFrame(
         {
@@ -57,6 +77,20 @@ def _ohlcv(n: int = 40, start: str = "2024-01-01") -> pd.DataFrame:
             "volume": 10000,
         }
     )
+
+
+def _prior_completed(end: Optional[pd.Timestamp] = None) -> pd.Timestamp:
+    day = (end or _completed_end()) - pd.Timedelta(days=1)
+    while int(day.weekday()) >= 5:
+        day -= pd.Timedelta(days=1)
+    return day
+
+
+def _weekday_back(steps: int) -> pd.Timestamp:
+    day = _completed_end()
+    for _ in range(steps):
+        day = _prior_completed(day)
+    return day
 
 
 def _always_buy_spec():
@@ -108,6 +142,9 @@ class TestSafetyGates(unittest.TestCase):
         with self.assertRaises(BrokerError):
             require_live_allowed(execution_mode="live", confirm_live=True, user=user)
         os.environ["BROKER_LIVE_ALLOWED_USERS"] = "live@example.com"
+        with self.assertRaises(BrokerError):
+            require_live_allowed(execution_mode="live", confirm_live=True, user=user)
+        os.environ["BROKER_LIVE_ALLOWED_USERS"] = "1"
         require_live_allowed(execution_mode="live", confirm_live=True, user=user)
         self.assertEqual(choose_broker(), "kite")
 
@@ -193,11 +230,13 @@ class TestAngelSymbolMatch(unittest.TestCase):
     def setUp(self):
         os.environ["ANGEL_API_KEY"] = "akey"
         os.environ["ANGEL_JWT_TOKEN"] = "jwt"
+        clear_angel_instrument_cache()
 
     def tearDown(self):
         os.environ.pop("ANGEL_API_KEY", None)
         os.environ.pop("ANGEL_JWT_TOKEN", None)
         os.environ.pop("ANGEL_SYMBOL_TOKEN", None)
+        clear_angel_instrument_cache()
 
     @patch("requests.post")
     def test_rejects_prefix_collision(self, mock_post):
@@ -230,6 +269,53 @@ class TestAngelSymbolMatch(unittest.TestCase):
         with self.assertRaises(BrokerError):
             AngelBrokerAdapter()._resolve_token("RELIANCE")
 
+    @patch("requests.post")
+    def test_marketdata_rejects_prefix_collision(self, mock_post):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = b"{}"
+        mock_resp.json.return_value = {
+            "status": True,
+            "data": [
+                {"exchange": "NSE", "tradingsymbol": "RELIANCEPP-EQ", "symboltoken": "999"},
+                {"exchange": "NSE", "tradingsymbol": "RELIANCE-EQ", "symboltoken": "2885"},
+            ],
+        }
+        mock_post.return_value = mock_resp
+        exchange, token = AngelIndiaAdapter()._resolve_token("RELIANCE")
+        self.assertEqual(exchange, "NSE")
+        self.assertEqual(token, "2885")
+
+    @patch("requests.post")
+    def test_override_must_match_verified_token(self, mock_post):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = b"{}"
+        mock_resp.json.return_value = {
+            "status": True,
+            "data": [{"exchange": "NSE", "tradingsymbol": "RELIANCE-EQ", "symboltoken": "2885"}],
+        }
+        mock_post.return_value = mock_resp
+        os.environ["ANGEL_SYMBOL_TOKEN"] = "999"
+        with self.assertRaises(BrokerError):
+            AngelBrokerAdapter()._resolve_token("RELIANCE")
+        with self.assertRaises(MarketDataError):
+            AngelIndiaAdapter()._resolve_token("RELIANCE")
+        os.environ["ANGEL_SYMBOL_TOKEN"] = "2885"
+        clear_angel_instrument_cache()
+        _ex, trading, token = AngelBrokerAdapter()._resolve_token("RELIANCE")
+        self.assertEqual(trading, "RELIANCE-EQ")
+        self.assertEqual(token, "2885")
+
+    def test_cancelled_after_partial_is_terminal(self):
+        from src.platform.broker.angel import _angel_status
+        from src.platform.broker.kite import _map_kite_status
+
+        self.assertEqual(_map_kite_status("CANCELLED", filled=2, qty=5), "cancelled")
+        self.assertEqual(_angel_status("cancelled", filled=2, qty=5), "cancelled")
+        result = OrderResult(success=True, broker="kite", status="cancelled", filled_quantity=2)
+        self.assertTrue(result.is_terminal())
+
 
 class TestLivePaperSession(unittest.TestCase):
     def setUp(self):
@@ -238,7 +324,7 @@ class TestLivePaperSession(unittest.TestCase):
         email = f"broker-{id(self)}-{os.getpid()}@example.com"
         self.user = register_user(self.db, email, "password123")
         os.environ["BROKER_LIVE_ENABLED"] = "1"
-        os.environ["BROKER_LIVE_ALLOWED_USERS"] = self.user.email
+        os.environ["BROKER_LIVE_ALLOWED_USERS"] = str(self.user.id)
         os.environ["KITE_API_KEY"] = "key"
         os.environ["KITE_ACCESS_TOKEN"] = "token"
 
@@ -269,7 +355,7 @@ class TestLivePaperSession(unittest.TestCase):
     @patch("src.platform.paper.submit_and_reconcile")
     def test_live_warmup_does_not_trade_historical_bars(self, mock_submit, mock_broker):
         mock_broker.return_value = MagicMock()
-        df = _ohlcv(30)
+        df = _ohlcv(30, end=_prior_completed())
         session = start_paper_session(
             self.db,
             user_id=self.user.id,
@@ -301,7 +387,7 @@ class TestLivePaperSession(unittest.TestCase):
             filled_quantity=5,
             average_price=115.0,
         )
-        df = _ohlcv(30)
+        df = _ohlcv(30, end=_prior_completed())
         session = start_paper_session(
             self.db,
             user_id=self.user.id,
@@ -315,7 +401,7 @@ class TestLivePaperSession(unittest.TestCase):
                 "timeframe": "1d",
             },
         )
-        df2 = _ohlcv(31)
+        df2 = _ohlcv(30, end=_completed_end())
         out = step_paper_session(self.db, session, df2, bars=1, exhaust_completes=False)
         self.assertEqual(out["execution_mode"], "live")
         self.assertTrue(mock_submit.called, "expected a live BUY on the new completed bar")
@@ -338,7 +424,7 @@ class TestLivePaperSession(unittest.TestCase):
             status="open",
             filled_quantity=0,
         )
-        df = _ohlcv(20)
+        df = _ohlcv(20, end=_prior_completed())
         session = start_paper_session(
             self.db,
             user_id=self.user.id,
@@ -351,7 +437,7 @@ class TestLivePaperSession(unittest.TestCase):
                 "resolved_source": "live",
             },
         )
-        out = step_paper_session(self.db, session, _ohlcv(21), exhaust_completes=False)
+        out = step_paper_session(self.db, session, _ohlcv(20, end=_completed_end()), exhaust_completes=False)
         self.assertIsNone(out["position"])
         self.assertTrue(any(f.get("action") == "BROKER_PENDING" for f in out["fills"]))
 
@@ -368,7 +454,7 @@ class TestLivePaperSession(unittest.TestCase):
             status="open",
             filled_quantity=0,
         )
-        df = _ohlcv(20)
+        df = _ohlcv(20, end=_prior_completed())
         session = start_paper_session(
             self.db,
             user_id=self.user.id,
@@ -381,10 +467,11 @@ class TestLivePaperSession(unittest.TestCase):
                 "resolved_source": "live",
             },
         )
-        step_paper_session(self.db, session, _ohlcv(21), exhaust_completes=False)
+        fresh = _ohlcv(20, end=_completed_end())
+        step_paper_session(self.db, session, fresh, exhaust_completes=False)
         self.db.refresh(session)
         mock_submit.reset_mock()
-        step_paper_session(self.db, session, _ohlcv(21), exhaust_completes=False)
+        step_paper_session(self.db, session, fresh, exhaust_completes=False)
         mock_submit.assert_not_called()
         self.assertTrue(mock_recon.called)
 
@@ -409,7 +496,7 @@ class TestLivePaperSession(unittest.TestCase):
                 constraints={"allow_short": False, "stop_loss_pct": 1.0, "session": "NSE"},
             )
         )
-        df = _ohlcv(20)
+        df = _ohlcv(20, end=_weekday_back(2))
         session = start_paper_session(
             self.db,
             user_id=self.user.id,
@@ -423,11 +510,11 @@ class TestLivePaperSession(unittest.TestCase):
             },
         )
         # Open a live position on the first fresh bar.
-        step_paper_session(self.db, session, _ohlcv(21), exhaust_completes=False)
+        step_paper_session(self.db, session, _ohlcv(20, end=_weekday_back(1)), exhaust_completes=False)
         self.db.refresh(session)
         self.assertIsNotNone(json.loads(session.position_json))
-        # Next bar drops more than 1% from entry (~110).
-        drop = _ohlcv(22)
+        # Next completed bar drops more than 1% from entry (~110).
+        drop = _ohlcv(20, end=_completed_end())
         drop.loc[drop.index[-1], "close"] = 90.0
         drop.loc[drop.index[-1], "low"] = 89.0
         mock_submit.reset_mock()
@@ -460,7 +547,7 @@ class TestLivePaperSession(unittest.TestCase):
             mock_submit.assert_not_called()
 
     def test_kill_switch_blocks_existing_live_session_step(self):
-        df = _ohlcv(12)
+        df = _ohlcv(12, end=_prior_completed())
         session = start_paper_session(
             self.db,
             user_id=self.user.id,
@@ -475,7 +562,139 @@ class TestLivePaperSession(unittest.TestCase):
         )
         os.environ.pop("BROKER_LIVE_ENABLED", None)
         with self.assertRaises(BrokerError):
-            step_paper_session(self.db, session, _ohlcv(13), exhaust_completes=False)
+            step_paper_session(self.db, session, _ohlcv(12, end=_completed_end()), exhaust_completes=False)
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_rolling_window_trades_newer_completed_bar(self, mock_submit, mock_broker):
+        mock_broker.return_value = MagicMock()
+        mock_submit.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-ROLL", status="filled",
+            filled_quantity=3, average_price=115.0,
+        )
+        start_df = _ohlcv(30, end=_prior_completed())
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=start_df, spec=_always_buy_spec(),
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+        )
+        rolled = _ohlcv(30, end=_completed_end())
+        self.assertEqual(len(rolled), len(start_df))
+        out = step_paper_session(self.db, session, rolled, exhaust_completes=False)
+        self.assertTrue(mock_submit.called)
+        self.assertIsNotNone(out["position"])
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_stale_appended_bar_does_not_trade(self, mock_submit, mock_broker):
+        mock_broker.return_value = MagicMock()
+        start_df = _ohlcv(20, end=_prior_completed())
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=start_df, spec=_always_buy_spec(),
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+        )
+        stale = start_df.copy()
+        extra = stale.iloc[[-1]].copy()
+        extra["date"] = pd.Timestamp("2020-01-02")
+        stale = pd.concat([stale, extra], ignore_index=True)
+        out = step_paper_session(self.db, session, stale, exhaust_completes=False)
+        mock_submit.assert_not_called()
+        self.assertTrue(out.get("waiting_for_bar"))
+        self.assertIsNone(out["position"])
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_flat_drawdown_halts_new_buys(self, mock_submit, mock_broker):
+        mock_broker.return_value = MagicMock()
+        spec = validate_spec(
+            default_spec(
+                name="DDBuy",
+                indicators=[{"id": "sma_fast", "type": "sma", "params": {"period": 2}}],
+                entry={"long": "close > 0"},
+                exit={"long": "false"},
+                constraints={"allow_short": False, "max_drawdown_pct": 5.0, "session": "NSE"},
+            )
+        )
+        df = _ohlcv(20, end=_prior_completed())
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=df, spec=spec, initial_capital=100000.0,
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+        )
+        session.cash = 90000.0
+        session.equity = 90000.0
+        self.db.commit()
+        out = step_paper_session(self.db, session, _ohlcv(20, end=_completed_end()), exhaust_completes=False)
+        mock_submit.assert_not_called()
+        self.assertIsNone(out["position"])
+        self.db.refresh(session)
+        self.assertTrue(session.meta().get("halted"))
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.reconcile_order")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_cumulative_fills_apply_delta_only(self, mock_submit, mock_recon, mock_broker):
+        mock_broker.return_value = MagicMock()
+        mock_submit.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-P", status="partial",
+            filled_quantity=2, average_price=110.0,
+        )
+        df = _ohlcv(20, end=_prior_completed())
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+        )
+        fresh = _ohlcv(20, end=_completed_end())
+        out = step_paper_session(self.db, session, fresh, exhaust_completes=False)
+        self.assertEqual(int(out["position"]["shares"]), 2)
+        mock_recon.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-P", status="filled",
+            filled_quantity=5, average_price=110.0,
+        )
+        self.db.refresh(session)
+        out = step_paper_session(self.db, session, fresh, exhaust_completes=False)
+        self.assertEqual(int(out["position"]["shares"]), 5)
+        self.assertIsNone(session.meta().get("pending_order"))
+
+    @patch("src.platform.paper.get_broker")
+    @patch("src.platform.paper.reconcile_order")
+    @patch("src.platform.paper.submit_and_reconcile")
+    def test_stale_stepping_recovers_without_resubmit(self, mock_submit, mock_recon, mock_broker):
+        mock_broker.return_value = MagicMock()
+        mock_submit.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-C", status="filled",
+            filled_quantity=4, average_price=111.0,
+        )
+        df = _ohlcv(20, end=_prior_completed())
+        session = start_paper_session(
+            self.db, user_id=self.user.id, df=df, spec=_always_buy_spec(),
+            market_meta={"execution_mode": "live", "broker": "kite", "symbol": "RELIANCE", "resolved_source": "live"},
+        )
+        # Simulate crash after intent+fill report, before position persist: pending remains.
+        meta = session.meta()
+        meta["pending_order"] = {
+            "tag": f"s{session.id}brecover",
+            "side": "BUY",
+            "quantity": 4,
+            "bar_index": 20,
+            "status": "filled",
+            "order_id": "ORD-C",
+            "settled_quantity": 0,
+        }
+        session.meta_json = json.dumps(meta)
+        session.status = "stepping"
+        session.updated_at = datetime.utcnow() - timedelta(seconds=120)
+        self.db.commit()
+        claimed = claim_session_for_step(self.db, session.id, self.user.id)
+        self.assertIsNotNone(claimed)
+        mock_recon.return_value = OrderResult(
+            success=True, broker="kite", order_id="ORD-C", status="filled",
+            filled_quantity=4, average_price=111.0,
+        )
+        out = step_paper_session(self.db, claimed, _ohlcv(20, end=_completed_end()), exhaust_completes=False)
+        mock_submit.assert_not_called()
+        self.assertTrue(mock_recon.called)
+        self.assertEqual(int(out["position"]["shares"]), 4)
+        self.assertEqual(out["status"], "active")
+        self.assertIsNone(claimed.meta().get("pending_order"))
 
 
 class TestBrokerRoutes(unittest.TestCase):
@@ -499,7 +718,7 @@ class TestBrokerRoutes(unittest.TestCase):
         os.environ["BROKER_LIVE_ENABLED"] = "1"
         os.environ["KITE_API_KEY"] = "key"
         os.environ["KITE_ACCESS_TOKEN"] = "token"
-        os.environ["BROKER_LIVE_ALLOWED_USERS"] = self.email
+        os.environ["BROKER_LIVE_ALLOWED_USERS"] = str(self.user.id)
 
     def tearDown(self):
         self.db.close()
@@ -529,7 +748,7 @@ class TestBrokerRoutes(unittest.TestCase):
         self.assertIn("confirm_live", resp.get_json()["error"])
 
     def test_unlisted_user_cannot_start_live(self):
-        os.environ["BROKER_LIVE_ALLOWED_USERS"] = "someone-else@example.com"
+        os.environ["BROKER_LIVE_ALLOWED_USERS"] = "999999"
         resp = self.client.post(
             "/api/paper/start",
             headers=self._auth(),
@@ -585,6 +804,7 @@ class TestBrokerRoutes(unittest.TestCase):
         try:
             row = db.query(PaperSession).filter_by(id=sid).first()
             row.status = "stepping"
+            row.updated_at = datetime.utcnow()
             db.commit()
         finally:
             db.close()

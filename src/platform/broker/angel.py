@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Dict, Optional
 
-from ..marketdata.symbols import split_exchange_symbol
+from ..marketdata.angel_instrument import resolve_angel_instrument
 from .base import (
     BrokerAdapter,
     BrokerError,
@@ -23,7 +23,7 @@ def _angel_status(raw: str, filled: int, qty: int) -> str:
     if status in ("rejected", "reject"):
         return "rejected"
     if status in ("cancelled", "canceled"):
-        return "cancelled" if filled <= 0 else "partial"
+        return "cancelled"
     if filled > 0:
         return "partial"
     return "open"
@@ -37,7 +37,7 @@ class AngelBrokerAdapter(BrokerAdapter):
       ANGEL_API_KEY
       ANGEL_CLIENT_CODE + ANGEL_PASSWORD (+ TOTP)  OR  ANGEL_JWT_TOKEN
     Optional:
-      ANGEL_SYMBOL_TOKEN — override instrument token
+      ANGEL_SYMBOL_TOKEN — optional check; must match the verified search token
     """
 
     name = "angel"
@@ -123,22 +123,11 @@ class AngelBrokerAdapter(BrokerAdapter):
             "X-PrivateKey": self.api_key,
         }
 
-    def _resolve_token(self, symbol: str) -> tuple[str, str, str]:
-        """Return (exchange, tradingsymbol, symboltoken) with an exact scrip match."""
-        override = os.environ.get("ANGEL_SYMBOL_TOKEN", "").strip()
-        exchange, name = split_exchange_symbol(symbol)
-        trading = name if name.endswith("-EQ") else f"{name}-EQ"
-        cache_key = f"{exchange}:{name}"
-        if override:
-            return exchange, trading, override
-        if cache_key in self._symbol_tokens:
-            return exchange, trading, self._symbol_tokens[cache_key]
-
+    def _search_rows(self, exchange: str, name: str) -> list:
         try:
             import requests
         except ImportError as e:  # pragma: no cover
             raise BrokerError("requests is required for the Angel broker") from e
-
         resp = requests.post(
             f"{self.BASE}/rest/secure/angelbroking/order/v1/searchScrip",
             headers=self._headers(),
@@ -146,29 +135,20 @@ class AngelBrokerAdapter(BrokerAdapter):
             timeout=30,
         )
         payload = resp.json() if resp.content else {}
-        rows = (payload.get("data") or []) if payload.get("status") else []
-        wanted = {name.upper(), trading.upper()}
-        matches = []
-        for row in rows:
-            row_ex = str(row.get("exchange") or exchange).upper()
-            ts = str(row.get("tradingsymbol") or "").upper()
-            token = str(row.get("symboltoken") or row.get("token") or "")
-            if row_ex != exchange.upper():
-                continue
-            if ts not in wanted:
-                continue
-            if token:
-                matches.append((ts, token))
-        if not matches:
-            raise BrokerError(
-                f"Angel symbol token not found for exact {exchange}:{trading}. "
-                "Set ANGEL_SYMBOL_TOKEN or use an exact NSE equity symbol."
+        return (payload.get("data") or []) if payload.get("status") else []
+
+    def _resolve_token(self, symbol: str) -> tuple[str, str, str]:
+        """Return (exchange, tradingsymbol, symboltoken) with an exact scrip match."""
+        try:
+            return resolve_angel_instrument(
+                symbol,
+                search_fn=self._search_rows,
+                error_cls=BrokerError,
             )
-        # Prefer cash-equity -EQ when both bare and -EQ appear.
-        matches.sort(key=lambda item: (0 if item[0].endswith("-EQ") else 1, item[0]))
-        chosen_ts, chosen_token = matches[0]
-        self._symbol_tokens[cache_key] = chosen_token
-        return exchange, chosen_ts, chosen_token
+        except BrokerError:
+            raise
+        except Exception as e:
+            raise BrokerError(str(e)) from e
 
     def _product(self, product: str) -> str:
         p = (product or "CNC").strip().upper()

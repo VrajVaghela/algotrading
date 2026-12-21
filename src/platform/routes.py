@@ -560,6 +560,9 @@ def api_paper_step(session_id: int):
     except (ValueError, MarketDataError, BrokerError) as e:
         release_session_step(g.db, session)
         return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
+    except Exception:
+        release_session_step(g.db, session)
+        raise
 
 
 @platform_bp.route("/paper/<int:session_id>", methods=["GET"])

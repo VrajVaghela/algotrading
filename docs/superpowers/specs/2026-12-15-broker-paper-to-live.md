@@ -24,11 +24,11 @@
 |-------|------|
 | Default | `execution_mode=paper` — simulated fills, no broker HTTP |
 | Server | `BROKER_LIVE_ENABLED=1` required at start, step, and order submission |
-| Broker account | `BROKER_LIVE_ALLOWED_USERS` allow-list (app login is not enough) |
+| Broker account | `BROKER_LIVE_ALLOWED_USERS` numeric Studio user ids (emails are not trusted) |
 | Credentials | Kite or Angel env vars present |
 | Session | `execution_mode=live` **and** JSON boolean `confirm_live: true` |
-| Market data | Live feed only; lookback warms indicators; trade only new completed bars |
-| Orders | Durable intent before submit; reconcile fills; serialize steps |
+| Market data | Live feed only; lookback warms indicators; act on a completed-candle timestamp watermark |
+| Orders | Durable intent before submit; settle fill deltas with the position; serialize and recover steps |
 
 Reject live starts with a clear error if any gate fails.
 
@@ -63,7 +63,7 @@ export BROKER_EXECUTION_MODE=paper
 
 # Allow live (kill-switch)
 export BROKER_LIVE_ENABLED=1
-export BROKER_LIVE_ALLOWED_USERS=you@example.com
+export BROKER_LIVE_ALLOWED_USERS=1   # immutable Studio user id
 export BROKER_PROVIDER=auto   # or kite | angel
 
 # Zerodha

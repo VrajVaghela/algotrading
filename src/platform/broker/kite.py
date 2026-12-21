@@ -27,7 +27,7 @@ def _map_kite_status(raw: str, filled: int, qty: int) -> str:
     if status in _KITE_REJECTED:
         return "rejected"
     if status in _KITE_CANCELLED:
-        return "cancelled" if filled <= 0 else "partial"
+        return "cancelled"
     if filled > 0:
         return "partial"
     return "open"
