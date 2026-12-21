@@ -199,8 +199,8 @@
 
             <section class="view" id="view-portfolio">
                 <div class="panel">
-                    <h2>Instrument weights</h2>
-                    <p class="muted">Preview only. Each instrument runs independently with ₹100,000. Yahoo daily history is adjusted, delayed and subject to revision.</p>
+                    <h2>Portfolio simulation</h2>
+                    <p class="muted">Preview fits each instrument independently. Backtest shares one account. Yahoo daily history is adjusted, delayed and subject to revision.</p>
                     <label>Symbols, comma-separated<input id="portfolioSymbols" value="RELIANCE, TCS, INFY"></label>
                     <label>System
                         <select id="portfolioSystem">
@@ -221,6 +221,18 @@
                         <label>Seed<input id="portfolioSeed" type="number" value="7" min="0"></label>
                     </div>
                     <button type="button" class="btn-primary" id="previewWeights">Preview weights</button>
+                    <div class="risk-grid">
+                        <label>Starting cash (₹)<input id="portfolioCapital" type="number" value="100000" min="1"></label>
+                        <label>Backtest preset
+                            <select id="portfolioPreset">
+                                <option value="dynamic">Dynamic · daily</option>
+                                <option value="asset_allocator">Allocator · weekly +10, span 144</option>
+                                <option value="semi_auto">Semi-auto · cost check</option>
+                            </select>
+                        </label>
+                    </div>
+                    <label>Known exchange holidays (comma-separated YYYY-MM-DD)<input id="portfolioHolidays"></label>
+                    <button type="button" class="btn-secondary" id="runPortfolio">Backtest portfolio</button>
                     <p class="muted" id="portfolioStatus" role="status"></p>
                 </div>
                 <div class="panel">

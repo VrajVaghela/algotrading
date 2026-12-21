@@ -381,6 +381,32 @@ $('previewWeights').addEventListener('click', async () => {
     }
 });
 
+function portfolioRequest() {
+    const {seed, method, ...data} = portfolioInputs();
+    const holidays = $('portfolioHolidays').value.split(',').map(s => s.trim()).filter(Boolean);
+    return {...data, initial_capital:Number($('portfolioCapital').value),
+        portfolio:{seed, method, preset:$('portfolioPreset').value, holidays}};
+}
+
+$('runPortfolio').addEventListener('click', async () => {
+    $('portfolioStatus').textContent = 'Replaying shared cash and next-event fills…';
+    $('portfolioMatrix').innerHTML = '';
+    $('portfolioDetails').textContent = '';
+    try {
+        setLoading(true);
+        const data = await api('/api/backtest/dsl', {method:'POST', body:JSON.stringify(portfolioRequest())});
+        const last = data.portfolio.history.at(-1);
+        renderWeights({fit:data.portfolio.refits.at(-1)});
+        $('portfolioStatus').textContent = `Equity ₹${reportNumber(last.equity)} · cash ₹${reportNumber(last.cash)} · ` +
+            `gross exposure ${reportNumber(last.gross_exposure,100)}%. ${data.warnings.join(' ')}`;
+        $('portfolioDetails').textContent = JSON.stringify(data.portfolio, null, 2);
+    } catch (e) {
+        $('portfolioStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+});
+
 function renderReport(sheet) {
     const rows = [
         ['CAGR %', 'cagr', 100], ['Volatility %', 'volatility', 100],

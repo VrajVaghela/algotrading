@@ -226,13 +226,14 @@ def start_paper_session(
     slippage: float = 0.0005,
     half_spread: Optional[float] = None,
     market_meta: Optional[Dict[str, Any]] = None,
+    portfolio=None,
 ) -> PaperSession:
     if (not math.isfinite(initial_capital) or initial_capital <= 0 or
             not math.isfinite(commission) or not 0 <= commission < 1):
         raise ValueError("Expected positive capital and a commission fraction in [0, 1).")
     strategy = DSLStrategy(spec=spec)
     meta = dict(market_meta or {})
-    meta.setdefault("bars_at_start", len(df))
+    meta.setdefault("bars_at_start", len(df.index))
     meta.setdefault("execution_mode", "paper")
     # None → use Spec; explicit request value wins (including 0).
     if half_spread is None:
@@ -256,8 +257,16 @@ def start_paper_session(
         if latest is None:
             raise ValueError("Live execution needs a completed warm-up bar.")
         meta["last_acted_bar"] = _bar_key(df.iloc[latest]["date"])
+    elif portfolio is not None:
+        from .portfolio.paper import initialize
+        require_session_storage(db)
+        if portfolio.spec != strategy.spec or portfolio.initial_capital != initial_capital:
+            raise ValueError("Inconsistent portfolio configuration")
+        initialize(meta, df, portfolio)
     else:
         require_session_storage(db)
+        if "forecast" in strategy.spec and len(strategy.spec["universe"]["symbols"]) != 1:
+            raise ValueError("A multi-symbol session requires a portfolio panel")
         RiskConfig.from_spec(spec).bind_frame_cadence(df, meta=meta)
         if "forecast" in strategy.spec:
             if strategy.spec["execution"]["capital_mode"] == "fixed":
@@ -889,6 +898,9 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         return _reconcile_owned(db, session, lease, meta, stopped=False)
     if df is None:
         raise ValueError("No pending order to reconcile")
+    if not live and "portfolio_config" in meta:
+        from .portfolio.paper import step_owned
+        return step_owned(db, session, df, bars, exhaust_completes, lease)
     spec = json.loads(session.spec_json)
     strategy = DSLStrategy(spec=spec)
     spec = strategy.spec

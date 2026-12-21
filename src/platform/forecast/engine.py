@@ -119,6 +119,8 @@ class TargetPositionEngine(DSLReplay):
     """Decision quantities are frozen; only the fill event can reduce them."""
 
     def __init__(self, engine, data, spec, state):
+        if len(spec["universe"]["symbols"]) != 1:
+            raise ValueError("Multi-symbol forecasts require a portfolio panel")
         super().__init__(engine, data, spec, state)
         self.symbol = spec["universe"]["symbols"][0]
         self.execution = spec["execution"]
