@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from typing import Generator
 
@@ -34,6 +35,16 @@ engine = create_engine(
     pool_pre_ping=not _IS_SQLITE,
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+class StorageUnavailable(RuntimeError):
+    """The operation needs a durable, shared ledger."""
+
+
+def require_session_storage(db: Session, *, live: bool = False) -> None:
+    serverless = any(os.getenv(key) for key in ("VERCEL", "VERCEL_ENV", "AWS_LAMBDA_FUNCTION_NAME"))
+    if (live or serverless) and db.get_bind().dialect.name != "postgresql":
+        raise StorageUnavailable("Live and serverless persistence require durable PostgreSQL storage.")
 
 
 @event.listens_for(engine, "connect")
@@ -164,15 +175,11 @@ def _migrate_sqlite_columns() -> None:
 
 
 def _migrate_step_lease() -> None:
-    """Add step_lease on existing non-SQLite databases."""
+    """Postgres: tolerate concurrent initialization, not permission/DDL errors."""
     if _IS_SQLITE:
         return
-    try:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN step_lease VARCHAR(64)"))
-    except Exception:
-        # Column already exists.
-        pass
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS step_lease VARCHAR(64)"))
 
 
 def init_db() -> None:

@@ -178,6 +178,8 @@ class AngelBrokerAdapter(BrokerAdapter):
                 "orderid": row.get("orderid"),
                 "ordertag": row.get("ordertag") or row.get("orderTag"),
                 "transactiontype": row.get("transactiontype") or row.get("transactionType"),
+                "tradingsymbol": row.get("tradingsymbol") or row.get("tradingSymbol"),
+                "exchange": row.get("exchange"),
                 "quantity": row.get("quantity"),
             },
         )

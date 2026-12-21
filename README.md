@@ -36,7 +36,8 @@ export JWT_SECRET=change-me
 # export DATABASE_URL=postgresql+psycopg2://...
 ```
 
-SQLite is used by default at `data/algotrading.db`.
+SQLite at `data/algotrading.db` is for local development and replay. Live sessions and
+serverless persistence require a durable PostgreSQL `DATABASE_URL` (otherwise HTTP 503).
 
 ## Market data
 
@@ -89,6 +90,8 @@ Paper (simulated fills) remains the default. Live places real India equity marke
 | Credentials | Kite and/or Angel env vars (same as market data) |
 | Session opt-in | `execution_mode=live` + JSON `confirm_live: true` on start |
 | Market data | Live feed only — CSV / upload replay cannot drive real orders |
+| Execution | Single-symbol v1, long-only CNC, `percent_equity` only. No ATR stops or dynamic sizing. |
+| Persistence | PostgreSQL for live execution; SQLite is never a live order ledger. |
 
 ```bash
 export BROKER_LIVE_ENABLED=1
@@ -99,6 +102,17 @@ export KITE_ACCESS_TOKEN=...
 ```
 
 Studio **Paper** view shows execution mode, broker, connection status, and a confirm checkbox for live. See `docs/superpowers/specs/2026-12-15-broker-paper-to-live.md`.
+
+`volatility_target`, `risk_percent` and `fixed_shares` are simulation-only. For daily ATR,
+select the actual bar interval at CSV upload or supply a matching `timeframe` on replay.
+Weekly/monthly bars and unspecified CSV cadence cannot provide daily ATR. Intraday sizing
+uses only prior completed sessions. A positive percentage stop takes priority over ATR for
+`risk_percent`. Paper can use live data without submitting orders. An acknowledgement
+is not a fill: pending intents are reconciled before any new order, even after a restart.
+**Stop disables trading; it does not cancel broker orders or liquidate holdings.** It
+checks any outstanding order without fetching candles. If still pending, use **Reconcile
+order** (repeat Stop or Step) to book later fills without resuming trading.
+See [the integration contract](docs/superpowers/specs/2026-12-22-execution-gate.md).
 
 ## API highlights
 

@@ -12,6 +12,7 @@ from .dsl import validate_spec
 from .dsl_strategy import DSLStrategy
 from .library import get_builtin
 from .risk import RiskConfig
+from .sizing import CadenceError
 
 
 def compare_strategies(
@@ -68,6 +69,8 @@ def compare_strategies(
                     for r in result.equity_curve[["date", "equity"]].to_dict("records")
                 ][-300:],
             })
+        except CadenceError:
+            raise
         except Exception as e:
             rows.append({"name": label, "success": False, "error": str(e)})
 

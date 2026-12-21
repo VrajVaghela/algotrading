@@ -71,6 +71,11 @@ _TIMEFRAME_ALIASES = {
     "w": "1w",
     "wk": "1w",
     "1wk": "1w",
+    "week": "1w",
+    "weekly": "1w",
+    "month": "1mo",
+    "monthly": "1mo",
+    "1month": "1mo",
 }
 
 
@@ -109,7 +114,9 @@ def resolve_sizing_timeframe(
     source = str(meta.get("resolved_source") or meta.get("source") or "").strip().lower()
     requested = normalize_timeframe(request_timeframe) or normalize_timeframe(meta.get("explicit_timeframe"))
     if source == "live":
-        fetched = requested or normalize_timeframe(meta.get("timeframe"))
+        fetched = normalize_timeframe(meta.get("timeframe")) or requested
+        if requested and requested != fetched:
+            raise CadenceError(f"Requested timeframe {requested} conflicts with fetch timeframe {fetched}.")
         fetched_cadence = resolve_cadence(None, fetched) if fetched else "unknown"
         if not fetched or fetched_cadence == "unknown":
             raise CadenceError(
@@ -349,6 +356,8 @@ def preview_sizing(
 ) -> SizingResult:
     """Stateless preview for research API / Studio knobs."""
     mode = (mode or "percent_equity").lower()
+    if atr == 0 and cadence_requires_timeframe(mode, stop_loss_pct):
+        return SizingResult(0.0, mode, 0.0, 0.0, {"blocked": "ATR unavailable or zero"})
     if mode == "volatility_target":
         if atr is None or atr <= 0:
             raise ValueError("volatility_target sizing requires a positive ATR")
@@ -377,7 +386,7 @@ def preview_sizing(
     frac = float(value)
     if frac > 1.0:
         frac = frac / 100.0
-    frac = min(1.0, max(0.0, frac))
+    frac = min(1.0, max(0.0, max_leverage), max(0.0, frac))
     notional = equity * frac
     shares = (notional / price) if price > 0 else 0.0
     return SizingResult(

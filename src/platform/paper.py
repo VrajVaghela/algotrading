@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import secrets
 from datetime import datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
+from requests import RequestException
 from sqlalchemy.orm import Session
 
 from ..backtest_engine import BacktestEngine, Position
 from .broker.base import BrokerError, BrokerTimeoutError, OrderResult, sanitize_broker_message
-from .broker.factory import get_broker, require_kill_switch
+from .broker.factory import credentials_present, get_broker, require_live_allowed
 from .broker.service import quantity_from_notional, reconcile_order, submit_and_reconcile
-from .db import PaperSession
+from .db import PaperSession, User, require_session_storage
+from .marketdata.symbols import split_exchange_symbol
 from .dsl_strategy import DSLStrategy, _compute_indicators, eval_expression
 from .risk import RiskConfig
+from .sizing import normalize_timeframe, resolve_cadence
 
 STALE_STEP_SECONDS = int(os.environ.get("PAPER_STEP_STALE_SECONDS") or "45")
 
@@ -37,7 +41,11 @@ def _serialize_position(pos: Optional[Position]) -> Optional[dict]:
 
 def _execution_mode(meta: Dict[str, Any]) -> str:
     mode = str(meta.get("execution_mode") or "paper").strip().lower()
-    return "live" if mode == "live" else "paper"
+    if mode not in ("live", "paper"):
+        raise ValueError("Unknown execution mode")
+    if mode != "live" and (meta.get("pending_order") or meta.get("authorized_user_id")):
+        raise ValueError("Missing live session binding; reconciliation required")
+    return mode
 
 
 def _broker_id(meta: Dict[str, Any]) -> Optional[str]:
@@ -87,23 +95,22 @@ def bar_is_complete(ts: Any, timeframe: str = "1d", *, now: Optional[pd.Timestam
             return False
         close = pd.Timestamp(datetime.combine(bar.date(), time(15, 30))).tz_localize("Asia/Kolkata")
         return now > close
-    # Intraday completeness is decided by dropping the newest forming bar.
-    return True
+    if resolve_cadence(None, tf) != "intraday" or tf == "intraday":
+        return False
+    duration = tf[:-1] + "min" if tf.endswith("m") else tf
+    return now >= bar + pd.Timedelta(duration)
 
 
 def completed_bar_count(df: pd.DataFrame, timeframe: str = "1d") -> int:
     """Count candles whose interval has actually closed. Drop still-forming tail bars."""
     if df is None or len(df) == 0:
         return 0
-    tf = (timeframe or "1d").lower()
+    tf = normalize_timeframe(timeframe) or "1d"
     now = pd.Timestamp.now(tz="Asia/Kolkata")
-    if tf in ("1d", "day", "1w", "1wk", "week"):
-        n = len(df)
-        while n > 0 and not bar_is_complete(df.iloc[n - 1]["date"], tf, now=now):
-            n -= 1
-        return n
-    # Intraday: treat the newest bar as forming.
-    return max(0, len(df) - 1)
+    n = len(df)
+    while n > 0 and not bar_is_complete(df.iloc[n - 1]["date"], tf, now=now):
+        n -= 1
+    return n
 
 
 def latest_completed_index(df: pd.DataFrame, timeframe: str = "1d") -> Optional[int]:
@@ -170,16 +177,49 @@ def _live_predicates(df: pd.DataFrame, spec: dict):
     return data, long_entry, long_exit
 
 
-def require_live_fixed_sizing(spec: Dict[str, Any]) -> None:
+def require_live_fixed_sizing(spec: Dict[str, Any], meta: Optional[dict] = None) -> None:
     """Live broker orders keep PR #10 percent-equity sizing and the cash cap."""
+    meta = meta or {}
+    execution = spec.get("execution") or {}
+    if not isinstance(execution, dict):
+        raise ValueError("Live execution must be an object.")
+    if spec.get("version", 1) != 1 or "forecast" in spec:
+        raise ValueError("Live execution requires a v1 strategy.")
     risk = RiskConfig.from_spec(spec)
-    mode = (risk.sizing_mode or "percent_equity").lower()
-    if mode != "percent_equity":
+    if (risk.allow_short or (spec.get("entry") or {}).get("short") or (spec.get("exit") or {}).get("short")
+            or len((spec.get("universe") or {}).get("symbols", [])) > 1
+            or any(str(product).upper() != "CNC" for product in (
+                meta.get("broker_product", "CNC"), meta.get("product", "CNC"), execution.get("product", "CNC"),
+                spec.get("product", "CNC")))):
+        raise ValueError("Live execution supports single-symbol long-only CNC only.")
+    if execution.get("fill") not in (None, "same_close") or execution.get("capital_mode") not in (None, "compounding"):
+        raise ValueError("Unsupported live fill or capital mode.")
+    atr_stop = any(
+        any(block.get(key) is not None for key in ("atr_stop", "atr_stop_mult", "atr_stop_multiplier"))
+        or "atr" in str(block.get("stop_type", "")).lower()
+        for block in (spec, spec.get("constraints") or {}, spec.get("sizing") or {}, execution,
+                      meta, meta.get("risk") or {})
+    )
+    if (risk.sizing_mode != "percent_equity" or atr_stop or not math.isfinite(risk.sizing_value)
+            or not math.isfinite(risk.max_leverage) or risk.sizing_value < 0):
         raise ValueError(
             "Live broker execution supports percent_equity sizing only. "
             "Volatility-target, risk-percent, fixed-share sizing, and ATR stops "
             "are not available in live mode."
         )
+
+
+def _require_live_session(db: Session, user_id: int, meta: dict, *, reconcile: bool = False) -> None:
+    require_session_storage(db, live=True)
+    if meta.get("authorized_user_id") != user_id or not meta.get("symbol"):
+        raise BrokerError("Missing live session owner or symbol.")
+    broker = _broker_id(meta)
+    if not broker or not credentials_present(broker):
+        raise BrokerError("Selected broker credentials unavailable.")
+    if not reconcile:
+        require_live_market(meta)
+        require_live_allowed(execution_mode="live", confirm_live=meta.get("confirm_live"),
+                             user=db.get(User, user_id))
 
 
 def require_live_market(meta: Dict[str, Any]) -> None:
@@ -204,6 +244,9 @@ def start_paper_session(
     half_spread: Optional[float] = None,
     market_meta: Optional[Dict[str, Any]] = None,
 ) -> PaperSession:
+    if (not math.isfinite(initial_capital) or initial_capital <= 0 or
+            not math.isfinite(commission) or not 0 <= commission < 1):
+        raise ValueError("Expected positive capital and a commission fraction in [0, 1).")
     strategy = DSLStrategy(spec=spec)
     meta = dict(market_meta or {})
     meta.setdefault("bars_at_start", len(df))
@@ -216,16 +259,23 @@ def start_paper_session(
     bar_index = 0
     if _execution_mode(meta) == "live":
         require_live_market(meta)
-        require_live_fixed_sizing(spec)
-        timeframe = str(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe") or "1d")
+        require_live_fixed_sizing(spec, meta)
+        meta["authorized_user_id"] = user_id
+        _require_live_session(db, user_id, meta)
+        timeframe = normalize_timeframe(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe")) or "1d"
+        meta["timeframe"] = timeframe
         # Warm up on historical lookback; do not trade those bars.
         bar_index = completed_bar_count(df, timeframe)
         meta["warmup_bars"] = bar_index
         meta["peak_equity"] = initial_capital
         meta["halted"] = False
         latest = latest_completed_index(df, timeframe)
-        if latest is not None:
-            meta["last_acted_bar"] = _bar_key(df.iloc[latest]["date"])
+        if latest is None:
+            raise ValueError("Live execution needs a completed warm-up bar.")
+        meta["last_acted_bar"] = _bar_key(df.iloc[latest]["date"])
+    else:
+        require_session_storage(db)
+        RiskConfig.from_spec(spec).bind_frame_cadence(df, meta=meta)
     session = PaperSession(
         user_id=user_id,
         strategy_id=strategy_id,
@@ -268,7 +318,7 @@ class StepLeaseLost(Exception):
 
 def holds_step_lease(db: Session, session: PaperSession, lease: Optional[str]) -> bool:
     if not lease:
-        return True
+        return False
     row = (
         db.query(PaperSession.status, PaperSession.step_lease)
         .filter_by(id=session.id)
@@ -292,17 +342,17 @@ def commit_owned_session(
     payload = dict(values)
     payload["updated_at"] = datetime.utcnow()
     if not lease:
-        for key, value in payload.items():
-            setattr(session, key, value)
-        db.commit()
-        return
+        raise StepLeaseLost("Cannot commit without a step lease")
+    # A stopped reconciliation can only write a stopped outcome. In particular,
+    # it can never use its lease for a submission or an active-state transition.
+    allowed = ("stepping", "stopped") if payload.get("status") == "stopped" else ("stepping",)
     # Drop dirty ORM state so a later flush cannot bypass the lease predicate.
     db.expire(session)
     updated = (
         db.query(PaperSession)
         .filter(
             PaperSession.id == session.id,
-            PaperSession.status == "stepping",
+            PaperSession.status.in_(allowed),
             PaperSession.step_lease == lease,
         )
         .update(payload, synchronize_session=False)
@@ -328,7 +378,7 @@ def claim_session_for_step(db: Session, session_id: int, user_id: int) -> Option
     )
     db.commit()
     if claimed:
-        return db.query(PaperSession).filter_by(id=session_id, user_id=user_id).first()
+        return db.query(PaperSession).filter_by(id=session_id, user_id=user_id, step_lease=lease).first()
 
     session = db.query(PaperSession).filter_by(id=session_id, user_id=user_id).first()
     if not session or session.status != "stepping" or not _step_is_stale(session):
@@ -352,17 +402,12 @@ def claim_session_for_step(db: Session, session_id: int, user_id: int) -> Option
     db.commit()
     if not recovered:
         return None
-    return db.query(PaperSession).filter_by(id=session_id, user_id=user_id).first()
+    return db.query(PaperSession).filter_by(id=session_id, user_id=user_id, step_lease=lease).first()
 
 
 def release_session_step(db: Session, session: PaperSession, lease: Optional[str] = None) -> None:
     """Release a step only if this worker still owns the lease. Lost leases write nothing."""
     if not lease:
-        db.refresh(session)
-        if session.status == "stepping":
-            session.status = "active"
-            session.step_lease = None
-            db.commit()
         return
     db.expire(session)
     updated = (
@@ -383,8 +428,42 @@ def release_session_step(db: Session, session: PaperSession, lease: Optional[str
     db.commit()
 
 
-def _persist_meta(session: PaperSession, meta: Dict[str, Any]) -> None:
-    session.meta_json = json.dumps(meta)
+def stop_paper_session(db: Session, session: PaperSession) -> Dict[str, Any]:
+    """Revoke the sender's lease before any I/O, preserving its durable intent."""
+    db.query(PaperSession).filter_by(id=session.id, user_id=session.user_id).filter(
+        PaperSession.status != "stopped"
+    ).update({"status": "stopped", "step_lease": None}, synchronize_session=False)
+    db.commit()
+    db.refresh(session)
+    if not session.meta().get("pending_order"):
+        return session_to_dict(session)
+    return reconcile_stopped_session(db, session)
+
+
+def reconcile_stopped_session(db: Session, session: PaperSession) -> Dict[str, Any]:
+    """Claim only a read/settlement lease. Never transition through active/stepping."""
+    meta = session.meta()
+    if session.status != "stopped" or not meta.get("pending_order") or _execution_mode(meta) != "live":
+        raise ValueError("No stopped live order to reconcile")
+    require_session_storage(db, live=True)
+    if session.step_lease and not _step_is_stale(session):
+        raise StepLeaseLost("Reconciliation already in progress")
+    lease = _new_step_lease()
+    claimed = db.query(PaperSession).filter_by(
+        id=session.id, user_id=session.user_id, status="stopped", step_lease=session.step_lease,
+        updated_at=session.updated_at, meta_json=session.meta_json,
+    ).update({"step_lease": lease, "updated_at": datetime.utcnow()}, synchronize_session=False)
+    db.commit()
+    if not claimed:
+        raise StepLeaseLost("Reconciliation already in progress")
+    try:
+        return _reconcile_owned(db, session, lease, meta, stopped=True)
+    except (BrokerError, ValueError) as error:
+        # Stop is durable even if the broker cannot answer. Show the outstanding
+        # order, release this lookup lease and allow another owner-only retry.
+        commit_owned_session(db, session, lease, {"status": "stopped", "step_lease": None})
+        return {**session_to_dict(session), "waiting_for_fill": True,
+                "reconciliation_error": sanitize_broker_message(str(error))}
 
 
 def _apply_live_fill(
@@ -481,16 +560,31 @@ def order_matches_intent(result: OrderResult, pending: Dict[str, Any]) -> bool:
     """Reject a reconciled broker row that does not belong to this intent."""
     if not result or not pending:
         return False
-    if pending.get("order_id") and result.order_id and str(result.order_id) != str(pending.get("order_id")):
+    if pending.get("order_id") and str(result.order_id) != str(pending["order_id"]):
+        return False
+    if pending.get("broker") and result.broker != pending["broker"]:
         return False
     raw = result.raw or {}
+    if pending.get("symbol") and raw.get("tradingsymbol"):
+        exchange, name = split_exchange_symbol(pending["symbol"])
+        symbol = str(raw["tradingsymbol"]).upper()
+        if result.broker == "angel":
+            symbol = symbol.removesuffix("-EQ")
+            name = name.removesuffix("-EQ")
+        if symbol != name or (raw.get("exchange") and raw["exchange"] != exchange):
+            return False
+    if raw.get("quantity") is not None and float(raw["quantity"]) != pending.get("quantity"):
+        return False
+    filled = result.filled_quantity or 0
+    if not (int(pending.get("settled_quantity") or 0) <= filled <= pending["quantity"]):
+        return False
+    if (result.status or "").lower() in ("filled", "complete") and not filled:
+        return False
     tag = raw.get("tag") or raw.get("ordertag") or raw.get("orderTag")
     if tag and pending.get("tag") and str(tag) != str(pending.get("tag")):
         return False
-    side = _normalize_broker_side(
-        raw.get("transaction_type") or raw.get("transactiontype") or raw.get("side")
-    )
-    if side and pending.get("side") and side != str(pending.get("side")).upper():
+    side = raw.get("transaction_type") or raw.get("transactiontype") or raw.get("side")
+    if side and _normalize_broker_side(side) != pending.get("side"):
         return False
     return True
 
@@ -499,20 +593,17 @@ def _reconcile_pending(meta: Dict[str, Any]) -> Optional[OrderResult]:
     pending = meta.get("pending_order") or None
     if not pending:
         return None
-    result = reconcile_order(
-        broker=_broker_id(meta),
-        order_id=pending.get("order_id"),
-        tag=pending.get("tag"),
-    )
+    try:
+        result = reconcile_order(
+            broker=_broker_id(meta),
+            order_id=pending.get("order_id"),
+            tag=pending.get("tag"),
+        )
+    except (RequestException, TimeoutError) as exc:
+        raise BrokerError("Broker lookup unavailable; reconciliation required") from exc
     if result and not order_matches_intent(result, pending):
         raise BrokerError("Reconciled broker order does not match the pending intent")
     return result
-
-
-def _fill_delta(pending: Dict[str, Any], result: OrderResult) -> int:
-    filled = int(result.filled_quantity or 0)
-    settled = int(pending.get("settled_quantity") or 0)
-    return max(0, filled - settled)
 
 
 def _persist_step_outcome(
@@ -526,7 +617,7 @@ def _persist_step_outcome(
     meta: Dict[str, Any],
     bar_index: int,
     status: str,
-    close: float,
+    close: Optional[float],
     broker_errors: Optional[List[dict]] = None,
 ) -> None:
     """One fenced write for the step outcome: book, rejection reason, status, lease release."""
@@ -535,7 +626,7 @@ def _persist_step_outcome(
         meta["last_broker_errors"] = broker_errors[-5:]
     values = {
         "cash": engine.cash,
-        "equity": engine._calculate_equity(close),
+        "equity": engine._calculate_equity(close) if close is not None else session.equity,
         "bar_index": bar_index,
         "position_json": json.dumps(_serialize_position(engine.position)),
         "fills_json": json.dumps(fills),
@@ -555,26 +646,27 @@ def _settle_fill_delta(
     *,
     date: Any,
     fills: List[dict],
-    close: float,
 ) -> int:
     filled = int(result.filled_quantity or 0)
     settled_qty = int(pending.get("settled_quantity") or 0)
     delta = max(0, filled - settled_qty)
-    avg = float(result.average_price or 0) or float(close or 0)
+    avg = float(result.average_price or 0)
     cum_notional = float(filled) * avg
     settled_notional = float(pending.get("settled_notional") or 0)
     if delta <= 0:
-        pending["settled_quantity"] = max(settled_qty, filled)
-        pending["settled_notional"] = max(settled_notional, cum_notional)
         return 0
     delta_notional = cum_notional - settled_notional
-    fill_px = (delta_notional / delta) if delta else avg
-    if fill_px <= 0:
-        fill_px = avg or float(close)
+    fill_px = delta_notional / delta
+    if not math.isfinite(fill_px) or fill_px <= 0:
+        raise BrokerError("Missing or invalid confirmed price; reconciliation required")
+    if pending.get("side") not in ("BUY", "SELL") or (
+        pending["side"] == "SELL" and (engine.position is None or delta > engine.position.shares)
+    ):
+        raise BrokerError("Fill does not match the session book; reconciliation required")
     _apply_live_fill(
         engine,
         date=date,
-        side=str(pending.get("side") or "BUY"),
+        side=pending["side"],
         quantity=delta,
         price=fill_px,
     )
@@ -583,7 +675,9 @@ def _settle_fill_delta(
     fills.append(
         {
             "date": str(date),
-            "action": pending.get("side"),
+            "action": pending.get("action") or pending["side"],
+            "side": pending["side"],
+            "position": _serialize_position(engine.position),
             "close": fill_px,
             "equity": engine._calculate_equity(fill_px),
             "cash": engine.cash,
@@ -600,6 +694,7 @@ def _submit_live(
     meta: Dict[str, Any],
     symbol: str,
     side: str,
+    action: str,
     quantity: int,
     session: PaperSession,
     db: Session,
@@ -609,15 +704,21 @@ def _submit_live(
 ) -> OrderResult:
     if quantity <= 0:
         raise BrokerError(f"Refusing live order with non-positive quantity ({quantity})")
-    require_kill_switch()
     require_step_lease(db, session, lease)
+    require_live_fixed_sizing(json.loads(session.spec_json), meta)
+    _require_live_session(db, session.user_id, meta)
+    if meta.get("pending_order"):
+        raise BrokerError("Reconcile the existing intent first.")
     product = str(meta.get("broker_product") or "CNC")
     # 20-char broker tag limit; unique per intent so rolling bar indexes cannot collide.
     tag = secrets.token_hex(10)
     intent = {
         "intent_id": tag,
         "tag": tag,
+        "symbol": symbol,
+        "broker": _broker_id(meta),
         "side": side,
+        "action": action,
         "quantity": quantity,
         "bar_index": bar_index,
         "bar_key": bar_key,
@@ -629,9 +730,11 @@ def _submit_live(
     meta["pending_order"] = intent
     meta["last_acted_bar"] = bar_key
     # Durable intent before broker I/O. The step outcome is persisted once, later.
-    commit_owned_session(db, session, lease, {"meta_json": json.dumps(meta), "status": "stepping" if lease else session.status})
+    commit_owned_session(db, session, lease, {"meta_json": json.dumps(meta), "status": "stepping"})
 
     try:
+        _require_live_session(db, session.user_id, meta)
+        require_step_lease(db, session, lease)
         result = submit_and_reconcile(
             symbol=symbol,
             side=side,
@@ -652,7 +755,7 @@ def _submit_live(
         raise
 
     require_step_lease(db, session, lease)
-    if result and not order_matches_intent(result, intent):
+    if not order_matches_intent(result, intent):
         intent["status"] = "mismatch"
         meta["pending_order"] = intent
         raise BrokerError("Broker order does not match the submitted intent")
@@ -665,40 +768,120 @@ def _submit_live(
     return result
 
 
+def _restore_book(engine, session, meta, live):
+    engine.cash = session.cash
+    engine.halted = bool(meta.get("halted"))
+    engine.peak_equity = float(meta.get("peak_equity") or session.equity or session.initial_capital)
+    pos = json.loads(session.position_json or "null")
+    if pos:
+        if live and pos["side"] != "LONG":
+            raise BrokerError("Live sessions support long positions only")
+        engine.position = Position(
+            entry_date=pd.to_datetime(pos["entry_date"]),
+            entry_price=pos["entry_price"],
+            shares=pos["shares"],
+            side=pos["side"],
+            stop_price=pos.get("stop_price"),
+            take_price=pos.get("take_price"),
+        )
+    return json.loads(session.fills_json or "[]"), json.loads(session.equity_json or "[]")
+
+
+def _reconcile_owned(db, session, lease, meta, *, stopped):
+    """Settle only an existing intent. No candles, strategy, or order submission."""
+    _require_live_session(db, session.user_id, meta, reconcile=True)
+    pending = meta["pending_order"]
+    engine = BacktestEngine(initial_capital=session.initial_capital, commission=session.commission)
+    fills, equity_hist = _restore_book(engine, session, meta, live=True)
+    result = _reconcile_pending(meta)
+    mark = None
+    errors = []
+    if result:
+        # This is the time of observation, not a synthetic exchange timestamp.
+        delta = _settle_fill_delta(engine, pending, result, date=pd.Timestamp.now(tz="Asia/Kolkata"),
+                                   fills=fills)
+        if delta:
+            mark = float(result.average_price)
+        pending.update(order_id=result.order_id or pending.get("order_id"),
+                       status=result.status, filled_quantity=result.filled_quantity)
+        if result.is_terminal():
+            meta["pending_order"] = None
+            meta["last_order"] = {
+                "order_id": pending["order_id"], "status": result.status,
+                "filled_quantity": int(result.filled_quantity or 0),
+                "average_price": result.average_price, "tag": pending.get("tag"),
+            }
+            status = result.status.lower()
+            if status == "rejected" or (status == "cancelled" and not result.filled_quantity):
+                errors.append(result.to_dict())
+
+    _persist_step_outcome(
+        db, session, lease, engine=engine, fills=fills, equity_hist=equity_hist, meta=meta,
+        bar_index=session.bar_index, status="stopped" if stopped or errors else "active",
+        close=mark, broker_errors=errors,
+    )
+    out = session_to_dict(session, total_bars=meta.get("bars"))
+    if out["pending_order"]:
+        out["waiting_for_fill"] = True
+    if errors:
+        out["broker_errors"] = errors
+    return out
+
+
 def step_paper_session(
     db: Session,
     session: PaperSession,
-    df: pd.DataFrame,
+    df: Optional[pd.DataFrame],
     bars: int = 1,
     *,
     exhaust_completes: bool = True,
     lease: Optional[str] = None,
 ) -> Dict[str, Any]:
-    if session.status not in ("active", "stepping"):
-        raise ValueError(f"Session is {session.status}")
-    lease = lease or getattr(session, "step_lease", None)
-    if lease:
-        require_step_lease(db, session, lease)
+    """Direct callers claim their own lease; never borrow another worker's token."""
+    require_session_storage(db, live=_execution_mode(session.meta()) == "live")
+    if not lease:
+        if session.status != "active":
+            raise StepLeaseLost("A stepping session requires its original lease")
+        session = claim_session_for_step(db, session.id, session.user_id)
+        if session is None:
+            raise StepLeaseLost("Session is not available for stepping")
+        lease = session.step_lease
+    require_step_lease(db, session, lease)
+    try:
+        return _step_owned(db, session, df, bars, exhaust_completes, lease)
+    except StepLeaseLost:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        release_session_step(db, session, lease)
+        raise
 
-    spec = json.loads(session.spec_json)
-    strategy = DSLStrategy(spec=spec)
-    signals_df = strategy.generate_signals(df.copy())
-    live_entry = live_exit = None
-    risk = RiskConfig.from_spec(spec)
+
+def _step_owned(db, session, df, bars, exhaust_completes, lease):
     meta = session.meta() if hasattr(session, "meta") else json.loads(session.meta_json or "{}")
     live = _execution_mode(meta) == "live"
+    if live and meta.get("pending_order"):
+        return _reconcile_owned(db, session, lease, meta, stopped=False)
+    if df is None:
+        raise ValueError("No pending order to reconcile")
+    spec = json.loads(session.spec_json)
+    live_entry = live_exit = None
+    risk = RiskConfig.from_spec(spec)
     symbol = str(meta.get("symbol") or (spec.get("universe") or {}).get("symbols", ["RELIANCE"])[0])
     # Live warmup / bar completion still uses the session fetch interval.
     timeframe = str(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe") or "1d")
     if live:
-        require_live_market(meta)
-        require_kill_switch()
-        require_live_fixed_sizing(spec)
+        require_live_fixed_sizing(spec, meta)
+        if not meta.get("last_acted_bar") or "halted" not in meta or "peak_equity" not in meta:
+            raise BrokerError("Live session missing completed-bar watermark or risk state")
         signals_df, live_entry, live_exit = _live_predicates(df, spec)
+        _require_live_session(db, session.user_id, meta)
         # Live keeps PR #10 percent-equity sizing. Do not bind ATR cadence or stops.
         share_sizer, stop_distance_fn = None, None
         half_spread = 0.0
     else:
+        signals_df = DSLStrategy(spec=spec).generate_signals(df.copy())
         # Sizing cadence must not treat a defaulted meta timeframe as a CSV request field.
         risk.bind_frame_cadence(
             df,
@@ -726,21 +909,7 @@ def step_paper_session(
         half_spread=0.0 if live else half_spread,
     )
 
-    engine.cash = session.cash
-    engine.halted = bool(meta.get("halted"))
-    engine.peak_equity = float(meta.get("peak_equity") or session.equity or session.initial_capital)
-    pos = json.loads(session.position_json) if session.position_json else None
-    if pos:
-        engine.position = Position(
-            entry_date=pd.to_datetime(pos["entry_date"]),
-            entry_price=pos["entry_price"],
-            shares=pos["shares"],
-            side=pos["side"],
-            stop_price=pos.get("stop_price"),
-            take_price=pos.get("take_price"),
-        )
-    fills: List[dict] = json.loads(session.fills_json or "[]")
-    equity_hist: List[dict] = json.loads(session.equity_json or "[]")
+    fills, equity_hist = _restore_book(engine, session, meta, live)
     broker_errors: List[dict] = []
     peak_equity = float(meta.get("peak_equity") or session.equity or session.initial_capital)
     halted = bool(meta.get("halted"))
@@ -751,96 +920,6 @@ def step_paper_session(
 
     if live:
         get_broker(_broker_id(meta))
-        if meta.get("pending_order"):
-            try:
-                pending_result = _reconcile_pending(meta)
-            except StepLeaseLost:
-                db.rollback()
-                raise
-            except BrokerError as e:
-                if lease and not holds_step_lease(db, session, lease):
-                    raise StepLeaseLost("Step lease lost; no writes applied") from e
-                release_session_step(db, session, lease)
-                raise BrokerError(sanitize_broker_message(str(e))) from e
-            pending = meta.get("pending_order") or {}
-            ref_idx = latest_completed_index(signals_df, timeframe)
-            if ref_idx is None:
-                ref_idx = min(max(session.bar_index, 0), len(signals_df) - 1)
-            ref_row = signals_df.iloc[ref_idx]
-            if pending_result:
-                _settle_fill_delta(
-                    engine,
-                    pending,
-                    pending_result,
-                    date=ref_row["date"],
-                    fills=fills,
-                    close=float(ref_row["close"]),
-                )
-                meta["pending_order"] = pending
-            still_open = (
-                pending_result is None
-                or (
-                    not pending_result.is_terminal()
-                    and not pending_result.is_filled()
-                )
-            )
-            if still_open:
-                _persist_step_outcome(
-                    db,
-                    session,
-                    lease,
-                    engine=engine,
-                    fills=fills,
-                    equity_hist=equity_hist,
-                    meta=meta,
-                    bar_index=session.bar_index,
-                    status="active",
-                    close=float(ref_row["close"]),
-                    broker_errors=broker_errors,
-                )
-                out = session_to_dict(session, total_bars=len(signals_df))
-                out["waiting_for_fill"] = True
-                out["pending_order"] = {
-                    "order_id": (pending_result.order_id if pending_result else pending.get("order_id")),
-                    "status": (pending_result.status if pending_result else pending.get("status")),
-                    "filled_quantity": (
-                        pending_result.filled_quantity if pending_result else pending.get("filled_quantity")
-                    ),
-                }
-                return out
-            filled_now = int(pending_result.filled_quantity or 0) if pending_result else 0
-            status_now = (pending_result.status or "").lower() if pending_result else ""
-            meta["pending_order"] = None
-            meta["last_order"] = {
-                "order_id": pending_result.order_id if pending_result else pending.get("order_id"),
-                "status": status_now,
-                "filled_quantity": filled_now,
-                "average_price": pending_result.average_price if pending_result else None,
-                "tag": pending.get("tag"),
-            }
-            rejected = status_now == "rejected" or (status_now == "cancelled" and filled_now <= 0)
-            if rejected:
-                broker_errors.append(pending_result.to_dict() if pending_result else pending)
-            # Settled pending order is this step's outcome. Do not submit another order
-            # until the fill, position, and status are in one fenced write.
-            _persist_step_outcome(
-                db,
-                session,
-                lease,
-                engine=engine,
-                fills=fills,
-                equity_hist=equity_hist,
-                meta=meta,
-                bar_index=max(session.bar_index, completed),
-                status="stopped" if rejected else "active",
-                close=float(ref_row["close"]),
-                broker_errors=broker_errors,
-            )
-            out = session_to_dict(session, total_bars=len(signals_df))
-            if broker_errors:
-                out["broker_errors"] = broker_errors
-            return out
-
         if session.status != "stopped":
             live_idx = latest_completed_index(signals_df, timeframe)
             if live_idx is None:
@@ -888,11 +967,9 @@ def step_paper_session(
         start = session.bar_index
         end = min(len(signals_df), start + max(1, bars))
         if start >= len(signals_df):
-            if exhaust_completes:
-                values = {"status": "completed"}
-                if lease:
-                    values["step_lease"] = None
-                commit_owned_session(db, session, lease, values)
+            commit_owned_session(db, session, lease, {
+                "status": "completed" if exhaust_completes else "active", "step_lease": None,
+            })
             out = session_to_dict(session, total_bars=len(signals_df))
             out["waiting_for_bar"] = False if exhaust_completes else True
             return out
@@ -988,6 +1065,7 @@ def step_paper_session(
                         meta=meta,
                         symbol=symbol,
                         side=intended_side,
+                        action=traded,
                         quantity=intended_qty,
                         session=session,
                         db=db,
@@ -1007,7 +1085,6 @@ def step_paper_session(
                         result,
                         date=date,
                         fills=fills,
-                        close=close,
                     )
                     meta["pending_order"] = pending
                     if status_now in ("rejected",) or (
@@ -1096,7 +1173,8 @@ def step_paper_session(
                         }
                     )
                     traded = None
-                    session.status = "stopped"
+                    if not meta.get("pending_order"):
+                        session.status = "stopped"
                     break
 
         eq = engine._calculate_equity(close)
@@ -1113,10 +1191,8 @@ def step_paper_session(
             "low": low,
         }
         equity_hist.append(point)
-        if traded:
+        if traded and not live:
             fill = {**point, "action": traded, "position": _serialize_position(engine.position)}
-            if broker_fill:
-                fill["broker"] = broker_fill
             fills.append(fill)
         if live:
             last_acted = key
@@ -1214,6 +1290,7 @@ def session_to_dict(session: PaperSession, total_bars: Optional[int] = None) -> 
                 "order_id": pending.get("order_id"),
                 "status": pending.get("status"),
                 "side": pending.get("side"),
+                "filled_quantity": pending.get("filled_quantity"),
             }
             if pending
             else None

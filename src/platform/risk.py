@@ -51,7 +51,7 @@ class RiskConfig:
 
         vol_input = value
         if mode == "percent_equity":
-            pos = max(0.01, min(1.0, value / 100.0 if value > 1 else value))
+            pos = max(0.0, min(1.0, max_leverage, value / 100.0 if value > 1 else value))
             target_vol = 0.20
         elif mode == "volatility_target":
             # Keep the raw Spec input for the sizer; helper normalizes once.

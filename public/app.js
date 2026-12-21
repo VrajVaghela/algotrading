@@ -450,6 +450,7 @@ if (uploadBtn) {
         if (!csvUpload.files.length) return;
         const fd = new FormData();
         fd.append('file', csvUpload.files[0]);
+        if ($('csvTimeframe').value) fd.append('timeframe', $('csvTimeframe').value);
         setLoading(true);
         try {
             const headers = {};
@@ -504,8 +505,76 @@ if (backtestForm) {
     });
 }
 
-/* Paper */
+/* Paper / live broker */
+function syncPaperExecModeUI() {
+    const live = ($('paperExecMode')?.value || 'paper') === 'live';
+    $('paperConfirmLiveWrap')?.classList.toggle('hidden', !live);
+    $('paperLiveWarning')?.classList.toggle('hidden', !live);
+    if (!live && $('paperConfirmLive')) $('paperConfirmLive').checked = false;
+    const source = $('paperDataSource');
+    if (live && source) {
+        source.dataset.paperSource ??= source.value;
+        source.value = 'live';
+        [...source.options].forEach((opt) => {
+            opt.disabled = opt.value === 'csv';
+        });
+    } else if (source) {
+        [...source.options].forEach((opt) => { opt.disabled = false; });
+        if (source.dataset.paperSource) source.value = source.dataset.paperSource;
+        delete source.dataset.paperSource;
+    }
+}
+
+function renderBrokerStatus(payload) {
+    const dot = $('brokerStatusDot');
+    const text = $('brokerStatusText');
+    if (!dot || !text) return;
+    const liveOn = !!payload.live_enabled;
+    const ready = (payload.brokers || []).filter(b => b.ready);
+    const selected = payload.selected_broker;
+    let stateName = 'paper';
+    let label = 'Execution: Paper (default). Live routing disabled on server.';
+    if (liveOn && !payload.durable_storage) {
+        stateName = 'warn';
+        label = 'Live routing blocked: durable PostgreSQL storage required.';
+    } else if (liveOn && ready.length) {
+        stateName = 'live-ready';
+        label = `Broker configured: ${selected || ready.map(b => b.id).join('/')}. Live orders require authorization and confirmation.`;
+    } else if (liveOn) {
+        stateName = 'warn';
+        label = 'BROKER_LIVE_ENABLED is on, but no broker credentials are configured.';
+    } else if (ready.length) {
+        stateName = 'creds';
+        label = `Credentials present (${ready.map(b => b.id).join(', ')}); set BROKER_LIVE_ENABLED=1 to allow live.`;
+    }
+    dot.dataset.state = stateName;
+    text.textContent = label;
+}
+
+async function refreshBrokerStatus() {
+    try {
+        const data = await api('/api/broker/status');
+        renderBrokerStatus(data);
+        return data;
+    } catch (e) {
+        const dot = $('brokerStatusDot');
+        const text = $('brokerStatusText');
+        if (dot) dot.dataset.state = 'error';
+        if (text) text.textContent = `Broker status unavailable: ${e.message}`;
+        return null;
+    }
+}
+
+$('paperExecMode')?.addEventListener('change', syncPaperExecModeUI);
+syncPaperExecModeUI();
+refreshBrokerStatus();
+
+document.querySelector('[data-view="paper"]')?.addEventListener('click', () => {
+    refreshBrokerStatus();
+});
+
 function renderPaper(session) {
+    const stoppedPending = session.status === 'stopped' && !!session.pending_order;
     showMetrics($('paperMetrics'), {
         total_return_pct: session.return_pct,
         final_value: session.equity,
@@ -513,13 +582,18 @@ function renderPaper(session) {
     $('paperLog').textContent = JSON.stringify({
         id: session.id,
         status: session.status,
+        execution_mode: session.execution_mode,
+        broker: session.broker,
         bar_index: session.bar_index,
-        total_bars: session.total_bars,
+        total_bars: session.total_bars ?? session.market_data?.bars ?? session.market_data?.bars_at_start,
         position: session.position,
         market_data: session.market_data,
         waiting_for_bar: session.waiting_for_bar,
-        execution_mode: session.execution_mode,
-        broker: session.broker,
+        pending_order: session.pending_order,
+        reconciliation_error: session.reconciliation_error,
+        warning: stoppedPending
+            ? 'Trading stopped. The broker order may still fill. Reconcile order to update the ledger.'
+            : undefined,
         broker_errors: session.broker_errors,
         broker_rejection: (session.broker_errors && session.broker_errors.length)
             ? 'Broker rejected or failed a live order. Session is ' + session.status + '.'
@@ -528,7 +602,7 @@ function renderPaper(session) {
     $('paperFills').innerHTML = (session.fills || []).slice().reverse().slice(0, 40).map(f => `
         <tr>
             <td>${escapeHtml(f.date || '')}</td>
-            <td>${escapeHtml(f.action || '')}</td>
+            <td>${escapeHtml(f.action || '')}${f.broker?.order_id ? ` · ${escapeHtml(f.broker.order_id)}` : ''}</td>
             <td>${f.close != null ? Number(f.close).toFixed(2) : ''}</td>
             <td>${f.equity != null ? Number(f.equity).toFixed(2) : ''}</td>
         </tr>
@@ -552,7 +626,8 @@ function renderPaper(session) {
     $('paperStepBtn').disabled = !active;
     $('paperStep10Btn').disabled = !active;
     $('paperRunBtn').disabled = !active;
-    $('paperStopBtn').disabled = !active;
+    $('paperStopBtn').textContent = stoppedPending ? 'Reconcile order' : 'Stop';
+    $('paperStopBtn').disabled = !active && !stoppedPending;
 }
 
 $('paperStartBtn').addEventListener('click', async () => {
@@ -562,6 +637,12 @@ $('paperStartBtn').addEventListener('click', async () => {
     }
     if (!state.currentSpec) {
         alert('Compile or select a strategy Spec first');
+        return;
+    }
+    const executionMode = $('paperExecMode')?.value || 'paper';
+    const confirmLive = !!$('paperConfirmLive')?.checked;
+    if (executionMode === 'live' && !confirmLive) {
+        alert('Check “I understand real orders will be placed” to start a live session.');
         return;
     }
     try {
@@ -575,15 +656,20 @@ $('paperStartBtn').addEventListener('click', async () => {
             body: JSON.stringify({
                 spec: applyRiskToSpec(state.currentSpec),
                 initial_capital: 100000,
-                data_source: $('paperDataSource')?.value || 'csv',
+                execution_mode: executionMode,
+                confirm_live: confirmLive === true,
+                broker: $('paperBroker')?.value || 'auto',
+                data_source: executionMode === 'live' ? 'live' : ($('paperDataSource')?.value || 'csv'),
                 symbol: ($('paperSymbol')?.value || 'RELIANCE').trim(),
                 provider: $('paperProvider')?.value || 'auto',
-                timeframe: '1d',
+                timeframe: executionMode === 'live' || $('paperDataSource')?.value === 'live'
+                    ? state.currentSpec.universe?.timeframe || '1d' : undefined,
                 lookback: 180,
             }),
         });
         state.paperSessionId = data.session.id;
         renderPaper(data.session);
+        refreshBrokerStatus();
     } catch (e) {
         alert(e.message);
     } finally {

@@ -160,11 +160,15 @@ def submit_and_reconcile(
 
     if placed.order_id:
         try:
-            return reconcile_order(broker=broker or placed.broker, order_id=placed.order_id)
+            confirmed = reconcile_order(broker=broker or placed.broker, order_id=placed.order_id)
+            if str(confirmed.order_id) != str(placed.order_id):
+                raise BrokerError("Broker returned a different order ID")
+            return confirmed
         except BrokerError:
             # Ack without a fill yet — return placed/open, caller must not invent a fill.
-            placed.status = placed.status or "open"
-            placed.filled_quantity = placed.filled_quantity or 0
+            placed.status = "open"
+            placed.filled_quantity = 0
+            placed.average_price = None
             return placed
 
     if tag:
