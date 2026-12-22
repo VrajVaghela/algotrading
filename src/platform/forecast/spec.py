@@ -5,6 +5,7 @@ import pandas as pd
 
 from ..data.panel import validate_symbols
 from ..sizing import normalize_timeframe
+from ..strategies.spreads import validate_params
 from .combine import combination_settings
 from .rules import _rate
 from .scaling import rule_config
@@ -15,6 +16,11 @@ def basket_rule(spec):
     if rules[0]["type"] == "xs_linear_mr":
         return rules[0]
     return None
+
+
+def spread_rule(spec):
+    rule = spec["forecast"]["rules"][0]
+    return rule if rule["type"] == "pair_spread" else None
 
 
 def validate_forecast(spec):
@@ -35,6 +41,15 @@ def validate_forecast(spec):
     config = spec["forecast"]
     combination_settings(config)
     for rule in config["rules"]:
+        if rule.get("type") == "pair_spread":
+            if (len(config["rules"]) != 1 or rule.keys() - {"type", "params", "id"}
+                    or config.get("fdm","auto") not in ("auto",1)
+                    or config.get("weights_method","equal") != "equal" or "vol_span" in config):
+                raise ValueError("Spread units cannot be mixed or rescaled")
+            if spec["entry"] or spec["exit"] or not spec["constraints"].get("allow_short"):
+                raise ValueError("Spreads require simulated borrow and no individual filters")
+            validate_params(rule.get("params", {}), len(names))
+            continue
         if rule.get("type") == "xs_linear_mr":
             if len(config["rules"]) != 1 or rule.keys() - {"type", "params", "id"}:
                 raise ValueError("Basket dollar weights cannot be mixed or rescaled")

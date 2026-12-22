@@ -245,6 +245,9 @@ class {name}Strategy(DSLStrategy):
 
 def humanize_spec(spec: Dict[str, Any]) -> str:
     if "forecast" in spec:
+        if spec["forecast"]["rules"][0]["type"] == "pair_spread":
+            method = spec["forecast"]["rules"][0].get("params", {}).get("method", "ols")
+            return f"Daily {method} spread. Joint legs, simulated borrow, {fill_timing(spec)} only."
         if spec["forecast"]["rules"][0]["type"] == "xs_linear_mr":
             return f"Daily neutral basket. Common gross budget, simulated borrow, {fill_timing(spec)} only."
         rules = ", ".join(r["type"] for r in spec["forecast"]["rules"])

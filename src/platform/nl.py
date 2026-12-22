@@ -51,6 +51,22 @@ def compile_nl_rules(text: str) -> Tuple[Dict[str, Any], List[str], str]:
 
     lower = t.lower()
     symbols = _detect_symbols(t)
+    if re.search(r"\b(pairs?|triplet|kalman|johansen)\b", lower):
+        from .library import get_builtin
+
+        ordered = re.findall(r"\b(?:" + "|".join(symbols) + r")\b", t.upper())
+        if len(ordered) not in (2,3) or ("triplet" in lower and len(ordered) != 3):
+            raise ValueError("Name two or three recognized symbols, response first")
+        if "raw" in lower:
+            raise ValueError("Raw Kalman is a diagnostic only")
+        method = next((m for m in ("kalman","johansen","ratio") if m in lower), "ols")
+        transform = "log" if re.search(r"\blog\b",lower) else "ratio" if "ratio" in lower else "price"
+        spec = get_builtin("builtin_pair_kalman")["spec"]
+        spec["name"] = f"{method.upper()} {transform} spread · " + " / ".join(ordered)
+        spec["universe"]["symbols"] = ordered
+        spec["forecast"]["rules"][0]["params"].update(method=method, transform=transform)
+        warnings.append("Verify leg order. Uses 60 prior sessions, simulated borrow and next-open fills.")
+        return validate_spec(spec), warnings, humanize_spec(spec)
     if re.search(r"\bmean[- ]reversion\b|\bz[- ]?score\b", lower) and not re.search(r"\brsi\b",lower):
         from .library import get_builtin
 

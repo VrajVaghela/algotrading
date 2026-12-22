@@ -147,6 +147,15 @@ def builtin_strategies() -> List[Dict[str, Any]]:
                     "constraints":{"allow_short":basket},
                     "forecast":{"rules":[{"type":kind,"params":params}]}},
         })
+    catalog.append({
+        "id":"builtin_pair_kalman", "name":"Kalman pair · INFY / TCS",
+        "tags":["forecast","pairs","india"],
+        "description":"Trade the pre-update innovation using a normalized hedge. Simulated borrow only.",
+        "spec":{"version":2, "name":"Kalman pair · INFY / TCS",
+                "universe":{"symbols":["INFY","TCS"],"timeframe":"1d"},
+                "constraints":{"allow_short":True},
+                "forecast":{"rules":[{"type":"pair_spread","params":{"method":"kalman","window":60}}]}},
+    })
     for item in catalog:
         item["spec"]["execution"] = {"fill": "next_open"}
         item["spec"] = validate_spec(item["spec"])

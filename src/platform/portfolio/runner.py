@@ -8,7 +8,7 @@ from .. import limits
 from ..dsl_strategy import _compute_indicators, predicate_values
 from ..forecast.combine import combine
 from ..forecast.engine import round_block, sizing_capital, target_position, trade_delta
-from ..forecast.spec import basket_rule
+from ..forecast.spec import basket_rule, spread_rule
 from ..forecast.vol import ewma_vol
 from ..risk import RiskConfig
 from ..web import json_safe
@@ -17,6 +17,7 @@ from .checks import check_target
 from .grouped import NeutralBasket
 from .idm import idm
 from .spec import PortfolioSpec
+from .spread import Spread
 from .weights import check_portfolio_work, fit_schedule, subsystem_returns
 
 
@@ -98,10 +99,12 @@ class PortfolioReplay:
         self.filters = {}
         rule = basket_rule(self.spec)
         self.group = NeutralBasket(panel, config, rule) if rule else None
+        if spread := spread_rule(self.spec):
+            self.group = Spread(panel, config, spread)
         if self.group:
             self.fits = [
                 {
-                    "source": "neutral_basket",
+                    "source": self.group.source,
                     "as_of": ts,
                     "warnings": [],
                     "symbols": self.names,
@@ -338,7 +341,7 @@ def run_portfolio(panel, config):
         warnings.append("Weekday calendar only; supply known exchange holidays for shortened weeks")
     latest = next((point for point in reversed(history) if point["review"]), history[-1])
     if replay.group:
-        warnings.append("Neutral basket: common gross budget, simulated borrow; no per-leg volatility target")
+        warnings.append(replay.group.warning)
         checks = {s: {"warnings": []} for s in panel.symbols}
     else:
         checks = {s: check_target(d, config) for s, d in latest["detail"].items()}

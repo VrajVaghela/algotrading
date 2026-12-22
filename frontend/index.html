@@ -101,6 +101,7 @@
                                 <option value="builtin_zscore_mr">Linear · long only</option>
                                 <option value="builtin_bollinger_mr">Bollinger bands · long only</option>
                                 <option value="builtin_xs_linear_mr">Neutral basket · simulated borrow</option>
+                                <option value="builtin_pair_kalman">Kalman pair · simulated borrow</option>
                             </select>
                         </label>
                         <button type="button" class="btn-secondary" id="loadReversion">Use template</button>
@@ -401,6 +402,14 @@
                     <p role="status" id="pairStatus"></p>
                     <div class="table-wrap" id="pairTable"></div>
                     <p class="muted" id="pairNotes"></p>
+                    <h3>Simulate a spread</h3>
+                    <p class="muted">Save the symbols and fitting method, never the full-sample hedge. ADF / CADF uses rolling OLS. Raw Kalman is diagnostic only. Simulated borrow, no live orders.</p>
+                    <div class="row-actions">
+                        <label>Prior bars (Kalman: warm-up)<input id="spreadWindow" type="number" min="30" max="500" value="60"></label>
+                        <label class="check"><input type="checkbox" id="spreadRatio"> Use Y/X instead of OLS</label>
+                        <button type="button" class="btn-secondary" id="saveSpread">Save privately to Library &amp; load Studio</button>
+                    </div>
+                    <p role="status" id="spreadStatus"></p>
                     <div id="hedgePlot" hidden>
                         <label>History<select id="hedgeSeries"></select></label>
                         <canvas id="hedgeChart"></canvas>
