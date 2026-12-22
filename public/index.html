@@ -165,6 +165,27 @@
                         <button type="button" class="btn-ghost" id="trialHistoryBtn">Private trials</button>
                     </div>
                     <pre class="spec-box" id="trialHistory" hidden></pre>
+                    <h2>Robustness</h2>
+                    <p class="muted">Test the current Spec on development data. Simulation results measure uncertainty, not a pass or fail.</p>
+                    <div class="row-actions">
+                        <label>Seed<input id="robustSeed" type="number" value="42" min="0"></label>
+                        <label>Draws<input id="robustDraws" type="number" value="50" min="1" max="500"></label>
+                        <label>Block days<input id="robustBlock" type="number" value="5" min="1"></label>
+                    </div>
+                    <div class="row-actions">
+                        <label><input id="priceNull" type="checkbox"> Resample prices</label>
+                        <label><input id="entryNull" type="checkbox"> Randomize entries</label>
+                        <button type="button" class="btn-secondary" id="significanceBtn">Test significance</button>
+                    </div>
+                    <p class="muted">Use the grid and objective above. Fit on the first 80% of development bars, then preview unit directions.</p>
+                    <div class="row-actions">
+                        <label>Selection<select id="gridSelection">
+                            <option value="smooth">Best local mean</option>
+                            <option value="best">Best cell</option>
+                        </select></label>
+                        <label><input id="gridEnsemble" type="checkbox"> Average neighbors’ forecasts</label>
+                        <button type="button" class="btn-secondary" id="sensitivityBtn">Map sensitivity</button>
+                    </div>
                     <label>Watchlist symbols (comma-separated)
                         <input type="text" id="watchSymbols" value="BANKNIFTY,NIFTY,FINNIFTY">
                     </label>
@@ -183,6 +204,16 @@
                     <pre class="spec-box" id="researchOut">Research output…</pre>
                 </div>
                 <div class="panel">
+                    <section id="robustResults" hidden>
+                        <h2>Robustness results</h2>
+                        <p role="status" id="robustStatus"></p>
+                        <div class="table-wrap" id="robustTable"></div>
+                        <p class="muted" id="robustNotes"></p>
+                        <div id="directionPreview" hidden>
+                            <h3>Unit direction · −1 short to +1 long</h3>
+                            <canvas id="robustCurve"></canvas>
+                        </div>
+                    </section>
                     <h2>Ranked results</h2>
                     <p class="muted" role="status" id="wfStatus"></p>
                     <div id="wfResults" hidden>

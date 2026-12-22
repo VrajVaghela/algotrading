@@ -12,7 +12,8 @@ from ..dsl import validate_spec
 from ..marketdata.base import MarketDataError
 from ..research.objectives import score
 from ..research.robustness import (add_trial, canonical, digest, lock_dataset, restore,
-                                   trial_summary)
+                                   sensitivity_grid, trial_summary)
+from ..research.significance import significance
 from ..research.walkforward import evaluate, run_folds
 from ..risk import merge_risk_into_spec
 from ..web import auth_required, json_error, optional_auth, rate_limited
@@ -106,6 +107,59 @@ def walk_forward_v2():
         return jsonify(success=True, **result)
     except (ValueError, KeyError, TypeError, MarketDataError) as exc:
         return json_error(exc)
+
+
+def _robustness(kind):
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return json_error("Expected a JSON object")
+    try:
+        spec, df, execution, lock = research_inputs(data)
+        objective = data.get("objective", "net_sr") if kind == "sensitivity" else "net_sr"
+
+        def record(row):
+            if lock:
+                add_trial(g.db, g.user.id, lock.family_hash, lock.dataset_id, kind, objective, row)
+
+        if kind == "significance":
+            keys = ("draws", "seed", "block_length", "nulls", "annual_rate", "financing")
+            options = {key: data[key] for key in keys if key in data}
+            result = significance(df, spec, **options, **execution)
+            record({"params": options, "objective_value": result["gaussian"]["annual_sr"]})
+        else:
+            try:
+                result = sensitivity_grid(
+                    df, spec, data.get("param_grid"), train_bars=data.get("train_bars"),
+                    selection=data.get("selection", "best"), ensemble=data.get("ensemble", False),
+                    objective=objective, penalty=float(data.get("penalty", 1)), record=record, **execution)
+            finally:
+                if lock:
+                    g.db.commit()
+        limits.remaining()
+        result["holdout"] = lock_info(lock) if lock else None
+        if lock:
+            g.db.flush()
+            result.update(trial_summary(g.db, g.user.id, lock.family_hash))
+            result["run_id"] = save_research(kind, spec, data, result)
+        return jsonify(success=True, **result)
+    except (ValueError, TypeError, KeyError, OverflowError, MarketDataError) as exc:
+        return json_error(exc)
+
+
+@research_bp.post("/significance")
+@optional_auth
+@rate_limited
+@limits.bounded
+def api_significance():
+    return _robustness("significance")
+
+
+@research_bp.post("/sensitivity")
+@optional_auth
+@rate_limited
+@limits.bounded
+def api_sensitivity():
+    return _robustness("sensitivity")
 
 
 @research_bp.get("/trials")

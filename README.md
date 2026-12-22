@@ -149,6 +149,14 @@ Revealing its holdout uses the one blind test. A prior full-history backtest
 or explicit audited rerun marks the sample contaminated. See the
 [partition, objective and trial rules](docs/superpowers/specs/2026-12-22-walk-forward.md).
 
+**Research → Robustness** tests the current Spec on development data. `POST
+/api/research/significance` reports a one-sided daily test and seeded moving-block
+intervals, with optional `prices` and `entries` simulations. `POST
+/api/research/sensitivity` fits one or two parameter axes and displays either a
+selected rule or an equal-weight preview of neighboring rule directions. Neither
+endpoint consumes the reserved holdout. See [null assumptions and selection
+rules](docs/superpowers/specs/2026-12-22-robustness.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.

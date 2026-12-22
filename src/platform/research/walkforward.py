@@ -24,7 +24,8 @@ def fold_ranges(n, train, folds, mode, *, legacy=False):
 
 
 def evaluate(frame, spec, *, warmup=0, initial_capital=100000., commission=.001,
-             slippage=.0005, half_spread=None, cadence_meta=None, request_timeframe=None, liquidate=True):
+             slippage=.0005, half_spread=None, cadence_meta=None, request_timeframe=None,
+             liquidate=True, strategy=None):
     if not math.isfinite(initial_capital) or initial_capital <= 0 or not 0 <= commission < 1:
         raise ValueError("Invalid capital or commission")
     risk = RiskConfig.from_spec(spec)
@@ -34,7 +35,7 @@ def evaluate(frame, spec, *, warmup=0, initial_capital=100000., commission=.001,
         raise ValueError("Invalid spread or slippage")
     risk.bind_frame_cadence(frame, spec=spec, meta=cadence_meta, request_timeframe=request_timeframe)
     limits.remaining()
-    return run_backtest(frame, DSLStrategy(spec), risk=risk, initial_capital=initial_capital,
+    return run_backtest(frame, strategy or DSLStrategy(spec), risk=risk, initial_capital=initial_capital,
                         commission=commission, slippage=slippage, warmup=warmup, liquidate=liquidate)
 
 

@@ -996,6 +996,87 @@ $('trialHistoryBtn')?.addEventListener('click', async () => {
     }
 });
 
+function renderSignificance(data) {
+    const { n, annual_sr, z, p, years } = data.gaussian;
+    const prob = v => Number.isFinite(v) ? v.toPrecision(3) : '—';
+    const rows = [
+        ['Daily observations', n], ['Annual Sharpe', reportNumber(annual_sr)],
+        ['Gaussian z · one-sided p', `${reportNumber(z)} · ${prob(p)}`],
+        ['Rough years at this Sharpe', reportNumber(years)],
+    ];
+    for (const [name, test] of Object.entries(data.simulations)) {
+        const label = `${name} · ${test.valid} valid, ${test.failed} failed`;
+        if (name === 'bootstrap') {
+            rows.push([`${label} · 95% SR interval`, test.ci95?.map(v => reportNumber(v)).join(' to ') ?? '—'],
+                ['Bootstrap probability SR ≤ 0', prob(test.probability_nonpositive)]);
+        } else {
+            rows.push([`${label} · p`, prob(test.p)]);
+        }
+    }
+    for (const [name, row] of Object.entries(data.shrinkage)) {
+        rows.push([`${name.replaceAll('_', ' ')} × ${row.factor}`, reportNumber(row.annual_sr)]);
+    }
+    $('robustTable').innerHTML = `<table><tbody>${rows.map(([label, v]) =>
+        `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(v)}</td></tr>`).join('')}</tbody></table>`;
+}
+
+function renderSensitivity(data) {
+    const x = data.axes.at(-1), y = data.axes.length === 2 ? data.axes[0] : null;
+    const headers = x.values.map(v => `<th>${escapeHtml(v)}</th>`).join('');
+    const body = data.matrix.map((row, i) => `<tr><th>${escapeHtml(y?.values[i] ?? data.objective)}</th>` +
+        row.map((v, j) => {
+            const selected = data.selected[0] === i && data.selected[1] === j;
+            const color = v > 0 ? 'gain' : v < 0 ? 'loss' : '';
+            return `<td class="${color}">${selected ? '✓ ' : ''}${reportNumber(v)}</td>`;
+        }).join('') + '</tr>').join('');
+    $('robustTable').innerHTML = `<table class="heatmap"><thead><tr>
+        <th>${escapeHtml(y ? `${y.key} / ${x.key}` : x.key)}</th>${headers}</tr></thead><tbody>${body}</tbody></table>`;
+    $('robustStatus').textContent += ` ${data.train_bars} training bars · plateau ${reportNumber(data.plateau)} (${data.label}) · ${data.members.length} forecast member(s) · ${data.errors.length} failed cells.`;
+    $('directionPreview').hidden = false;
+    state.directionChart = lineChart($('robustCurve'), data.forecast.map(p => p.date),
+        data.forecast.map(p => p.forecast), state.directionChart);
+}
+
+async function runRobustness(kind) {
+    $('robustResults').hidden = false;
+    $('directionPreview').hidden = true;
+    $('robustTable').innerHTML = '';
+    $('robustStatus').textContent = 'Analyzing development data…';
+    $('robustNotes').textContent = '';
+    try {
+        if (!state.currentSpec) throw new Error('Compile a Spec in Strategy Studio first.');
+        setLoading(true);
+        const body = { spec: applyRiskToSpec(state.currentSpec) };
+        if (kind === 'significance') {
+            body.draws = Number($('robustDraws').value);
+            body.seed = Number($('robustSeed').value);
+            body.block_length = Number($('robustBlock').value);
+            body.nulls = ['bootstrap'];
+            if ($('priceNull').checked) body.nulls.push('prices');
+            if ($('entryNull').checked) body.nulls.push('entries');
+        } else {
+            try { body.param_grid = JSON.parse($('optGrid').value); } catch { throw new Error('Invalid param grid JSON'); }
+            body.selection = $('gridSelection').value;
+            body.objective = $('wfObjective').value;
+            body.ensemble = $('gridEnsemble').checked;
+        }
+        const data = await api(`/api/research/${kind}`, {method:'POST', body:JSON.stringify(body)});
+        $('robustStatus').textContent = data.holdout
+            ? `${data.trial_count} family trials · holdout ${data.holdout.state}, excluded.`
+            : 'Anonymous · no locked holdout.';
+        $('robustNotes').textContent = [...data.assumptions, ...(data.warnings || [])].join(' ');
+        if (kind === 'significance') renderSignificance(data);
+        else renderSensitivity(data);
+    } catch (e) {
+        $('robustStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+}
+
+$('significanceBtn')?.addEventListener('click', () => runRobustness('significance'));
+$('sensitivityBtn')?.addEventListener('click', () => runRobustness('sensitivity'));
+
 $('compareBtn')?.addEventListener('click', async () => {
     try {
         setLoading(true);
