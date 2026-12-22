@@ -67,6 +67,22 @@
                         <option value="same_close" disabled>Same close (legacy replay)</option>
                     </select>
                     <p id="fillWarning" class="warnings" hidden>Same-close replay is biased. Do not use it as evidence of readiness for live trading.</p>
+                    <label for="costPreset">Simulated transaction costs</label>
+                    <select id="costPreset" disabled>
+                        <option value="">Standard commission</option>
+                        <option value="india_cnc">India delivery (CNC)</option>
+                        <option value="india_mis">India intraday (MIS)</option>
+                    </select>
+                    <div id="costPreview" hidden>
+                        <p class="warnings">Unverified Zerodha NSE estimates replace commission. MIS models fees only, not automatic square-off. Simulation only.</p>
+                        <div class="risk-grid">
+                            <label>Buy ₹ <input id="costBuy" type="number" min="0.01" step="0.01" value="100"></label>
+                            <label>Sell ₹ <input id="costSell" type="number" min="0.01" step="0.01" value="110"></label>
+                            <label>Shares <input id="costQty" type="number" min="1" value="100"></label>
+                        </div>
+                        <button type="button" class="btn-secondary" id="previewFees">Estimate round trip</button>
+                        <p class="muted" role="status" id="costResult"></p>
+                    </div>
                     <div class="row-actions">
                         <button type="button" class="btn-primary" id="compileBtn">Compile to Spec</button>
                         <button type="button" class="btn-secondary" id="studioBacktestBtn" disabled>Backtest Spec</button>

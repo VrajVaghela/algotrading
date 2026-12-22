@@ -204,6 +204,10 @@ function setSpec(spec, meta = {}) {
     $('fillTiming').disabled = !spec;
     $('fillTiming').value = spec?.execution?.fill ?? (!spec || spec.version === 2 ? 'next_open' : 'same_close');
     $('fillWarning').hidden = $('fillTiming').value !== 'same_close';
+    $('costPreset').disabled = !spec || $('fillTiming').value === 'same_close';
+    $('costPreset').value = spec?.execution?.cost_preset || '';
+    $('costPreview').hidden = !$('costPreset').value;
+    $('costResult').textContent = '';
     $('fillSummary').textContent = '';
     $('specPreview').textContent = JSON.stringify(spec, null, 2);
     $('specExplanation').textContent = meta.explanation || '';
@@ -302,7 +306,45 @@ $('fillTiming').addEventListener('change', () => {
     spec.execution = { ...spec.execution, fill };
     $('specPreview').textContent = JSON.stringify(spec, null, 2);
     $('fillWarning').hidden = true;
+    $('costPreset').disabled = false;
     $('fillSummary').textContent = '';
+});
+
+$('costPreset').addEventListener('change', () => {
+    const spec = state.currentSpec;
+    if (!spec || $('costPreset').disabled) return;
+    const preset = $('costPreset').value;
+    spec.execution ??= {};
+    if (preset) spec.execution.cost_preset = preset;
+    else delete spec.execution.cost_preset;
+    $('costPreview').hidden = !preset;
+    $('costResult').textContent = '';
+    $('specPreview').textContent = JSON.stringify(spec, null, 2);
+    $('fillSummary').textContent = '';
+});
+
+$('previewFees').addEventListener('click', async () => {
+    const product = $('costPreset').value;
+    const spec = state.currentSpec;
+    const result = $('costResult');
+    result.textContent = 'Estimating…';
+    try {
+        const data = await api('/api/research/cost-estimate', {
+            method: 'POST',
+            body: JSON.stringify({
+                product, buy: Number($('costBuy').value), sell: Number($('costSell').value),
+                qty: Number($('costQty').value),
+                half_spread: spec.sizing?.half_spread ?? spec.constraints?.half_spread ?? 0,
+            }),
+        });
+        if (spec !== state.currentSpec || product !== $('costPreset').value) return;
+        const detail = data.costs.detail;
+        result.textContent = `₹${detail.cash.toFixed(2)} total (${detail.bps.toFixed(2)} bps) · ` +
+            Object.entries(detail.breakdown).map(([key, amount]) =>
+                `${key.replace('_', ' ')} ₹${amount.toFixed(2)}`).join(' · ');
+    } catch (error) {
+        if (spec === state.currentSpec && product === $('costPreset').value) result.textContent = error.message;
+    }
 });
 
 function showFillSummary(data) {

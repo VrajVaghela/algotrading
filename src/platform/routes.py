@@ -487,15 +487,18 @@ def api_backtest_dsl():
         return jsonify({"success": False, "error": str(e)}), 400
     if data.get("half_spread") is not None:
         risk.half_spread = float(data.get("half_spread") or 0.0)
-    result = run_backtest(
-        df,
-        strategy,
-        initial_capital=initial_capital,
-        commission=commission,
-        slippage=slippage,
-        half_spread=risk.half_spread,
-        risk=risk,
-    )
+    try:
+        result = run_backtest(
+            df,
+            strategy,
+            initial_capital=initial_capital,
+            commission=commission,
+            slippage=slippage,
+            half_spread=risk.half_spread,
+            risk=risk,
+        )
+    except ValueError as e:
+        return json_error(e)
     metrics = calculate_metrics(result)
     payload = serialize_backtest_result(result, metrics, initial_capital)
 
@@ -505,6 +508,7 @@ def api_backtest_dsl():
             strategy_id=data.get("strategy_id"),
             strategy_name=strategy.name,
             params_json=json.dumps({"spec": spec, "market_data": market_meta,
+                                    "cost_schedule": result.strategy_params.get("cost_schedule"),
                                     "fill": payload["fill"], "warnings": payload["warnings"]}),
             metrics_json=json.dumps(payload.get("metrics") or {}),
             summary_json=json.dumps(payload.get("summary") or {}),
@@ -872,8 +876,12 @@ def api_sizing_preview():
 def api_cost_estimate():
     """Round-trip cost and optional annual drag from turnover (Chan/Carver)."""
     data = request.json or {}
+    if not isinstance(data, dict):
+        return json_error("Expected a JSON object")
     try:
         est = estimate_costs(
+            product=data.get("product"), buy=data.get("buy"), sell=data.get("sell"), qty=data.get("qty"),
+            expected_order_blocks=data.get("expected_order_blocks", 1), daily_icv=data.get("daily_icv"),
             commission=float(data.get("commission", 0.001)),
             slippage=float(data.get("slippage", 0.0005)),
             half_spread=float(data.get("half_spread", 0.0)),
@@ -882,6 +890,7 @@ def api_cost_estimate():
         )
         return jsonify({
             "success": True,
+            "warnings": est.detail.get("warnings", []),
             "costs": {
                 "round_trip_fraction": est.round_trip_fraction,
                 "round_trip_bps": est.round_trip_bps,

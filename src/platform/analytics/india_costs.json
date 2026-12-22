@@ -1,0 +1,34 @@
+{
+  "version": "zerodha-nse-equity-2026-12-22-v1",
+  "broker": "Zerodha",
+  "exchange": "NSE",
+  "source": "https://zerodha.com/charges/",
+  "effective_date": "2026-12-22",
+  "verification": "research assumption; public rate card, not contract-note verified",
+  "live_eligible": false,
+  "units": "INR; rates as fractions of traded notional; DP inclusive of GST",
+  "rounding": "round each cumulative order component half up to INR 0.01",
+  "exchange_rate": 0.0000307,
+  "sebi_rate": 0.000001,
+  "gst_rate": 0.18,
+  "products": {
+    "india_cnc": {
+      "product": "CNC",
+      "brokerage_rate": 0,
+      "brokerage_cap": 0,
+      "stt_buy": 0.001,
+      "stt_sell": 0.001,
+      "stamp_buy": 0.00015,
+      "dp_per_sell_day": 15.34
+    },
+    "india_mis": {
+      "product": "MIS",
+      "brokerage_rate": 0.0003,
+      "brokerage_cap": 20,
+      "stt_buy": 0,
+      "stt_sell": 0.00025,
+      "stamp_buy": 0.00003,
+      "dp_per_sell_day": 0
+    }
+  }
+}

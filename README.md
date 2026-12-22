@@ -111,6 +111,18 @@ Shorts require `constraints.allow_short: true` and a short entry rule. They mode
 simulated borrow only, never delivery or live orders. ADX now uses mutually exclusive
 directional moves and consistent Wilder smoothing. See the [execution contract](docs/superpowers/specs/2026-12-22-causal-dsl-fills.md).
 
+### India fee estimates
+
+Choose India delivery or intraday in Studio, or set `execution.cost_preset` to
+`india_cnc` or `india_mis` on a next-bar Spec. This replaces proportional commission
+in backtests and paper replay. Slippage and half-spread are still paid once per fill.
+These are dated research assumptions, not verified broker statements or live products.
+
+`POST /api/research/cost-estimate` with
+`{"product":"india_cnc","buy":100,"sell":110,"qty":100,"daily_icv":50,"expected_order_blocks":1}`
+returns itemized INR per block, basis points and risk-normalized cost. Omit `product`
+for the existing proportional model. See the [fee assumptions](docs/superpowers/specs/2026-12-22-india-costs.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.

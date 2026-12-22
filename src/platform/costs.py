@@ -7,7 +7,10 @@ Optional half-spread models paying mid→touch on each side.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Dict, Optional
+
+from .analytics.costs_india import round_trip_cost
 
 
 @dataclass
@@ -64,7 +67,17 @@ def estimate_costs(
     half_spread: float = 0.0,
     turnover_per_year: Optional[float] = None,
     notional: Optional[float] = None,
+    product: Optional[str] = None,
+    buy=None, sell=None, qty=None, expected_order_blocks=1, daily_icv=None,
 ) -> CostEstimate:
+    if product is not None:
+        if turnover_per_year is not None and (not math.isfinite(turnover_per_year) or turnover_per_year < 0):
+            raise ValueError("Expected finite nonnegative turnover")
+        detail = round_trip_cost(buy, sell, qty, product, slippage=slippage, half_spread=half_spread,
+                                 expected_order_blocks=expected_order_blocks, daily_icv=daily_icv)
+        rt = detail["bps"] / 10000
+        drag = rt * turnover_per_year if turnover_per_year is not None else None
+        return CostEstimate(rt, detail["bps"], drag, detail)
     rt = round_trip_cost_fraction(commission, slippage, half_spread)
     drag = None
     if turnover_per_year is not None:

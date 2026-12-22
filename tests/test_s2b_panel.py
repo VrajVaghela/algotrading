@@ -174,6 +174,7 @@ class API(unittest.TestCase):
             self.assertIn('id="watchProvider"', page.text)
             self.assertIn('id="watchNotice"', page.text)
             self.assertIn('id="fillTiming"', page.text)
+            self.assertIn('id="costPreset"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -201,12 +202,24 @@ class API(unittest.TestCase):
             assert.equal($('fillTiming').value, 'next_open');
             setSpec({version:1});
             assert.equal($('fillWarning').hidden, false);
+            assert.equal($('costPreset').disabled, true);
             assert.equal(state.currentSpec.execution, undefined);
             $('fillTiming').value = 'next_close';
             $('fillTiming').change();
             assert.equal($('fillWarning').hidden, true);
             showFillSummary({fill:'next_close', fills:[], pending_intent:{action:'BUY'}});
             assert.match($('fillSummary').textContent, /Pending: BUY/);
+            assert.equal($('costPreset').disabled, false);
+            $('costPreset').value = 'india_mis';
+            $('costPreset').change();
+            assert.equal($('costPreview').hidden, false);
+            result = {success:true, costs:{detail:{cash:23, bps:15, breakdown:{stt:3}}}};
+            await $('previewFees').click();
+            assert.equal(sent.product, 'india_mis');
+            assert.match($('costResult').textContent, /₹23.00 total/);
+            result = {success:false, error:'Invalid shares'};
+            await $('previewFees').click();
+            assert.equal($('costResult').textContent, 'Invalid shares');
             state.watchlistId = 1;
             $('watchProvider').value = 'csv';
             result = {success:true, warnings:['Shared replay'], results:[
@@ -216,6 +229,7 @@ class API(unittest.TestCase):
             await $('runWatchBtn').click();
             assert.equal(sent.source, 'csv');
             assert.equal(sent.spec.execution.fill, 'next_close');
+            assert.equal(sent.spec.execution.cost_preset, 'india_mis');
             assert.match($('researchTable').innerHTML, /INFY · csv/);
             assert.match($('researchTable').innerHTML, /3\\.00/);
             assert.match($('researchTable').innerHTML, /TCS · csv: &lt;unavailable&gt;/);

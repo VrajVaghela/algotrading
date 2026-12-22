@@ -7,6 +7,8 @@ import re
 from copy import deepcopy
 from typing import Any, Dict, List
 
+from .analytics.costs_india import PRESETS
+
 ALLOWED_INDICATORS = {
     "sma",
     "ema",
@@ -115,12 +117,20 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
     allowed = ("next_open", "next_close", "same_close") if spec["version"] == 1 else ("next_open", "next_close")
     if fill_timing(spec) not in allowed:
         errors.append("Unsupported execution.fill for this version")
+    preset = spec.get("execution", {}).get("cost_preset")
+    if preset is not None:
+        if preset not in PRESETS:
+            errors.append("Unknown execution.cost_preset")
+        if fill_timing(spec) == "same_close":
+            errors.append("Select next_open or next_close before applying an India fee scenario")
     for field in ("constraints", "entry", "exit", "sizing"):
         if not isinstance(spec[field], dict):
             raise DSLValidationError([f"{field} must be an object"])
     if not isinstance(spec["constraints"].get("allow_short", False), bool):
         errors.append("constraints.allow_short must be a boolean")
     if spec["constraints"].get("allow_short") and spec["entry"].get("short"):
+        if preset == "india_cnc":
+            errors.append("CNC fees cannot be used for short positions")
         execution = spec.setdefault("execution", {})
         if any(str(product).upper() != "SIMULATED_BORROW" for product in (
             spec.get("product", "SIMULATED_BORROW"), execution.get("product", "SIMULATED_BORROW")
