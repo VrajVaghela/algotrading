@@ -94,15 +94,33 @@ def lock_dataset(db, owner, spec, df):
     return lock
 
 
+def _owner_reserved_cutoff(db, owner, saved):
+    """Any owner lock can reserve bars, even when the caller omits a spec."""
+    rows = {bar["date"]: (i, bar) for i, bar in enumerate(saved["bars"])}
+    cutoff = len(rows)
+    for lock in db.query(ResearchHoldout).filter_by(user_id=owner).yield_per(10):
+        limits.remaining()
+        for bar in json.loads(lock.snapshot_json)["bars"][lock.cutoff:]:
+            if bar["date"] in rows:
+                i, candidate = rows[bar["date"]]
+                if candidate == bar:
+                    cutoff = min(cutoff, i)
+                    break
+    return cutoff
+
+
 def development(db, user, df, specs):
     """Apply an existing lock to matching backtests, charts and legacy searches."""
     if not user:
         return df, None
     dataset, saved = snapshot(df)
-    families = [family_hash(spec) for spec in specs]
-    lock = db.query(ResearchHoldout).filter_by(user_id=user.id, dataset_id=dataset).filter(
-        ResearchHoldout.family_hash.in_(families)).first()
-    cutoff = lock.cutoff if lock else _first_reserved_bar(db, user.id, families, saved)
+    families = [family_hash(spec) for spec in specs if spec]
+    if families:
+        lock = db.query(ResearchHoldout).filter_by(user_id=user.id, dataset_id=dataset).filter(
+            ResearchHoldout.family_hash.in_(families)).first()
+        cutoff = lock.cutoff if lock else _first_reserved_bar(db, user.id, families, saved)
+    else:
+        cutoff = _owner_reserved_cutoff(db, user.id, saved)
     if not cutoff:
         raise limits.InsufficientData("All requested bars are reserved for a holdout")
     if cutoff < len(df):

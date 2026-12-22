@@ -451,9 +451,9 @@ def api_marketdata_ohlcv():
     )
 
 
-def _development_frame(df, market_meta, spec):
+def _development_frame(df, market_meta, spec=None):
     full_size = len(df)
-    df, dataset = development(g.db, g.user, df, [spec])
+    df, dataset = development(g.db, g.user, df, [spec] if spec else [])
     if dataset:
         market_meta.update(dataset_id=dataset, development_only=len(df) < full_size)
     if len(df) < full_size:
@@ -890,8 +890,7 @@ def api_sizing_preview():
                         resolved = _resolve_spec(g.db, data, g.user)
                     except ValueError:
                         resolved = None
-                if resolved:
-                    df = _development_frame(df, market_meta, resolved)
+                df = _development_frame(df, market_meta, resolved)
             confirmed = last_tradable_row(df)
             if confirmed is None and (price is None or needs_atr):
                 raise ValueError("No confirmed close available for sizing")

@@ -209,6 +209,12 @@ class ResearchAPI(unittest.TestCase):
             self.assertEqual(preview.json["market_data"]["bars"], 402)
             self.assertAlmostEqual(preview.json["sizing"]["price"], float(frame.close.iat[401]))
             self.assertNotAlmostEqual(preview.json["sizing"]["price"], float(frame.close.iat[-1]))
+            bare = self.client.post("/api/research/sizing-preview", headers=auth,
+                                    json={"source": "csv", "mode": "percent_equity"})
+            self.assertEqual(bare.status_code, 200, bare.text)
+            self.assertEqual(bare.json["market_data"]["bars"], 402)
+            self.assertAlmostEqual(bare.json["sizing"]["price"], float(frame.close.iat[401]))
+            self.assertNotAlmostEqual(bare.json["sizing"]["price"], float(frame.close.iat[-1]))
 
     def test_fold_end_skips_quarantined_last_bar(self):
         df = market(300)
