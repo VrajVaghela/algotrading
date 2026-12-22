@@ -7,7 +7,7 @@ from flask import Blueprint, g, jsonify, request
 from werkzeug.exceptions import NotFound, Unauthorized
 
 from .. import limits
-from ..data.panel import validate_symbols
+from ..data.panel import load_panel, validate_symbols
 from ..db import ResearchHoldout, ResearchTrial, StrategyRecord, Watchlist
 from ..dsl import validate_spec
 from ..marketdata.base import MarketDataError
@@ -30,6 +30,7 @@ from ..stats.cointegration import pair_report
 from ..web import auth_required, json_error, optional_auth, rate_limited
 from .analytics_routes import save_research
 from .forecast_routes import daily_panel
+from .portfolio_routes import _prefix_cutoff
 
 research_bp = Blueprint("research", __name__, url_prefix="/research")
 
@@ -204,14 +205,35 @@ def lab_inputs(data, count):
         raise ValueError(f"Expected {count} distinct instrument(s)")
     selectors = {"timeframe": universe.get("timeframe", "1d"), **data}
     panel = daily_panel(selectors, names, 1)
-    if spec and g.user:
+    if g.user:
+        frames, ends = {}, []
         for name in names:
             frame = panel.frame(name)
-            allowed, dataset = development(g.db, g.user, frame, [spec])
-            if len(allowed) != len(frame):
-                raise ValueError("Reduce the date range to exclude reserved holdout observations")
-            add_trial(g.db, g.user.id, family_hash(spec), dataset, "pair_lab", "diagnostic",
-                      {"params": {"symbol": name}}, exposed=True)
+            allowed, dataset = development(g.db, g.user, frame, [spec] if spec else [])
+            if len(allowed) == len(frame):
+                cutoff = _prefix_cutoff(g.db, g.user, frame)
+                if cutoff < len(frame):
+                    allowed = frame.iloc[:cutoff].copy()
+            if spec:
+                if len(allowed) != len(frame):
+                    raise ValueError("Reduce the date range to exclude reserved holdout observations")
+                add_trial(g.db, g.user.id, family_hash(spec), dataset, "pair_lab", "diagnostic",
+                          {"params": {"symbol": name}}, exposed=True)
+            elif len(allowed) != len(frame):
+                ends.append(allowed.date.iat[-1])
+            frames[name] = allowed
+        if ends:
+            stop = min(ends)
+            frames = {
+                name: frame.loc[frame.date <= stop].reset_index(drop=True)
+                for name, frame in frames.items()
+            }
+            panel = load_panel(
+                names,
+                frames=frames,
+                lookback=max((len(frame) for frame in frames.values()), default=1),
+                timeframe="1d",
+            )
     return panel, spec
 
 

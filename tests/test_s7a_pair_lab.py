@@ -142,3 +142,119 @@ class PairAPI(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json["transform"], "levels")
             self.assertIn("variance_ratio", response.json["tests"][0])
+
+    def test_holdout_lock_keeps_pair_lab_off_reserved_bars(self):
+        with get_session() as db:
+            owner = {
+                "Authorization": "Bearer "
+                + create_token(register_user(db, "pair-holdout@example.com", "secret12"))
+            }
+        dates = pd.bdate_range(end="2025-05-16", periods=620)
+        levels = 200 + cointegrated_pair(len(dates), beta=1.2, theta=0.2, seed=9)
+        frames = {}
+        for i, name in enumerate("AB"):
+            close = levels[:, i]
+            frames[name] = pd.DataFrame(
+                {
+                    "date": dates,
+                    "open": close + 0.1,
+                    "close": close,
+                    "high": close + 1,
+                    "low": close - 1,
+                    "volume": 1000.0,
+                }
+            )
+        spec = {
+            "universe": {"symbols": ["A"], "timeframe": "1d"},
+            "forecast": {"rules": [{"type": "no_rule_long"}]},
+        }
+        common = {"source": "yahoo", "timeframe": "1d", "lookback": 620, "lag": 1}
+        pair = {**common, "symbols": ["A", "B"]}
+        single = {**common, "symbol": "A"}
+
+        def fetch(adapter, symbol, timeframe="1d", lookback=120, start=None, end=None, **_options):
+            frame = frames[symbol].copy()
+            if start is not None:
+                frame = frame.loc[frame.date >= pd.Timestamp(start)]
+            if end is not None:
+                frame = frame.loc[frame.date <= pd.Timestamp(end)]
+            return (frame.tail(lookback) if lookback else frame).reset_index(drop=True)
+
+        with patch("src.platform.marketdata.yahoo.YahooIndiaAdapter.fetch_ohlcv", fetch):
+            locked = self.client.post(
+                "/api/research/walk-forward-v2",
+                headers=owner,
+                json={**common, "symbol": "A", "spec": spec, "train_bars": 252, "folds": 3},
+            )
+            self.assertEqual(locked.status_code, 200, locked.text)
+            self.assertEqual(locked.json["holdout"]["cutoff"], 496)
+            self.assertEqual(locked.json["holdout"]["first_date"][:10], "2024-11-26")
+
+            blocked = self.client.post(
+                "/api/research/cointegration", headers=owner, json={**pair, "spec": spec}
+            )
+            self.assertEqual(blocked.status_code, 400, blocked.json.get("error"))
+            self.assertIn("holdout", blocked.json["error"].lower())
+            blocked_adf = self.client.post(
+                "/api/research/stationarity", headers=owner, json={**single, "spec": spec}
+            )
+            self.assertEqual(blocked_adf.status_code, 400, blocked_adf.json.get("error"))
+            self.assertIn("holdout", blocked_adf.json["error"].lower())
+
+            cropped = self.client.post("/api/research/cointegration", headers=owner, json=pair)
+            self.assertEqual(cropped.status_code, 200, cropped.text)
+            self.assertEqual(cropped.json["sample"]["end"], "2024-11-25")
+            self.assertLessEqual(cropped.json["sample"]["bars"], 496)
+            cropped_adf = self.client.post("/api/research/stationarity", headers=owner, json=single)
+            self.assertEqual(cropped_adf.status_code, 200, cropped_adf.text)
+            self.assertEqual(cropped_adf.json["sample"]["end"], "2024-11-25")
+            cadf = cropped.json["tests"][0]["statistic"]
+
+            development = self.client.post(
+                "/api/research/cointegration",
+                headers=owner,
+                json={**pair, "end": "2024-11-25"},
+            )
+            self.assertEqual(development.status_code, 200, development.text)
+            self.assertEqual(development.json["sample"]["end"], "2024-11-25")
+            self.assertEqual(development.json["tests"][0]["statistic"], cadf)
+
+            other = self.client.post(
+                "/api/research/cointegration", headers=self.other, json=pair
+            )
+            self.assertEqual(other.status_code, 200, other.text)
+            self.assertEqual(other.json["sample"]["end"], "2025-05-16")
+
+            mild = {name: frame.copy() for name, frame in frames.items()}
+            holdout = mild["A"].date >= "2024-11-26"
+            mild["A"].loc[holdout, "close"] += 0.01
+            frames = mild
+            still_blocked = self.client.post(
+                "/api/research/cointegration", headers=owner, json={**pair, "spec": spec}
+            )
+            self.assertEqual(still_blocked.status_code, 400, still_blocked.json.get("error"))
+            self.assertIn("holdout", still_blocked.json["error"].lower())
+            mild_crop = self.client.post("/api/research/cointegration", headers=owner, json=pair)
+            self.assertEqual(mild_crop.status_code, 200, mild_crop.text)
+            self.assertEqual(mild_crop.json["sample"]["end"], "2024-11-25")
+            self.assertEqual(mild_crop.json["tests"][0]["statistic"], cadf)
+            mild_adf = self.client.post("/api/research/stationarity", headers=owner, json=single)
+            self.assertEqual(mild_adf.status_code, 200, mild_adf.text)
+            self.assertEqual(mild_adf.json["sample"]["end"], "2024-11-25")
+
+            shocked = {name: frame.copy() for name, frame in frames.items()}
+            shocked["A"].loc[shocked["A"].date >= "2024-11-26", ["open", "high", "low", "close"]] *= 4
+            frames = shocked
+            shock_blocked = self.client.post(
+                "/api/research/cointegration", headers=owner, json={**pair, "spec": spec}
+            )
+            self.assertEqual(shock_blocked.status_code, 400, shock_blocked.json.get("error"))
+            self.assertIn("holdout", shock_blocked.json["error"].lower())
+            shock_crop = self.client.post("/api/research/cointegration", headers=owner, json=pair)
+            self.assertEqual(shock_crop.status_code, 200, shock_crop.text)
+            self.assertEqual(shock_crop.json["sample"]["end"], "2024-11-25")
+            self.assertEqual(shock_crop.json["tests"][0]["statistic"], cadf)
+            shock_adf = self.client.post(
+                "/api/research/stationarity", headers=owner, json={**single, "spec": spec}
+            )
+            self.assertEqual(shock_adf.status_code, 400, shock_adf.json.get("error"))
