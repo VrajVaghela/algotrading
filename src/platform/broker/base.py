@@ -7,6 +7,8 @@ from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Optional
 
+from ..marketdata.symbols import is_index
+
 _TOKENISH = re.compile(
     r"(?i)(bearer\s+\S+|token\s+\S+|jwt[=:\s]\S+|api[_-]?key[=:\s]\S+|password[=:\s]\S+)"
 )
@@ -42,6 +44,10 @@ class OrderRequest:
     exchange: Optional[str] = None
     tag: Optional[str] = None
     price: Optional[float] = None
+
+    def __post_init__(self):
+        if is_index(self.symbol):
+            raise BrokerError("Index symbols are for market data only.")
 
     def normalized_side(self) -> str:
         side = (self.side or "").strip().upper()

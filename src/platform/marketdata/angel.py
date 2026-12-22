@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta
 from typing import Dict, Optional
 
 import pandas as pd
 
 from .angel_instrument import resolve_angel_instrument
-from .base import MarketDataAdapter, MarketDataError, normalize_ohlcv
-from .symbols import split_exchange_symbol
+from .. import limits
+from .base import MarketDataAdapter, MarketDataError
+from .history import broker_history, read
 
 _INTERVAL_MAP = {
     "1m": "ONE_MINUTE",
@@ -95,13 +95,11 @@ class AngelIndiaAdapter(MarketDataAdapter):
                 "X-MACAddress": "00:00:00:00:00:00",
                 "X-PrivateKey": self.api_key,
             },
-            timeout=30,
+            timeout=min(10, limits.remaining()),
         )
         payload = resp.json() if resp.content else {}
         if resp.status_code >= 400 or not payload.get("status"):
-            raise MarketDataError(
-                f"Angel login failed: {payload.get('message') or resp.text[:200]}"
-            )
+            raise limits.ProviderUnavailable("Angel login failed")
         data = payload.get("data") or {}
         self.jwt_token = data.get("jwtToken") or ""
         self.feed_token = data.get("feedToken") or self.feed_token
@@ -127,12 +125,13 @@ class AngelIndiaAdapter(MarketDataAdapter):
             import requests
         except ImportError as e:  # pragma: no cover
             raise MarketDataError("requests is required for the Angel adapter") from e
-        resp = requests.post(
+        headers = self._headers()
+        resp = read("angel", lambda timeout: requests.post(
             f"{self.BASE}/rest/secure/angelbroking/order/v1/searchScrip",
-            headers=self._headers(),
+            headers=headers,
             json={"exchange": exchange, "searchscrip": name},
-            timeout=30,
-        )
+            timeout=timeout,
+        ))
         payload = resp.json() if resp.content else {}
         return (payload.get("data") or []) if payload.get("status") else []
 
@@ -145,6 +144,7 @@ class AngelIndiaAdapter(MarketDataAdapter):
         )
         return exchange, token
 
+    @limits.bounded
     def fetch_ohlcv(
         self,
         symbol: str,
@@ -158,60 +158,37 @@ class AngelIndiaAdapter(MarketDataAdapter):
         if not interval:
             raise MarketDataError(f"Unsupported timeframe for Angel: {timeframe}")
 
-        exchange, token = self._resolve_token(symbol)
-        end_dt = pd.to_datetime(end) if end else datetime.now()
-        if start:
-            start_dt = pd.to_datetime(start)
-        elif interval == "ONE_DAY":
-            start_dt = end_dt - timedelta(days=max(lookback * 2, lookback + 5))
-        else:
-            start_dt = end_dt - timedelta(days=7)
-
         try:
             import requests
         except ImportError as e:  # pragma: no cover
             raise MarketDataError("requests is required for the Angel adapter") from e
 
-        resp = requests.post(
-            f"{self.BASE}/rest/secure/angelbroking/historical/v1/getCandleData",
-            headers=self._headers(),
-            json={
-                "exchange": exchange,
-                "symboltoken": token,
-                "interval": interval,
-                "fromdate": start_dt.strftime("%Y-%m-%d %H:%M"),
-                "todate": end_dt.strftime("%Y-%m-%d %H:%M"),
-            },
-            timeout=30,
-        )
-        payload = resp.json() if resp.content else {}
-        if resp.status_code >= 400 or not payload.get("status"):
-            raise MarketDataError(
-                f"Angel candle fetch failed: {payload.get('message') or resp.text[:200]}"
-            )
-        candles = payload.get("data") or []
-        if not candles:
-            raise MarketDataError(f"No Angel candles for {symbol}")
+        instrument = None
 
-        rows = [
-            {
-                "date": c[0],
-                "open": c[1],
-                "high": c[2],
-                "low": c[3],
-                "close": c[4],
-                "volume": c[5] if len(c) > 5 else 0,
-            }
-            for c in candles
-        ]
-        out = normalize_ohlcv(pd.DataFrame(rows), symbol=symbol)
-        if lookback and lookback > 0 and len(out) > lookback and not start:
-            out = out.iloc[-lookback:].reset_index(drop=True)
-        return out
+        def fetch(left, right):
+            nonlocal instrument
+            if instrument is None:
+                instrument = self._resolve_token(symbol)
+            exchange, token = instrument
+            headers = self._headers()
+            resp = read("angel", lambda timeout: requests.post(
+                f"{self.BASE}/rest/secure/angelbroking/historical/v1/getCandleData",
+                headers=headers,
+                json={"exchange": exchange, "symboltoken": token, "interval": interval,
+                      "fromdate": left.strftime("%Y-%m-%d %H:%M"),
+                      "todate": right.strftime("%Y-%m-%d %H:%M")},
+                timeout=timeout,
+            ))
+            payload = resp.json()
+            if not payload.get("status"):
+                raise limits.ProviderUnavailable("Angel candle fetch failed")
+            return payload.get("data")
+
+        return broker_history(self.name, symbol, timeframe.lower(), lookback, start, end, fetch)
 
     def health(self) -> dict:
         try:
             self._ensure_session()
             return {"provider": self.name, "ok": True, "supports_live": True}
-        except MarketDataError as e:
+        except (MarketDataError, limits.ProviderUnavailable) as e:
             return {"provider": self.name, "ok": False, "error": str(e), "supports_live": True}

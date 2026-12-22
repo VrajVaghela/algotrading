@@ -8,6 +8,7 @@ import pandas as pd
 
 from ..backtest_engine import run_backtest
 from ..performance import calculate_metrics
+from . import limits
 from .dsl import validate_spec
 from .dsl_strategy import DSLStrategy
 from .library import get_builtin
@@ -15,6 +16,7 @@ from .risk import RiskConfig
 from .sizing import CadenceError
 
 
+@limits.bounded
 def compare_strategies(
     df: pd.DataFrame,
     items: List[Dict[str, Any]],
@@ -27,8 +29,10 @@ def compare_strategies(
     """
     items: list of {name?, spec?} or {builtin_id?} 
     """
+    limits.check_work(len(df), len(items))
     rows = []
     for i, item in enumerate(items):
+        limits.remaining()
         label = item.get("name") or item.get("builtin_id") or f"Strategy {i+1}"
         try:
             if item.get("builtin_id"):

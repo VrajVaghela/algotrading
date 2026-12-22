@@ -6,7 +6,7 @@ from typing import Optional
 
 import pandas as pd
 
-from .base import MarketDataAdapter, MarketDataError, normalize_ohlcv
+from .base import MarketDataAdapter, MarketDataError, ist, normalize_ohlcv
 
 
 class CsvReplayAdapter(MarketDataAdapter):
@@ -38,12 +38,14 @@ class CsvReplayAdapter(MarketDataAdapter):
         out = normalize_ohlcv(df, symbol=symbol or None)
         if symbol and "symbol" in out.columns:
             filtered = out[out["symbol"].astype(str).str.upper() == symbol.upper()]
+            if filtered.empty and out.symbol.nunique() > 1:
+                raise MarketDataError(f"No CSV bars for {symbol}")
             if not filtered.empty:
                 out = filtered.reset_index(drop=True)
         if start:
-            out = out[out["date"] >= pd.to_datetime(start)]
+            out = out[out["date"] >= ist(start)]
         if end:
-            out = out[out["date"] <= pd.to_datetime(end)]
-        if lookback and lookback > 0 and len(out) > lookback and not start:
+            out = out[out["date"] <= ist(end, end=True)]
+        if lookback and lookback > 0 and len(out) > lookback:
             out = out.iloc[-lookback:].reset_index(drop=True)
         return out.reset_index(drop=True)

@@ -137,7 +137,10 @@ class Gate(unittest.TestCase):
         from src.platform.marketdata.service import load_market_frame
 
         self.feed.side_effect = load_market_frame
-        csv = bars().iloc[:2].to_csv(index=False).encode()
+        uploaded = bars().iloc[:2].copy()
+        # dayfirst CSV parse would turn 2026-01-02 into a Sunday holiday.
+        uploaded["date"] = pd.to_datetime(["2026-01-15 09:15", "2026-01-15 09:20"])
+        csv = uploaded.to_csv(index=False).encode()
         upload = self.client.post("/api/upload", headers=self.auth, data={
             "file": (BytesIO(csv), "bars.csv"), "timeframe": "5m"})
         self.assertEqual(upload.status_code, 200, upload.text)

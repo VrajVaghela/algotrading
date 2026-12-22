@@ -195,44 +195,48 @@ class BacktestEngine:
         signals_df = strategy.generate_signals(df.copy())
         
         # Iterate through each bar
+        last_mark = None
+        last_dd = 0.0
         for bar_i, (idx, row) in enumerate(signals_df.iterrows()):
             self._bar_iloc = bar_i
             date = row['date']
-            close = row['close']
+            observed = row['close']
             signal = row['signal']
-            
-            dd_pct = self.apply_bar_risk(date, close)
-            
-            # Process signals (skip new entries when halted)
-            if not self.halted:
-                if signal == Signal.BUY.value:
-                    if self.position is None:
-                        self._open_position(date, close, 'LONG')
-                    elif self.position.side == 'SHORT':
-                        self._close_position(date, close)
-                        self._open_position(date, close, 'LONG')
-                        
-                elif signal == Signal.SELL.value:
-                    if self.position is not None and self.position.side == 'LONG':
-                        self._close_position(date, close)
-                    elif self.position is None and self.allow_short:
-                        self._open_position(date, close, 'SHORT')
-            
-            # Record equity
+            tradable = True if 'tradable' not in row or pd.isna(row.get('tradable')) else bool(row['tradable'])
+            # Keep the observed print for audit. A quarantined bar must not
+            # mark, stop, or fill the ledger; the next clean bar can resume.
+            if tradable:
+                last_mark = observed
+                last_dd = self.apply_bar_risk(date, observed)
+                if not self.halted:
+                    if signal == Signal.BUY.value:
+                        if self.position is None:
+                            self._open_position(date, observed, 'LONG')
+                        elif self.position.side == 'SHORT':
+                            self._close_position(date, observed)
+                            self._open_position(date, observed, 'LONG')
+                    elif signal == Signal.SELL.value:
+                        if self.position is not None and self.position.side == 'LONG':
+                            self._close_position(date, observed)
+                        elif self.position is None and self.allow_short:
+                            self._open_position(date, observed, 'SHORT')
+            mark = last_mark if last_mark is not None else observed
+            equity = self._calculate_equity(mark) if last_mark is not None else self.cash
             self.equity_history.append({
                 'date': date,
-                'equity': self._calculate_equity(close),
+                'equity': equity,
                 'cash': self.cash,
-                'position_value': self._calculate_equity(close) - self.cash,
-                'close': close,
+                'position_value': equity - self.cash,
+                'close': observed,
                 'halted': self.halted,
-                'drawdown_pct': dd_pct,
+                'drawdown_pct': last_dd,
             })
         
-        # Close any remaining position at the end
+        # Close any remaining position at the last confirmed mark, never a suspect print.
         if self.position is not None:
             last_row = signals_df.iloc[-1]
-            self._close_position(last_row['date'], last_row['close'])
+            close_px = last_mark if last_mark is not None else last_row['close']
+            self._close_position(last_row['date'], close_px)
         
         # Create equity curve DataFrame
         equity_df = pd.DataFrame(self.equity_history)

@@ -664,7 +664,7 @@ $('paperStartBtn').addEventListener('click', async () => {
                 provider: $('paperProvider')?.value || 'auto',
                 timeframe: executionMode === 'live' || $('paperDataSource')?.value === 'live'
                     ? state.currentSpec.universe?.timeframe || '1d' : undefined,
-                lookback: 180,
+                lookback: executionMode === 'live' || $('paperDataSource')?.value === 'live' ? 180 : undefined,
             }),
         });
         state.paperSessionId = data.session.id;

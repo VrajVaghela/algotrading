@@ -6,10 +6,28 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
 
 import pandas as pd
+import numpy as np
 
 
 class MarketDataError(RuntimeError):
     """Raised when a provider cannot return usable market data."""
+
+
+IST = "Asia/Kolkata"
+
+
+def ist(value, *, end=False):
+    """Naive timestamps are exchange-local; date-only ends include that session."""
+    try:
+        ts = pd.Timestamp(value)
+        if pd.isna(ts) or not isinstance(value, (str, pd.Timestamp)):
+            raise ValueError
+        ts = ts.tz_localize(IST) if ts.tz is None else ts.tz_convert(IST)
+        if end and len(str(value)) == 10:
+            ts += pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
+        return ts
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise MarketDataError("Invalid market date") from exc
 
 
 def normalize_ohlcv(df: pd.DataFrame, *, symbol: Optional[str] = None) -> pd.DataFrame:
@@ -22,7 +40,7 @@ def normalize_ohlcv(df: pd.DataFrame, *, symbol: Optional[str] = None) -> pd.Dat
 
     out = df.copy()
     if isinstance(out.index, pd.DatetimeIndex):
-        out = out.reset_index()
+        out = out.rename_axis("date").reset_index()
 
     rename = {
         "Datetime": "date",
@@ -34,7 +52,8 @@ def normalize_ohlcv(df: pd.DataFrame, *, symbol: Optional[str] = None) -> pd.Dat
         "High": "high",
         "Low": "low",
         "Close": "close",
-        "Adj Close": "close",
+        "Stock Splits": "split",
+        "Dividends": "dividend",
         "Volume": "volume",
         "o": "open",
         "h": "high",
@@ -44,26 +63,36 @@ def normalize_ohlcv(df: pd.DataFrame, *, symbol: Optional[str] = None) -> pd.Dat
     }
     out = out.rename(columns={k: v for k, v in rename.items() if k in out.columns})
     out.columns = [str(c).strip().lower() for c in out.columns]
+    if not out.columns.is_unique:
+        raise MarketDataError("Ambiguous duplicate OHLCV columns")
 
     required = ["date", "open", "high", "low", "close"]
     missing = [c for c in required if c not in out.columns]
     if missing:
         raise MarketDataError(f"OHLCV missing columns: {missing}")
 
-    out["date"] = pd.to_datetime(out["date"], utc=False, errors="coerce")
-    out = out.dropna(subset=["date"]).sort_values("date").reset_index(drop=True)
-    for col in ("open", "high", "low", "close", "volume"):
+    if isinstance(out["date"].dtype, pd.DatetimeTZDtype):
+        out["date"] = out["date"].dt.tz_convert(IST)
+    elif pd.api.types.is_datetime64_dtype(out["date"]):
+        out["date"] = out["date"].dt.tz_localize(IST)
+    else:
+        out["date"] = out["date"].map(ist)
+    if out["date"].isna().any():
+        raise MarketDataError("Invalid candle timestamp")
+    for col in ("open", "high", "low", "close", "volume", "split", "dividend"):
         if col in out.columns:
-            out[col] = pd.to_numeric(out[col], errors="coerce")
-    out = out.dropna(subset=["open", "high", "low", "close"]).reset_index(drop=True)
+            out[col] = pd.to_numeric(out[col], errors="coerce").astype(float)
+            if col in ("split", "dividend") and np.isinf(out[col]).any():
+                raise MarketDataError("Invalid corporate action")
     if "volume" not in out.columns:
-        out["volume"] = 0
-    out["volume"] = out["volume"].fillna(0)
+        out["volume"] = float("nan")
     if symbol and "symbol" not in out.columns:
         out["symbol"] = symbol
-    if out.empty:
-        raise MarketDataError("OHLCV empty after normalization")
-    return out[["date", "open", "high", "low", "close", "volume"] + (["symbol"] if "symbol" in out.columns else [])]
+    columns = required + ["volume"] + [k for k in ("symbol", "split", "dividend") if k in out]
+    out = out[columns].drop_duplicates()
+    if out.duplicated(["date", "symbol"] if "symbol" in out else ["date"]).any():
+        raise MarketDataError("Provider returned conflicting duplicate bars")
+    return out.sort_values("date", kind="stable").reset_index(drop=True)
 
 
 class MarketDataAdapter(ABC):
@@ -84,9 +113,9 @@ class MarketDataAdapter(ABC):
     ) -> pd.DataFrame:
         """Return normalized OHLCV for an NSE/BSE symbol."""
 
-    def get_quote(self, symbol: str) -> Dict[str, Any]:
+    def get_quote(self, symbol: str, **options) -> Dict[str, Any]:
         """Best-effort last price quote. Default derives from latest bar."""
-        df = self.fetch_ohlcv(symbol, timeframe="1d", lookback=5)
+        df = self.fetch_ohlcv(symbol, timeframe="1d", lookback=5, **options)
         last = df.iloc[-1]
         return {
             "symbol": symbol,

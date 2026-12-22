@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from typing import Optional
+import math
 
+import numpy as np
 import pandas as pd
 
+from .. import limits
 from .base import MarketDataAdapter, MarketDataError, normalize_ohlcv
+from .history import read, window
 from .symbols import to_yahoo_ticker
 
 _TIMEFRAME_MAP = {
@@ -25,26 +29,29 @@ _TIMEFRAME_MAP = {
 
 
 def _lookback_to_period(timeframe: str, lookback: int) -> str:
-    tf = (timeframe or "1d").lower()
-    if tf in ("1m", "2m", "5m", "15m", "30m", "60m", "1h"):
-        # Yahoo limits intraday history; request a few days and trim.
-        days = max(1, min(7, (lookback // 78) + 1))
-        return f"{days}d"
-    if tf in ("1wk", "1w"):
-        months = max(1, min(24, (lookback // 4) + 1))
-        return f"{months}mo" if months < 12 else "2y"
-    # daily
-    if lookback <= 30:
-        return "1mo"
-    if lookback <= 90:
-        return "3mo"
-    if lookback <= 180:
-        return "6mo"
-    if lookback <= 365:
-        return "1y"
-    if lookback <= 750:
-        return "2y"
-    return "5y"
+    if timeframe.endswith("m"):
+        sessions = math.ceil(lookback / math.ceil(375 / int(timeframe[:-1])))
+        maximum = {"1m": 7, "60m": 729}.get(timeframe, 59)
+        return f"{min(maximum, 2 * sessions + 5)}d"
+    annual = {"1d": 240, "1wk": 50, "1mo": 12}[timeframe]
+    return next((f"{years}y" for years in (1, 2, 5, 10) if lookback <= years * annual), "max")
+
+
+def _select_basis(history, adjusted):
+    # yfinance auto_adjust normally returns one basis. If both columns
+    # survive, scale every OHLC leg together, never just swap the close.
+    out = history.copy()
+    if "Adj Close" in out:
+        adj = out.pop("Adj Close")
+        if adjusted:
+            if not all(c in out for c in ("Open", "High", "Low", "Close")):
+                raise MarketDataError("Incomplete Yahoo price basis")
+            ratio = pd.to_numeric(adj, errors="coerce") / pd.to_numeric(out.Close, errors="coerce")
+            if not (np.isfinite(ratio) & ratio.gt(0)).all():
+                raise MarketDataError("Incomplete Yahoo adjustment factors")
+            for col in ("Open", "High", "Low", "Close"):
+                out[col] = out[col] * ratio
+    return out
 
 
 class YahooIndiaAdapter(MarketDataAdapter):
@@ -58,6 +65,7 @@ class YahooIndiaAdapter(MarketDataAdapter):
     name = "yahoo"
     supports_live = True
 
+    @limits.bounded
     def fetch_ohlcv(
         self,
         symbol: str,
@@ -66,6 +74,7 @@ class YahooIndiaAdapter(MarketDataAdapter):
         lookback: int = 120,
         start: Optional[str] = None,
         end: Optional[str] = None,
+        adjusted: bool = True,
     ) -> pd.DataFrame:
         try:
             import yfinance as yf
@@ -80,22 +89,29 @@ class YahooIndiaAdapter(MarketDataAdapter):
         if not interval:
             raise MarketDataError(f"Unsupported timeframe for Yahoo: {timeframe}")
 
-        kwargs = {"interval": interval, "auto_adjust": False, "progress": False}
+        first, stop = window(interval, lookback, start, end)
+        kwargs = {"interval": interval, "auto_adjust": adjusted, "actions": True}
         if start or end:
-            kwargs["start"] = start
-            kwargs["end"] = end
+            kwargs["start"] = first
+            kwargs["end"] = stop + pd.Timedelta(seconds=1)  # Yahoo end is exclusive.
         else:
             kwargs["period"] = _lookback_to_period(interval, lookback)
 
         try:
-            hist = yf.Ticker(ticker).history(**kwargs)
+            hist = read("yahoo", lambda timeout: yf.Ticker(ticker).history(timeout=timeout, **kwargs))
         except Exception as e:  # pragma: no cover - network failures
-            raise MarketDataError(f"Yahoo fetch failed for {ticker}: {e}") from e
+            raise limits.ProviderUnavailable(f"Yahoo fetch failed for {ticker}") from e
 
         if hist is None or hist.empty:
-            raise MarketDataError(f"No Yahoo data for {ticker}")
+            raise limits.InsufficientData(f"No Yahoo data for {ticker}")
 
-        out = normalize_ohlcv(hist, symbol=symbol)
-        if lookback and lookback > 0 and len(out) > lookback and not start:
-            out = out.iloc[-lookback:].reset_index(drop=True)
-        return out
+        out = normalize_ohlcv(_select_basis(hist, adjusted), symbol=symbol)
+        if start:
+            out = out[out.date >= first]
+        out = out[out.date <= stop]
+        if out.empty:
+            raise limits.InsufficientData("No Yahoo bars in requested range")
+        return out.tail(lookback).reset_index(drop=True)
+
+    def get_quote(self, symbol):
+        return super().get_quote(symbol, adjusted=False)

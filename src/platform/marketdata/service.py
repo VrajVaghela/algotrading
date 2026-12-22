@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
 
 import pandas as pd
+import requests
 
-from .base import MarketDataError
+from .. import limits
+from .base import IST, MarketDataError, ist, normalize_ohlcv
 from .factory import choose_provider, get_adapter, list_providers
 
 
@@ -23,6 +25,19 @@ class MarketDataRequest:
     lookback: int = 180
     start: Optional[str] = None
     end: Optional[str] = None
+    adjusted: bool = True
+    full_csv: bool = False
+
+    def __post_init__(self):
+        self.lookback = limits.bounded_int(self.lookback, "lookback", limits.MAX_PANEL_BARS)
+        if self.source not in ("live", "auto", "csv", "replay", "historical", "yahoo", "kite", "angel"):
+            raise ValueError("Unknown market data source")
+        if not isinstance(self.adjusted, bool):
+            raise ValueError("adjusted must be true or false")
+        first = ist(self.start) if self.start is not None else None
+        last = ist(self.end, end=True) if self.end is not None else pd.Timestamp.now(tz=IST)
+        if first is not None and first > last:
+            raise ValueError("start must not be later than end")
 
     @classmethod
     def from_mapping(cls, data: Optional[dict], *, spec: Optional[dict] = None) -> "MarketDataRequest":
@@ -44,7 +59,12 @@ class MarketDataRequest:
         )
         source = (data.get("data_source") or data.get("source") or os.environ.get("MARKET_DATA_SOURCE") or "auto")
         provider = data.get("provider") or data.get("market_data_provider")
-        lookback = int(data.get("lookback") or os.environ.get("MARKET_DATA_LOOKBACK") or 180)
+        if provider and str(provider).lower() not in ("auto", "csv", "yahoo", "kite", "angel"):
+            raise ValueError("Unknown market data provider")
+        lookback = data.get("lookback", os.environ.get("MARKET_DATA_LOOKBACK") or 180)
+        adjusted = data.get("adjusted", True)
+        if isinstance(adjusted, str) and adjusted.lower() in ("true", "false"):
+            adjusted = adjusted.lower() == "true"
         return cls(
             source=str(source).lower(),
             provider=(str(provider).lower() if provider else None),
@@ -53,6 +73,8 @@ class MarketDataRequest:
             lookback=lookback,
             start=data.get("start"),
             end=data.get("end"),
+            adjusted=adjusted,
+            full_csv="lookback" not in data,
         )
 
     def to_meta(self) -> Dict[str, Any]:
@@ -77,58 +99,76 @@ def _is_live(req: MarketDataRequest) -> bool:
     return False
 
 
+@limits.bounded
 def load_market_frame(req: MarketDataRequest) -> tuple[pd.DataFrame, Dict[str, Any]]:
-    """
-    Load OHLCV for the request.
+    """Load one series and report the actual basis, coverage and as-of flags."""
+    from ..data.quality import flag_bars
 
-    Returns (dataframe, meta) where meta describes the resolved provider/source.
-    """
     live = _is_live(req)
-    if not live:
-        adapter = get_adapter("csv")
-        df = adapter.fetch_ohlcv(
-            req.symbol or "",
-            timeframe=req.timeframe,
-            lookback=0,  # keep full CSV history for replay/paper
-            start=req.start,
-            end=req.end,
-        )
-        dataset_timeframe = None
-        try:
-            from ...api_server import get_dataset_timeframe
-
-            dataset_timeframe = get_dataset_timeframe()
-        except Exception:
-            dataset_timeframe = None
-        meta = {
-            **req.to_meta(),
-            "resolved_source": "csv",
-            "resolved_provider": "csv",
-            "bars": len(df),
-            "dataset_timeframe": dataset_timeframe,
-        }
-        return df, meta
-
-    provider = choose_provider(req.provider if req.provider and req.provider != "csv" else "auto")
-    if provider == "csv":
-        # Live requested but only CSV available — fall forward to Yahoo free feed.
-        provider = "yahoo"
-    adapter = get_adapter(provider)
-    if not req.symbol:
+    if live and not req.symbol:
         raise MarketDataError("symbol is required for live market data")
-    df = adapter.fetch_ohlcv(
-        req.symbol,
-        timeframe=req.timeframe,
-        lookback=req.lookback,
-        start=req.start,
-        end=req.end,
-    )
+    provider = "csv"
+    if live:
+        provider = req.source if req.source in ("yahoo", "kite", "angel") else choose_provider(req.provider)
+        if provider == "csv":
+            provider = "yahoo"
+    adapter = get_adapter(provider)
+    count = req.lookback if live or not req.full_csv else 0
+    options = {"adjusted": req.adjusted} if provider == "yahoo" else {}
+    try:
+        df = adapter.fetch_ohlcv(req.symbol or "", timeframe=req.timeframe, lookback=count,
+                                 start=req.start, end=req.end, **options)
+    except requests.RequestException as exc:
+        raise limits.ProviderUnavailable(f"{provider} request failed") from exc
+    if df is None or df.empty:
+        raise limits.InsufficientData("No bars in the requested window")
+    df = normalize_ohlcv(df, symbol=req.symbol)
+    if count:
+        df = df.tail(count).reset_index(drop=True)
+    limits.bounded_int(len(df), "bars", limits.MAX_PANEL_BARS)
+    dataset_timeframe = None
+    if not live:
+        from ...api_server import get_dataset_timeframe
+        dataset_timeframe = get_dataset_timeframe()
+    tf = dataset_timeframe or req.timeframe
+    if live and tf == "1d" and df.date.dt.normalize().duplicated().any():
+        raise MarketDataError("Provider returned conflicting daily sessions")
+    df = flag_bars(df, symbol=req.symbol, timeframe=tf)
+    shortfall = max(count - len(df), 0)
+    warnings = ["History may be revised; current membership can introduce survivorship bias."]
+    adjusted = options.get("adjusted")
+    if adjusted is None:
+        warnings.append("Adjustment basis and action history are unknown.")
+    elif adjusted:
+        warnings.append("Adjusted research prices are not executable share prices.")
+    else:
+        warnings.append("Yahoo unadjusted mode does not guarantee pre-split originals.")
+    if shortfall:
+        warnings.append(f"History shortfall: {shortfall} requested bars unavailable.")
+    flags = sorted({flag for row in df["flags"] for flag in row})
+    if flags:
+        warnings.append("Observed quality flags: " + ", ".join(flags))
+    actions = []
+    for name in ("split", "dividend"):
+        if name in df:
+            for row in df.loc[df[name].fillna(0).ne(0), ["date", name]].itertuples(index=False):
+                actions.append({"date": row[0].isoformat(), name: float(row[1])})
+    first, last = df.date.iloc[0], df.date.iloc[-1]
+    vintage = pd.Timestamp.now(tz=IST)
     meta = {
         **req.to_meta(),
-        "resolved_source": "live",
+        "resolved_source": "live" if live else "csv",
         "resolved_provider": adapter.name,
         "bars": len(df),
         "supports_live": adapter.supports_live,
+        "dataset_timeframe": dataset_timeframe,
+        "basis": "unknown" if adjusted is None else ("adjusted" if adjusted else "unadjusted"),
+        "adjusted": adjusted,
+        "vintage": vintage.isoformat(), "as_of": last.isoformat(),
+        "actions": actions, "warnings": warnings,
+        "coverage": {"start": first.isoformat(), "end": last.isoformat(), "requested": count or None,
+                     "actual": len(df), "shortfall": shortfall, "sessions": df.date.dt.normalize().nunique(),
+                     "quarantined": int((~df.tradable).sum())},
     }
     return df, meta
 

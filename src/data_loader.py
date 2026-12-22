@@ -100,7 +100,8 @@ class DataLoader:
             'open_price': 'open', 'o': 'open',
             'high_price': 'high', 'h': 'high',
             'low_price': 'low', 'l': 'low',
-            'close_price': 'close', 'adj close': 'close', 'adj_close': 'close', 'c': 'close',
+            # Substituting Adj Close alone would mix two price bases.
+            'close_price': 'close', 'c': 'close',
             'vol': 'volume', 'v': 'volume',
             'ticker': 'symbol'
         }
