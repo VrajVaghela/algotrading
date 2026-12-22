@@ -245,6 +245,8 @@ class {name}Strategy(DSLStrategy):
 
 def humanize_spec(spec: Dict[str, Any]) -> str:
     if "forecast" in spec:
+        if spec["forecast"]["rules"][0]["type"] == "xs_linear_mr":
+            return f"Daily neutral basket. Common gross budget, simulated borrow, {fill_timing(spec)} only."
         rules = ", ".join(r["type"] for r in spec["forecast"]["rules"])
         return f"Daily forecasts: {rules}. Volatility targets, {fill_timing(spec)} simulation only."
     entry = (spec.get("entry") or {}).get("long") or (spec.get("entry") or {}).get("short") or "?"

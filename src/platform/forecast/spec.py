@@ -10,6 +10,13 @@ from .rules import _rate
 from .scaling import rule_config
 
 
+def basket_rule(spec):
+    rules = spec["forecast"]["rules"]
+    if rules[0]["type"] == "xs_linear_mr":
+        return rules[0]
+    return None
+
+
 def validate_forecast(spec):
     universe = spec["universe"]
     names = validate_symbols(universe.get("symbols")) if isinstance(universe, dict) else []
@@ -28,6 +35,22 @@ def validate_forecast(spec):
     config = spec["forecast"]
     combination_settings(config)
     for rule in config["rules"]:
+        if rule.get("type") == "xs_linear_mr":
+            if len(config["rules"]) != 1 or rule.keys() - {"type", "params", "id"}:
+                raise ValueError("Basket dollar weights cannot be mixed or rescaled")
+            if len(names) < 2 or not spec["constraints"].get("allow_short"):
+                raise ValueError("Neutral baskets require two or more symbols and simulated borrow")
+            if spec["entry"] or spec["exit"] or config.get("fdm","auto") not in ("auto",1):
+                raise ValueError("Individual filters and forecast multipliers would break neutrality")
+            params = rule.get("params", {})
+            if not isinstance(params, dict) or params.keys() - {"gross"}:
+                raise ValueError("Only gross is configurable for cross-sectional reversion")
+            gross = params.get("gross",.8)
+            if type(gross) not in (int,float) or not 0 < gross <= 1:
+                raise ValueError("Use a gross fraction in (0,1]")
+            if spec["execution"].setdefault("inertia",0) != 0:
+                raise ValueError("Basket targets cannot use per-leg inertia")
+            continue
         model, params, _ = rule_config(rule, config.get("vol_span", 36))
         if model.type == "breakout":
             model.period(params)

@@ -25,6 +25,24 @@ def round_block(value):
     return int(math.copysign(math.floor(abs(value)+.5), value))
 
 
+def basket_target(weights, prices, budget):
+    """One gross budget for both sides. Never volatility-scale individual legs."""
+    if (not _finite(budget) or budget < 0 or not weights or
+            any(not _finite(prices.get(s)) or prices[s] <= 0 for s in weights) or
+            not all(_finite(w) for w in weights.values()) or
+            abs(math.fsum(weights.values())) > 1e-9):
+        raise ValueError("Expected a neutral basket, positive prices and a finite gross budget")
+    gross = math.fsum(abs(w) for w in weights.values())
+    if gross and not math.isclose(gross,1.):
+        raise ValueError("Basket must be flat or have unit gross")
+    targets = {s:round_block(w*budget/prices[s]) for s,w in weights.items()}
+    residual = math.fsum(q*prices[s] for s,q in targets.items())
+    tolerance = max((prices[s] for s,w in weights.items() if w),default=0.)
+    accepted = not gross or (min(targets.values()) < 0 < max(targets.values())
+                             and abs(residual) <= tolerance+1e-9)
+    return {"accepted":accepted, "targets":targets, "residual":residual, "tolerance":tolerance}
+
+
 def trade_delta(target, position, inertia=.10):
     if not 0 <= inertia < 1:
         raise ValueError("Inertia must be a fraction in [0,1)")

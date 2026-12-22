@@ -132,6 +132,21 @@ def builtin_strategies() -> List[Dict[str, Any]]:
                             description="Daily long-only, 20% volatility target. Simulation only.",
                             spec=dict(version=2, name=name, universe={"symbols":["RELIANCE"],"timeframe":"1d"},
                                       forecast={"rules":rules, "weights_method":"equal", "fdm":"auto"})))
+    for kind, name, params in (
+        ("zscore_mr", "Linear mean reversion", {"lookback":20}),
+        ("bollinger_mr", "Bollinger mean reversion", {"lookback":20, "entry_z":1}),
+        ("xs_linear_mr", "Cross-sectional mean reversion", {"gross":.8}),
+    ):
+        basket = kind == "xs_linear_mr"
+        symbols = ["RELIANCE", "TCS", "INFY", "HDFCBANK"] if basket else ["RELIANCE"]
+        catalog.append({
+            "id":"builtin_"+kind, "name":name, "tags":["forecast","mean reversion","india"],
+            "description":("Daily neutral basket, 80% gross with simulated borrow." if basket
+                           else "Daily, long-only. Compare closes with 20 prior sessions."),
+            "spec":{"version":2, "name":name, "universe":{"symbols":symbols, "timeframe":"1d"},
+                    "constraints":{"allow_short":basket},
+                    "forecast":{"rules":[{"type":kind,"params":params}]}},
+        })
     for item in catalog:
         item["spec"]["execution"] = {"fill": "next_open"}
         item["spec"] = validate_spec(item["spec"])

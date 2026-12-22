@@ -13,6 +13,7 @@ from ..dsl import validate_spec
 from ..dsl_strategy import _compute_indicators, predicate_values
 from ..marketdata.base import ist
 from ..sizing import DAILY_VOL_DIVISOR
+from ..strategies.mean_reversion import reversion, settings
 from .vol import ewma_vol
 
 
@@ -94,6 +95,32 @@ class Breakout(ForecastRule):
         deviation = (price - (high+low)/2) / (high-low).where(high > low)
         smooth = deviation.ewm(span=max(1, round(length/4)), adjust=False, ignore_na=True).mean()
         return smooth.where(deviation.notna())
+
+
+@register
+class LinearReversion(ForecastRule):
+    type = "zscore_mr"
+    fields = {"lookback", "max_hold", "fit_window"}
+    units = "negative prior-window z"
+    band = False
+
+    def scalar(self, params):
+        settings(params, self.band)
+        return 1. if self.band else 10.
+
+    def raw(self, panel, params):
+        return panel.close.where(panel.tradable).apply(
+            lambda close: reversion(close, params, band=self.band)
+        )
+
+
+@register
+class BandReversion(LinearReversion):
+    type = "bollinger_mr"
+    fields = LinearReversion.fields | {"entry_z", "scale_in"}
+    units = "forecast points"
+    band = True
+    fixed_scale = True
 
 
 @register

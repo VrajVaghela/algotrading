@@ -186,6 +186,7 @@ class API(unittest.TestCase):
             self.assertIn('id="replayPortfolio"', page.text)
             self.assertIn('id="runPairLab"', page.text)
             self.assertIn('id="hedgeChart"', page.text)
+            self.assertIn('id="loadReversion"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -323,6 +324,21 @@ class API(unittest.TestCase):
             await $('previewForecast').click();
             assert.equal($('forecastCharts').hidden, true);
             assert.equal($('forecastStatus').textContent, 'Bad forecast inputs');
+            $('reversionTemplate').value = 'builtin_xs_linear_mr';
+            const xs = {version:2,universe:{symbols:['TCS','INFY']},forecast:{rules:[{type:'xs_linear_mr'}]},
+                sizing:{value:20},execution:{fill:'next_open',capital_mode:'compounding'}};
+            result = {success:true,builtin:[{id:'builtin_xs_linear_mr',name:'Neutral basket',spec:xs}]};
+            await $('loadReversion').click();
+            assert.equal($('forecastSource').value,'yahoo');
+            assert.match($('forecastStatus').textContent,/Neutral basket loaded/);
+            result = {success:true,spec:xs,portfolio:{history:[{pending_intent:{},gross_exposure:.77,
+                detail:{TCS:{reason:'rebalance',residual:10}}}]},fills:[{},{}]};
+            await $('previewForecast').click();
+            assert.equal(sent.spec.constraints.allow_short,true);
+            assert.match($('forecastStatus').textContent,/2 fills.*77.00%.*Target net ₹10.00/);
+            $('forecastSource').value='csv';
+            await $('previewForecast').click();
+            assert.match($('forecastStatus').textContent,/independent instruments/);
             $('targetScenario').value = '{"correlations":[[1]]}';
             result = {success:true, weights:[1], warnings:[], fdm:1, combined:10,
                       target:{target:1000, delta:0, reason:'inertia'}};
