@@ -56,6 +56,10 @@ accept e.g.:
 * Paper persists the funded account, fills, peak, pending orders, fee state
   and consumed observations under the session lease. Incoming data extend
   the saved prefix. Fixed capital is not available for paper.
+* Signed-in portfolio backtests apply the owner's walk-forward holdout
+  lock. A range that still includes reserved bars is rejected. Later
+  revisions of those reserved bars stay excluded; a development-only
+  replay keeps the same bars.
 
 Offline benchmark: `test_s6b_portfolio_replay.sample(1260) * 3`, seed 23,
 five explicit .20 weights, IDM 1, zero inertia, CNC fee scenario, ₹25,000.

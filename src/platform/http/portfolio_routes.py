@@ -199,6 +199,10 @@ def portfolio_backtest(data, spec):
         for s in panel.symbols:
             frame = panel.frame(s)
             allowed, datasets[s] = development(g.db, g.user, frame, [config.spec])
+            if len(allowed) == len(frame):
+                cutoff = _prefix_cutoff(g.db, g.user, frame)
+                if cutoff < len(frame):
+                    allowed = frame.iloc[:cutoff]
             if len(allowed) != len(frame):
                 raise ValueError("Reduce the date range to exclude reserved holdout observations")
     report = portfolio_report(panel, config)

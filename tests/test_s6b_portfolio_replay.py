@@ -165,3 +165,78 @@ class PortfolioHTTP(unittest.TestCase):
             broker.assert_not_called()
             for opt in ({"idm": 10}, {"holidays": ["invalid"]}, {"weights": {"A": 2}}, {"preset": "bad"}):
                 self.assertEqual(client.post("/api/backtest/dsl", json=config(**opt)).status_code, 400)
+
+    def test_holdout_lock_rejects_revised_full_range_backtest(self):
+        init_db()
+        client = app.test_client()
+        with get_session() as db:
+            owner = {
+                "Authorization": "Bearer "
+                + create_token(register_user(db, "portfolio-holdout@example.com", "secret12"))
+            }
+        dates = pd.bdate_range(end="2025-05-16", periods=620)
+        frames = {}
+        for i, name in enumerate("ABC"):
+            close = 100 + 7 * np.sin(np.arange(len(dates)) * (0.21 + 0.04 * i) + i)
+            frames[name] = pd.DataFrame(
+                {
+                    "date": dates,
+                    "open": close + 0.1,
+                    "close": close,
+                    "high": close + 1,
+                    "low": close - 1,
+                    "volume": 1000.0,
+                }
+            )
+        spec = {
+            "universe": {"symbols": ["A"], "timeframe": "1d"},
+            "forecast": {"rules": [{"type": "no_rule_long"}]},
+        }
+        common = {"source": "yahoo", "timeframe": "1d", "lookback": 620, "spec": spec}
+        payload = {
+            **config(),
+            "spec": {**config()["spec"], "universe": {"symbols": list("ABC"), "timeframe": "1d"}},
+            "lookback": 620,
+        }
+
+        def fetch(adapter, symbol, timeframe="1d", lookback=120, start=None, end=None, **_options):
+            frame = frames[symbol].copy()
+            if start is not None:
+                frame = frame.loc[frame.date >= pd.Timestamp(start)]
+            if end is not None:
+                frame = frame.loc[frame.date <= pd.Timestamp(end)]
+            return (frame.tail(lookback) if lookback else frame).reset_index(drop=True)
+
+        with patch("src.platform.marketdata.yahoo.YahooIndiaAdapter.fetch_ohlcv", fetch):
+            locked = client.post(
+                "/api/research/walk-forward-v2",
+                headers=owner,
+                json={**common, "symbol": "A", "train_bars": 252, "folds": 3},
+            )
+            self.assertEqual(locked.status_code, 200, locked.text)
+            self.assertEqual(locked.json["holdout"]["cutoff"], 496)
+            self.assertEqual(locked.json["holdout"]["first_date"][:10], "2024-11-26")
+            blocked = client.post("/api/backtest/dsl", headers=owner, json=payload)
+            self.assertEqual(blocked.status_code, 400, blocked.json.get("error"))
+            self.assertIn("holdout", blocked.json["error"].lower())
+            development = client.post(
+                "/api/backtest/dsl", headers=owner, json={**payload, "end": "2024-11-25"}
+            )
+            self.assertEqual(development.status_code, 200, development.json.get("error"))
+            history = development.json["portfolio"]["history"]
+            self.assertEqual(history[-1]["date"][:10], "2024-11-25")
+            bars = len(history)
+            altered = {name: frame.copy() for name, frame in frames.items()}
+            holdout = altered["A"].date >= "2024-11-26"
+            altered["A"].loc[holdout, ["open", "high", "low", "close"]] *= 4
+            frames = altered
+            still_blocked = client.post("/api/backtest/dsl", headers=owner, json=payload)
+            self.assertEqual(still_blocked.status_code, 400, still_blocked.json.get("error"))
+            self.assertIn("holdout", still_blocked.json["error"].lower())
+            replayed = client.post(
+                "/api/backtest/dsl", headers=owner, json={**payload, "end": "2024-11-25"}
+            )
+            self.assertEqual(replayed.status_code, 200, replayed.json.get("error"))
+            self.assertEqual(len(replayed.json["portfolio"]["history"]), bars)
+            self.assertEqual(replayed.json["portfolio"]["history"][-1]["date"][:10], "2024-11-25")
+            self.assertEqual(replayed.json["portfolio"]["history"], history)
