@@ -10,6 +10,8 @@ from flask import Blueprint, g, jsonify, request
 from sqlalchemy.orm import Session
 
 from .auth import authenticate, create_token, get_bearer_user, register_user, user_to_dict
+from .analytics.tearsheet import summary
+from .http.analytics_routes import analytics_bp
 from .compare import compare_strategies
 from .data.panel import panel_for_request, validate_symbols
 from .db import (
@@ -62,6 +64,7 @@ MAX_PAPER_BARS_PER_STEP = 100
 MAX_LIBRARY_PUBLIC = 50
 
 platform_bp = Blueprint("platform", __name__, url_prefix="/api")
+platform_bp.register_blueprint(analytics_bp)
 
 
 @platform_bp.errorhandler(StorageUnavailable)
@@ -445,30 +448,14 @@ def api_marketdata_ohlcv():
     )
 
 
-@platform_bp.route("/backtest/dsl", methods=["POST"])
-@optional_auth
-@rate_limited
-@limits.bounded
-def api_backtest_dsl():
-    """Run backtest for a DSL Spec using shared engine."""
-    # Import lazily to avoid circular imports with api_server helpers
-    from ..api_server import serialize_backtest_result
+def simulate_dsl(data, spec):
+    """Resolve the same inputs and costs for both Studio and research reports."""
     from ..backtest_engine import run_backtest
     from ..data_loader import DataLoader
-    from ..performance import calculate_metrics
 
-    data = request.json or {}
-    try:
-        spec = _resolve_spec(g.db, data, g.user)
-        df, market_meta = _load_frame_for_request(data, spec=spec)
-    except (ValueError, DSLValidationError, KeyError, MarketDataError) as e:
-        return jsonify({"success": False, "error": str(e)}), 400
-
+    df, market_meta = _load_frame_for_request(data, spec=spec)
     if data.get("risk"):
-        try:
-            spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
-        except DSLValidationError as e:
-            return jsonify({"success": False, "error": str(e), "errors": e.errors}), 400
+        spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
 
     timeframe = DataLoader().detect_timeframe(df)
     strategy = DSLStrategy(spec=spec, data_timeframe=timeframe)
@@ -476,37 +463,46 @@ def api_backtest_dsl():
     commission = float(data.get("commission", 0.001))
     slippage = float(data.get("slippage", 0.0005))
     risk = RiskConfig.from_spec(spec)
-    try:
-        risk.bind_frame_cadence(
-            df,
-            meta=market_meta,
-            spec=spec,
-            request_timeframe=data.get("timeframe"),
-        )
-    except ValueError as e:
-        return jsonify({"success": False, "error": str(e)}), 400
+    risk.bind_frame_cadence(df, meta=market_meta, spec=spec, request_timeframe=data.get("timeframe"))
     if data.get("half_spread") is not None:
         risk.half_spread = float(data.get("half_spread") or 0.0)
+    if not math.isfinite(initial_capital) or initial_capital <= 0:
+        raise ValueError("Expected positive initial capital")
+    if not (0 <= commission < 1 and 0 <= slippage < 1 and 0 <= risk.half_spread < 1 - slippage):
+        raise ValueError("Invalid commission, slippage or spread")
+    result = run_backtest(df, strategy, initial_capital=initial_capital, commission=commission,
+                          slippage=slippage, half_spread=risk.half_spread, risk=risk)
+    return result, strategy.spec, market_meta
+
+
+@platform_bp.route("/backtest/dsl", methods=["POST"])
+@optional_auth
+@rate_limited
+@limits.bounded
+def api_backtest_dsl():
+    """Run backtest for a DSL Spec using shared engine."""
+    from ..api_server import serialize_backtest_result
+    from ..performance import calculate_metrics
+
+    data = request.json or {}
     try:
-        result = run_backtest(
-            df,
-            strategy,
-            initial_capital=initial_capital,
-            commission=commission,
-            slippage=slippage,
-            half_spread=risk.half_spread,
-            risk=risk,
-        )
-    except ValueError as e:
+        result, spec, market_meta = simulate_dsl(data, _resolve_spec(g.db, data, g.user))
+    except DSLValidationError as e:
+        return jsonify(success=False, error=str(e), errors=e.errors), 400
+    except (ValueError, TypeError, KeyError, MarketDataError) as e:
         return json_error(e)
     metrics = calculate_metrics(result)
-    payload = serialize_backtest_result(result, metrics, initial_capital)
+    payload = serialize_backtest_result(result, metrics, result.initial_capital)
+    try:
+        payload["analytics_v2"] = summary(result.equity_curve, result.initial_capital, fills=result.fills)
+    except ValueError as e:
+        payload["analytics_v2"] = {"warning": str(e)}
 
     if g.user:
         run = BacktestRun(
             user_id=g.user.id,
             strategy_id=data.get("strategy_id"),
-            strategy_name=strategy.name,
+            strategy_name=result.strategy_name,
             params_json=json.dumps({"spec": spec, "market_data": market_meta,
                                     "cost_schedule": result.strategy_params.get("cost_schedule"),
                                     "fill": payload["fill"], "warnings": payload["warnings"]}),

@@ -100,6 +100,18 @@ class BacktestRun(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class ResearchRun(Base):
+    __tablename__ = "research_runs"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    kind = Column(String(40), nullable=False)
+    spec_hash = Column(String(64), nullable=False)
+    params_json = Column(Text, nullable=False)
+    result_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class PaperSession(Base):
     __tablename__ = "paper_sessions"
 

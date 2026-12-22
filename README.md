@@ -123,6 +123,19 @@ These are dated research assumptions, not verified broker statements or live pro
 returns itemized INR per block, basis points and risk-normalized cost. Omit `product`
 for the existing proportional model. See the [fee assumptions](docs/superpowers/specs/2026-12-22-india-costs.md).
 
+## Risk reports
+
+Open **Strategy tearsheet** in Studio or **Paper tearsheet** after stepping a simulation.
+Daily marks include the first move from initial capital. The gross comparison adds
+actual costs back to the same fills. Funded reporting assumes a 5% annual INR cash
+rate unless configured; intraday and self-financing (excluding interest) deduct zero.
+
+`POST /api/analytics/tearsheet` accepts the DSL backtest selectors or an owned
+`paper_session_id`. Optional fields: `annual_rate` (fraction), `rate_as_of`,
+`financing`, `daily_icv` and `benchmark: "NIFTY 50"`. Signed-in reports return a
+`run_id` for owner-only `GET /api/analytics/runs/<id>`. DSL responses also include
+`analytics_v2`. See [daily metrics and assumptions](docs/superpowers/specs/2026-12-22-risk-tearsheets.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.

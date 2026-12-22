@@ -515,6 +515,26 @@ td.neg { color: var(--danger); font-weight: 600; }
     letter-spacing: 0.02em;
 }
 
+#reportDrawer {
+    width: min(46rem, 96vw);
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0 0 0 auto;
+    padding: 1.5rem;
+    border: 0;
+    border-left: 1px solid var(--line);
+    color: inherit;
+    overscroll-behavior: contain;
+}
+
+#reportDrawer::backdrop { background: rgba(20, 36, 42, 0.36); }
+#reportDrawer form { float: right; }
+#reportDrawer .table-wrap { margin: 1rem 0; }
+#reportDrawer canvas { max-height: 12rem; }
+#reportDrawer .heatmap td { text-align: right; padding: 0.45rem; }
+#reportDrawer .heatmap .gain { background: #d5ebe1; color: #145638; }
+#reportDrawer .heatmap .loss { background: #fae1db; color: #842e24; }
+
 .chart-frame {
     position: relative;
     border: 1px solid var(--line);
