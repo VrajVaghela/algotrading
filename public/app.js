@@ -256,6 +256,28 @@ $('estimateScalar')?.addEventListener('click', async () => {
     }
 });
 
+$('previewTarget')?.addEventListener('click', async () => {
+    $('targetDetail').textContent = '';
+    $('targetStatus').textContent = 'Calculating weights…';
+    try {
+        setLoading(true);
+        let scenario;
+        try { scenario = JSON.parse($('targetScenario').value); } catch { throw new Error('Invalid scenario JSON'); }
+        const data = await api('/api/forecast/handcraft', {method:'POST', body:JSON.stringify(scenario)});
+        const weights = data.weights.map(w => `${reportNumber(100*w)}%`).join(', ');
+        const target = data.target;
+        $('targetStatus').textContent = `Weights ${weights} · FDM ${reportNumber(data.fdm)}` +
+            (data.combined == null ? '' : ` · Forecast ${reportNumber(data.combined)}`) +
+            (target ? ` · Target ${target.target} shares · Delta ${target.delta} (${target.reason})` : '') +
+            ` ${data.warnings.join(' ')}`;
+        $('targetDetail').textContent = JSON.stringify(data, null, 2);
+    } catch (e) {
+        $('targetStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+});
+
 function renderReport(sheet) {
     const rows = [
         ['CAGR %', 'cagr', 100], ['Volatility %', 'volatility', 100],

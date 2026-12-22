@@ -222,6 +222,17 @@ class API(unittest.TestCase):
             await $('estimateScalar').click();
             assert.equal($('scalarResults').innerHTML, '');
             assert.equal($('scalarStatus').textContent, 'Expected daily bars');
+            $('targetScenario').value = '{"correlations":[[1]]}';
+            result = {success:true, weights:[1], warnings:[], fdm:1, combined:10,
+                      target:{target:1000, delta:0, reason:'inertia'}};
+            await $('previewTarget').click();
+            assert.deepEqual(sent.correlations, [[1]]);
+            assert.match($('targetStatus').textContent, /Target 1000 shares · Delta 0/);
+            assert.match($('targetDetail').textContent, /inertia/);
+            result = {success:false, error:'Invalid matrix'};
+            await $('previewTarget').click();
+            assert.equal($('targetDetail').textContent, '');
+            assert.equal($('targetStatus').textContent, 'Invalid matrix');
             setSpec({version:1});
             assert.equal($('fillWarning').hidden, false);
             assert.equal($('costPreset').disabled, true);

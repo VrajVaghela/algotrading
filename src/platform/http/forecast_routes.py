@@ -5,6 +5,7 @@ from flask import Blueprint, g, jsonify, request
 from .. import limits
 from ..data.panel import panel_for_request, validate_symbols
 from ..db import Watchlist
+from ..forecast.combine import handcraft_preview
 from ..forecast.scaling import scalar_estimate
 from ..marketdata.base import MarketDataError
 from ..marketdata.service import MarketDataRequest
@@ -14,6 +15,25 @@ from .analytics_routes import save_research
 
 
 forecast_bp = Blueprint("forecast", __name__, url_prefix="/forecast")
+
+
+@forecast_bp.post("/handcraft")
+@optional_auth
+@rate_limited
+@limits.bounded
+def weights_preview():
+    data = request.get_json()
+    fields = {"correlations", "groups", "sharpes", "years", "known_cost", "forecasts", "account"}
+    if not isinstance(data, dict) or "correlations" not in data or data.keys() - fields:
+        return json_error("Provide correlations and optional handcraft scenario settings")
+    try:
+        result = handcraft_preview(data["correlations"], **{k: v for k,v in data.items() if k != "correlations"})
+        if g.user:
+            limits.remaining()
+            result["run_id"] = save_research("handcraft", data, data, result)
+        return jsonify(success=True, **result)
+    except (ValueError, TypeError, ArithmeticError) as exc:
+        return json_error(exc)
 
 
 def daily_panel(data, symbols, n_rules):

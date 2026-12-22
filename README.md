@@ -166,6 +166,12 @@ blocked inputs. Automatic estimates pool at least 250 earlier observations.
 This preview does not place orders or change a saved strategy. See
 [forecast rules and units](docs/superpowers/specs/2026-12-22-forecast-calibration.md).
 
+**Studio → Forecast weights & target** explains a static correlation
+scenario via `POST /api/forecast/handcraft`. Add one forecast per row and
+an account (INR, annual target and daily volatility as fractions) to see
+the combined signal, whole shares, and proposed change before fees. See
+[weights and sizing conventions](docs/superpowers/specs/2026-12-22-forecast-targets.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.
