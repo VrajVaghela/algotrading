@@ -3,6 +3,12 @@ let journalOffset = 0, editingNote = null, journalRequest = 0;
 
 function clearJournal() {
     journalRequest++;
+    $('fitForm').reset();
+    $('reviewForm').reset();
+    $('readinessResult').replaceChildren();
+    $('fitResult').textContent = $('startWarnings').textContent = '';
+    $('fitExample').hidden = true;
+    $('fitSymbol').value = 'RELIANCE';
     $('journalEditor').reset();
     $('journalTimeline').replaceChildren();
     $('journalMore').hidden = true;
@@ -111,3 +117,69 @@ document.querySelectorAll('[data-export]').forEach(button => {
         setTimeout(() => URL.revokeObjectURL(url), 2000);
     });
 });
+
+$('fitForm').onsubmit = diaryAction(async (_, token) => {
+    const data = Object.fromEntries(new FormData($('fitForm')));
+    for (const input of $('fitForm').querySelectorAll('input')) data[input.name] = input.valueAsNumber;
+    data.drawdown_tolerance /= 100;
+    const result = await api('/api/journal/fit-questionnaire', {method:'POST', body:JSON.stringify(data)});
+    if (token !== state.token) return;
+    $('fitResult').textContent = [result.families.join(' · '), 'Illustrative annual target ' +
+        (result.band.target * 100).toFixed(1) + '%', 'Minimum capital ₹' +
+        Math.ceil(result.minimum_capital).toLocaleString('en-IN'), ...result.warnings, result.assumptions].join('. ');
+    $('fitExample').hidden = false;
+    $('fitTemplate').onclick = diaryAction(async () => {
+        const field = $('fitSymbol');
+        if (!field.reportValidity()) return;
+        const symbol = field.value.toUpperCase();
+        const {builtin} = await api('/api/library');
+        const template = builtin.find(item => item.id === result.template);
+        if (!template || token !== state.token) return;
+        template.spec.universe.symbols = [symbol];
+        $('paperSymbol').value = symbol;
+        setSpec(template.spec, {explanation:template.description});
+        document.querySelector('[data-view="studio"]').click();
+        window.scrollTo(0, 0);
+    });
+    await timeline();
+});
+
+const evidenceNames = {
+    eligible_daily_CNC: 'Eligible daily CNC strategy', account_binding: 'Matched broker account',
+    four_weeks_forward_paper: 'Four weeks of forward paper trading', clean_divergence: 'Matching decisions and fills',
+    one_clean_holdout: 'Uncontaminated holdout', significance_review: 'Significance review',
+    current_costs: 'Verified costs', speed_limit: 'Trading frequency', minimum_capital: 'Minimum capital',
+    risk_limits: 'Risk limits', broker_health: 'Broker identity', broker_terms: 'Broker terms',
+    connectivity: 'Connectivity', backup: 'Backup access', recovery: 'Recovery drill', discipline: 'Drawdown plan'
+};
+
+function reviewAction(save) {
+    return diaryAction(async (_, token) => {
+        const session_id = $('reviewSession').valueAsNumber;
+        if (!$('reviewSession').reportValidity()) return;
+        const path = '/api/journal/go-live-checklist';
+        const input = {session_id, reason:$('reviewForm').elements.reason.value};
+        for (const box of $('reviewForm').querySelectorAll('[type=checkbox]')) input[box.name] = box.checked;
+        const output = $('readinessResult');
+        output.textContent = 'Checking…';
+        try {
+            const result = await (save ? api(path, {method:'POST', body:JSON.stringify(input)})
+                : api(path + '?session_id=' + session_id));
+            if (token !== state.token || session_id !== $('reviewSession').valueAsNumber) return;
+            output.innerHTML = '<h3>' + (result.ready ? 'Evidence complete' : result.gaps.length + ' gaps') +
+                ' · ' + result.forward_days + ' forward days</h3>' +
+                Object.entries(result.checks).map(([key, pass]) =>
+                    `<div class="evidence"><span>${escapeHtml(evidenceNames[key] || key)}</span><b class="${pass ? 'pos' : 'neg'}">${pass ? 'Met' : 'Missing'}</b></div>`).join('');
+            if (save) await timeline();
+        } catch (error) {
+            if (token === state.token) output.textContent = error.message;
+        }
+    });
+}
+$('reviewSession').oninput = () => {
+    $('readinessResult').replaceChildren();
+    for (const box of $('reviewForm').querySelectorAll('[type=checkbox]')) box.checked = false;
+    $('reviewForm').elements.reason.value = '';
+};
+$('reviewForm').onsubmit = reviewAction(true);
+$('checkReadiness').onclick = reviewAction(false);

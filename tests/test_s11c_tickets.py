@@ -63,14 +63,18 @@ class Tickets(unittest.TestCase):
                 BROKER_LIVE_ENABLED="1",
                 BROKER_LIVE_ALLOWED_USERS=str(self.owner.id),
                 BROKER_STATIC_EGRESS="1",
+                BROKER_API_POLICY_VERIFIED="1",
+                CNC_FEE_LIMITS_JSON=json.dumps({"kite": dict(verified=True, version="fixture",
+                    source="fixture", effective="2026-12-01", expires="2026-12-31", max_side_rate=.001)}),
                 OPS_EXECUTE_CRON="",
                 KITE_API_KEY="mock",
                 KITE_ACCESS_TOKEN="fake",
                 KITE_ACCOUNT_ID="fixture",
+                KITE_OWNER_ID=str(self.owner.id),
             )
         )
         self.adapter = Mock(supports_market_protection=True)
-        self.adapter.market_status.return_value = {"ok": True}
+        self.adapter.market_status.return_value = {"ok": True, "open": True}
         self.enterContext(patch.object(execute, "get_broker", return_value=self.adapter))
         self.feed = Mock()
         self.feed.get_quote.return_value = {
@@ -78,7 +82,7 @@ class Tickets(unittest.TestCase):
             "open": 109.0,
             "high": 111.0,
             "low": 108.0,
-            "volume": 100,
+            "volume": 100, "upper_circuit": 111.0, "lower_circuit": 100.0,
             "date": "2026-12-15 09:25:00",
         }
         self.enterContext(patch.object(execute, "get_adapter", return_value=self.feed))
@@ -88,7 +92,7 @@ class Tickets(unittest.TestCase):
         )
         self.enterContext(patch.object(paper, "get_broker", return_value=self.adapter))
         self.row = paper.start_paper_session(
-            self.db, self.owner.id, self.frame.iloc[:9], fixed(), market_meta=self.meta
+            self.db, self.owner.id, self.frame.iloc[:9], fixed(universe={"symbols":["ABC"], "timeframe":"1d"}), market_meta=self.meta
         )
         self.submit.return_value = OrderResult(
             True,
@@ -167,7 +171,7 @@ class Tickets(unittest.TestCase):
         self.clock.return_value = pd.Timestamp("2026-12-11 16:00", tz="Asia/Kolkata")
         self.load.return_value = self.frame.iloc[:9], self.meta
         friday = paper.start_paper_session(
-            self.db, self.owner.id, self.frame.iloc[:8], fixed(), market_meta=self.meta
+            self.db, self.owner.id, self.frame.iloc[:8], fixed(universe={"symbols":["ABC"], "timeframe":"1d"}), market_meta=self.meta
         )
         planned = self.post("daily-run", session_id=friday.id, mode="semi").json["run"]
         self.assertEqual(planned["ticket"]["intent"]["next_session"], "2026-12-14")
@@ -180,7 +184,7 @@ class Tickets(unittest.TestCase):
             "open": 110.0,
             "high": 110.0,
             "low": 110.0,
-            "volume": 100,
+            "volume": 100, "upper_circuit": 111.0, "lower_circuit": 100.0,
             "date": "2026-12-15 09:25:00",
         }
         self.assertEqual(
@@ -191,7 +195,7 @@ class Tickets(unittest.TestCase):
             "open": 109.0,
             "high": 111.0,
             "low": 108.0,
-            "volume": 100,
+            "volume": 100, "upper_circuit": 111.0, "lower_circuit": 100.0,
             "date": "2026-12-15 09:25:00",
         }
         self.adapter.supports_market_protection = False
@@ -329,7 +333,7 @@ class Tickets(unittest.TestCase):
             "open": 109.0,
             "high": 111.0,
             "low": 108.0,
-            "volume": 100,
+            "volume": 100, "upper_circuit": 111.0, "lower_circuit": 100.0,
             "date": "2026-12-14 15:30:00",
         }
         blocked = self.post(f"tickets/{run['id']}/execute", confirm_live=True)

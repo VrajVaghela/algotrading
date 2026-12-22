@@ -2,7 +2,9 @@
 from flask import Blueprint, Response, g, jsonify, request
 
 from ..db import JournalEntry
-from ..journal import service
+from ..journal import service, checklists
+from .. import limits
+from ..ops import reconcile
 from ..web import auth_required, json_error, rate_limited
 
 journal_bp = Blueprint("journal", __name__, url_prefix="/journal")
@@ -69,3 +71,35 @@ def period_report():
         raise ValueError("Choose html or json")
     response.headers["Content-Disposition"] = f'attachment; filename="journal-{data["period"]}.{fmt}"'
     return response
+
+
+@journal_bp.post("/fit-questionnaire")
+@auth_required
+@rate_limited
+def fit_questionnaire():
+    data = request.get_json(silent=True)
+    result = checklists.fit(data)
+    row = JournalEntry(user_id=g.user.id, kind="checklist", ref_kind="fit", title="Strategy fit",
+                       body=result["assumptions"], detail_json=service.encode(result))
+    g.db.add(row)
+    g.db.commit()
+    return jsonify(success=True, **result)
+
+
+@journal_bp.route("/go-live-checklist", methods=["GET", "POST"])
+@auth_required
+@rate_limited
+@limits.bounded
+def readiness():
+    data = request.get_json(silent=True) if request.method == "POST" else request.args
+    if not data or "session_id" not in data:
+        return json_error("Provide a session ID")
+    try:
+        sid = data["session_id"] if request.method == "POST" else int(data["session_id"])
+        row = reconcile.owned(g.db, g.user.id, sid)
+    except LookupError:
+        return json_error("Session unavailable", 404)
+    if request.method == "POST":
+        checklists.save_review(g.db, row, data)
+    result = checklists.evaluate(g.db, g.user, row)
+    return jsonify(success=True, **result)

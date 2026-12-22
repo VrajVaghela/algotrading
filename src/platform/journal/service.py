@@ -63,7 +63,9 @@ def _lock(mapper, conn, row):
 @event.listens_for(ResearchRun, "after_insert")
 def _research(mapper, conn, row):
     params, result = json.loads(row.params_json), json.loads(row.result_json)
-    data = {"spec_hash": row.spec_hash}
+    from .checklists import bind_account
+    broker, account = bind_account(row.user_id, "auto")
+    data = {"spec_hash": row.spec_hash, "account": account, "broker": broker}
     tags = []
     if row.kind == "holdout":
         data.update(holdout_id=params.get("holdout_id"), state=result.get("state"),
@@ -83,8 +85,8 @@ def _order(mapper, conn, row):
     data = {"session_id": row.session_id, "mode": row.mode, "intent": row.intent_id,
             "symbol": row.symbol, "side": row.side, "requested": row.qty,
             "filled_delta": row.filled_delta, "price": row.fill_price, "status": row.status,
-            "decision": json.loads(row.detail_json)}
-    record(conn, row.user_id, "order", row.id, f"{row.symbol} · {row.side} · {row.status}", data)
+            "decision": {k: v for k, v in json.loads(row.detail_json).items() if k != "observations"}}
+    record(conn, row.user_id, "order", row.id, f"{row.mode} · {row.symbol} · {row.side} · {row.status}", data)
 
 
 @event.listens_for(RiskEvent, "after_insert")
@@ -115,7 +117,7 @@ def _ticket(mapper, conn, row):
 
 def ticket(conn, uid, run_id, status, intent):
     record(conn, uid, "ticket", run_id, f"Ticket {run_id} · {status}",
-           {"status": status, "intent": intent}, key=f"ticket:{run_id}:{status}")
+           {"status": status, "intent": {k: v for k, v in intent.items() if k != "observations"}}, key=f"ticket:{run_id}:{status}")
 
 
 def checkpoint(db, session, values):

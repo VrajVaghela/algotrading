@@ -114,72 +114,41 @@ function renderTrades(tbody, trades) {
     });
 }
 
-function contourBands(values, color) {
-    if (!values?.length) return [];
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    const span = Math.max(max - min, 1);
-    // Surveyed relief: stroke-led isolines + light ground fill under the true curve
-    const steps = [0.25, 0.5, 0.75];
-    const bands = steps.map((t, i) => {
-        const level = min + span * t;
-        return {
-            data: values.map(() => level),
-            borderColor: `${color}${['66', '88', 'aa'][i]}`,
-            backgroundColor: 'transparent',
-            fill: false,
-            tension: 0,
-            pointRadius: 0,
-            borderWidth: 1,
-            borderDash: [4, 4],
-        };
-    });
-    bands.push({
-        data: values,
-        borderColor: color,
-        backgroundColor: `${color}14`,
-        fill: true,
-        tension: 0,
-        pointRadius: 0,
-        borderWidth: 2.25,
-    });
-    return bands;
-}
-
 function revealContourChart(emptyId, canvas) {
     const empty = emptyId ? $(emptyId) : null;
     if (empty) empty.classList.add('hidden');
     canvas.classList.remove('hidden');
 }
 
-function lineChart(canvas, labels, values, existing, color = '#2f4a6e') {
+function lineChart(canvas, labels, values, existing, color = '#dfdfdf') {
     if (existing) existing.destroy();
-    const datasets = values?.length > 2
-        ? contourBands(values, color)
-        : [{
-            data: values,
-            borderColor: color,
-            backgroundColor: 'transparent',
-            fill: false,
-            tension: 0,
-            pointRadius: 0,
-            borderWidth: 2,
-        }];
+    const datasets = [{
+        data: values, borderColor: color, borderWidth: 1.6, fill: true, pointRadius: 0,
+        backgroundColor: ({chart}) => {
+            const area = chart.chartArea;
+            if (!area) return 'transparent';
+            const gradient = chart.ctx.createLinearGradient(0,area.top,0,area.bottom);
+            gradient.addColorStop(0,color+'40');
+            gradient.addColorStop(1,color+'00');
+            return gradient;
+        }
+    }];
     return new Chart(canvas, {
         type: 'line',
         data: { labels, datasets },
         options: {
+            interaction: {mode:'index', intersect:false},
             plugins: { legend: { display: false } },
             scales: {
                 x: {
-                    ticks: { maxTicksLimit: 6, color: '#3f5349', font: { family: 'Barlow Semi Condensed', weight: '600' } },
+                    ticks: { maxTicksLimit: 6, color: '#aaa', font: { family: 'Inter', weight: '600' } },
                     grid: { color: 'rgba(47, 74, 110, 0.08)' },
-                    border: { color: '#b7c4bb' },
+                    border: { color: '#303030' },
                 },
                 y: {
-                    ticks: { color: '#3f5349', font: { family: 'Barlow Semi Condensed', weight: '600' } },
-                    grid: { color: 'rgba(47, 74, 110, 0.12)', lineWidth: 1 },
-                    border: { color: '#b7c4bb' },
+                    ticks: { color: '#aaa', font: { family: 'Inter', weight: '600' } },
+                    grid: { color: 'rgba(255, 255, 255, 0.08)', lineWidth: 1 },
+                    border: { color: '#303030' },
                 },
             },
             animation: {
@@ -416,7 +385,8 @@ function clearDaily() {
     dailyRequest++;
     dailyRunId = null;
     $('dailyStatus').textContent = $('dailyResults').innerHTML = '';
-    $('dailyDecision').hidden = true;
+    $('dailyDecision').hidden = $('dailyExecute').hidden = true;
+    $('dailyConfirmLive').checked = false;
 }
 function showDaily(run) {
     dailyRunId = run.id;
@@ -661,7 +631,7 @@ function showGrowth(data) {
         <th>Max DD %</th><th>95th DD %</th><th>Limits</th></tr></thead><tbody>${rows}</tbody></table>`;
     $('growthPlot').hidden = false;
     state.growthChart = new Chart($('growthChart'), {type:'line',data:{datasets:
-        [['historical','#2f4a6e'],['empirical','#a65434']].map(([key,borderColor]) => ({
+        [['historical','#dfdfdf'],['empirical','#34d3a1']].map(([key,borderColor]) => ({
             label:`${key} log growth (%)`,borderColor,
             data:data.curve.map(p => ({x:p.factor,y:p[key] == null ? null : p[key]*100})),
         }))},options:{scales:{x:{type:'linear',title:{display:true,text:'Gross leverage (×)'}}}}});
@@ -1052,11 +1022,23 @@ $('studioReport').addEventListener('click', () => state.studioSheet ? openPortfo
 $('paperReport').addEventListener('click', () => openReport(true));
 
 /* Navigation */
+function revealActiveTab() {
+    const nav = $('navTabs');
+    const tab = nav.querySelector('.active');
+    if (!tab) return;
+    const bounds = nav.getBoundingClientRect();
+    const active = tab.getBoundingClientRect();
+    if (active.right > bounds.right) nav.scrollLeft += active.right - bounds.right;
+    else if (active.left < bounds.left) nav.scrollLeft -= bounds.left - active.left;
+}
+window.addEventListener?.('resize', revealActiveTab);
+
 document.querySelectorAll('.nav-tab').forEach(btn => {
     btn.addEventListener('click', () => {
         document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
         document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
         btn.classList.add('active');
+        revealActiveTab();
         $(`view-${btn.dataset.view}`).classList.add('active');
         if (btn.dataset.view === 'library') loadLibrary();
         if (btn.dataset.view === 'research' && !state.currentSpec) {
@@ -1450,7 +1432,7 @@ if (backtestForm) {
             state.equityChart = lineChart($('equityChart'), labels, values, state.equityChart);
             const ddLabels = (data.drawdown || []).map(p => p.date);
             const ddValues = (data.drawdown || []).map(p => p.drawdown_pct);
-            state.drawdownChart = lineChart($('drawdownChart'), ddLabels, ddValues, state.drawdownChart, '#a63d2f');
+            state.drawdownChart = lineChart($('drawdownChart'), ddLabels, ddValues, state.drawdownChart, '#ff7586');
         } catch (err) {
             alert(err.message);
         } finally {
@@ -1586,12 +1568,14 @@ function renderPaper(session) {
         curve.map(p => p.date),
         curve.map(p => p.equity),
         state.paperChart,
-        '#a8461f'
+        '#34d3a1'
     );
     const active = session.status === 'active';
-    $('paperStepBtn').disabled = !active;
-    $('paperStep10Btn').disabled = !active;
-    $('paperRunBtn').disabled = !active;
+    const live = session.execution_mode === 'live';
+    $('paperStepBtn').disabled = !active || (live && !session.pending_order);
+    $('paperStepBtn').textContent = live ? 'Reconcile order' : 'Step 1 bar';
+    $('paperStep10Btn').disabled = !active || live;
+    $('paperRunBtn').disabled = !active || live;
     $('paperStopBtn').textContent = stoppedPending ? 'Reconcile order' : 'Stop';
     $('paperStopBtn').disabled = !active && !stoppedPending;
 }
@@ -1606,10 +1590,6 @@ $('paperStartBtn').addEventListener('click', async () => {
         return;
     }
     const executionMode = $('paperExecMode')?.value || 'paper';
-    if (executionMode === 'live' && state.currentSpec.forecast) {
-        alert('Forecast strategies support simulation only.');
-        return;
-    }
     const confirmLive = !!$('paperConfirmLive')?.checked;
     if (executionMode === 'live' && !confirmLive) {
         alert('Check “I understand real orders will be placed” to start a live session.');
@@ -1621,7 +1601,7 @@ $('paperStartBtn').addEventListener('click', async () => {
             clearInterval(state.paperTimer);
             state.paperTimer = null;
         }
-        const daily = forecastData(state.currentSpec);
+        const daily = executionMode === 'live' ? {} : forecastData(state.currentSpec);
         const data = await api('/api/paper/start', {
             method: 'POST',
             body: JSON.stringify({
@@ -1637,9 +1617,16 @@ $('paperStartBtn').addEventListener('click', async () => {
                     ? state.currentSpec.universe?.timeframe || '1d' : undefined,
                 lookback: executionMode === 'live' || $('paperDataSource')?.value === 'live' ? 180 : undefined,
                 ...(daily.source ? {...daily, data_source:daily.source, provider:daily.source} : {}),
+                ...(executionMode === 'paper' && ($('paperDataSource').value === 'live' || daily.source === 'yahoo')
+                    ? {adjusted:false} : {}),
             }),
         });
         state.paperSessionId = data.session.id;
+        $('reviewForm').reset();
+        $('reviewSession').value = $('opsSession').value = state.paperSessionId;
+        $('readinessResult').replaceChildren();
+        $('startWarnings').textContent = data.warnings?.length ? 'Readiness gaps · ' + data.warnings.join(', ') : '';
+        clearDaily();
         renderPaper(data.session);
         refreshBrokerStatus();
     } catch (e) {
@@ -2037,7 +2024,7 @@ function renderRegime(data) {
     state.regimeChart?.destroy();
     state.regimeChart = new Chart($('regimeChart'), {type:'line', data:{
         labels:data.history.map(x => x.date.slice(0,10)),
-        datasets:[['Reversal','mr_sr','#2f4a6e'],['Momentum','momentum_sr','#a65434']].map(
+        datasets:[['Reversal','mr_sr','#dfdfdf'],['Momentum','momentum_sr','#34d3a1']].map(
             ([label,key,borderColor]) => ({label,borderColor,data:data.history.map(x => x[key]),pointRadius:0})),
     }});
 }

@@ -193,7 +193,7 @@ def _live(db, row):
         )
         book.cash = detail["cash"]
         if detail["position"]:
-            book.position = Position(**detail["position"])
+            book.position = Position(**{k:v for k,v in detail["position"].items() if k != "stop_distance"})
         enter, leave = paper._live_predicates(last, spec, book.position)
         reason, _ = paper._risk_exit_reason(book, risk, close, detail["peak"])
         side, qty = None, 0
@@ -206,7 +206,7 @@ def _live(db, row):
             )
         if side != first.side or qty != first.qty:
             issues.add("signal")
-        if close != first.intended_price or paper._bar_key(last.date) != detail["bar"]:
+        if close != detail.get("decision_price", first.intended_price) or paper._bar_key(last.date) != detail["bar"]:
             issues.add("data_or_action")
         history.append(
             {"date": detail["bar"], "signal": side, "expected": qty, "difference": first.qty - qty}

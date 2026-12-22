@@ -11,6 +11,7 @@ import pandas as pd
 from requests import RequestException
 
 from .. import limits, paper
+from ..journal.checklists import bind_account, enforce, fee_card
 from ..broker.base import BrokerError, BrokerTimeoutError
 from ..broker.factory import get_broker, require_kill_switch, require_live_allowed
 from ..data.quality import adjacent, session_hours
@@ -38,22 +39,23 @@ def _truthy(name):
 
 
 def executable_quote(symbol, meta):
-    provider = meta.get("resolved_provider") or meta.get("provider") or meta.get("broker") or "kite"
+    provider = meta.get("resolved_broker") or meta.get("broker")
+    if provider not in ("kite", "angel"):
+        raise ValueError("A primary broker quote is required")
     quote = get_adapter(provider).get_quote(symbol)
     last = float(quote.get("last") or quote.get("close") or 0)
     high = float(quote.get("high") or last)
     low = float(quote.get("low") or last)
     if not math.isfinite(last) or last <= 0:
         raise ValueError("Fresh executable quote unavailable")
-    if high == low or quote.get("locked") or quote.get("circuit"):
+    if not (math.isfinite(high) and math.isfinite(low) and 0 < low <= last <= high) or high == low or quote.get("locked") or quote.get("circuit"):
         raise ValueError("Locked quote")
     upper, lower = quote.get("upper_circuit"), quote.get("lower_circuit")
-    if upper is not None and last >= float(upper):
-        raise ValueError("Locked quote")
-    if lower is not None and last <= float(lower):
-        raise ValueError("Locked quote")
+    if (not upper or not lower or not math.isfinite(float(upper))
+            or not 0 < float(lower) < last < float(upper)):
+        raise ValueError("Locked or missing circuit bounds")
     volume = quote.get("volume")
-    if volume is not None and float(volume) <= 0:
+    if not volume or not math.isfinite(float(volume)) or float(volume) <= 0:
         raise ValueError("Insufficient liquidity")
     stamp = quote.get("date") or quote.get("timestamp")
     if not stamp:
@@ -65,9 +67,9 @@ def executable_quote(symbol, meta):
         else quoted.tz_convert("Asia/Kolkata")
     )
     clock = daily.now()
-    if quoted.date() != clock.date() or quoted > clock + pd.Timedelta(minutes=1):
+    if quoted.date() != clock.date() or abs(clock - quoted) > pd.Timedelta(minutes=1):
         raise ValueError("Fresh executable quote unavailable")
-    return {**quote, "last": last}
+    return {**quote, "last": last, "protected_price": float(upper)}
 
 
 def _window(clock):
@@ -107,6 +109,11 @@ def _eligible_session(row, intent):
         raise ValueError("Only live tickets can execute")
     paper.require_live_sizing(spec, meta)
     paper.require_live_market(meta)
+    broker = paper._broker_id(meta)
+    if (spec["universe"]["symbols"] != [intent.get("symbol")]
+            or bind_account(row.user_id, broker) != (broker, meta.get("account_key"))
+            or not meta.get("account_key")):
+        raise ValueError("Ticket instrument or broker account does not match the strategy owner")
     pending = meta.get("pending_order")
     if (
         row.status != "active"
@@ -142,7 +149,7 @@ def _quantity(row, spec, intent, quote):
     decision = intent["decision"]
     frozen = min(
         int(decision["quantity"]),
-        int(intent.get("max_quantity") or decision["quantity"]),
+        int(intent["max_quantity"]),
     )
     side = intent.get("side") or decision.get("side")
     if side not in ("BUY", "SELL"):
@@ -157,7 +164,7 @@ def _quantity(row, spec, intent, quote):
     affordable = paper.cap_live_buy_quantity(
         requested=frozen,
         cash=row.cash,
-        price=quote["last"],
+        price=quote["protected_price"],
         commission=row.commission,
         risk=risk,
         approved=frozen,
@@ -200,6 +207,7 @@ def arm(db, user, data):
         target.armed_until = None
         db.commit()
         return {"armed_until": None, "session_id": row.id}
+    enforce(db, user, row)
     clock = daily.now()
     latest = pd.Timestamp(datetime.combine(adjacent(clock.date(), 1), WINDOW[1]), tz=clock.tz)
     if data.get("until") in (None, ""):
@@ -260,6 +268,8 @@ def execute(db, user, run_id, data=None, *, cron=False):
         raise ValueError("Static egress is required for ticket execution")
     meta, spec = _eligible_session(row, intent)
     _limits_match(db, user, row, intent)
+    if not meta.get("pending_order"):
+        enforce(db, user, row)
     if not target:
         raise Conflict("Missing daily target")
     key = {
@@ -284,15 +294,32 @@ def execute(db, user, run_id, data=None, *, cron=False):
     run_id_exec = claim.id
     db.commit()
     try:
+        recovering = bool(meta.get("pending_order"))
         status = reconcile.reconcile(db, user, row)
         db.refresh(row)
-        recovering = bool(row.meta().get("pending_order"))
+        if recovering and not row.meta().get("pending_order"):
+            # Reconciliation consumed the intent. Never turn a retry into a new send.
+            last = row.meta().get("last_order") or {}
+            detail = {"reconciled": True, "pending": False, "resubmitted": False,
+                      "broker_status": last.get("status"), "filled_quantity": last.get("filled_quantity")}
+            ticket.status = "executed" if last.get("filled_quantity") else "blocked"
+            _finish(db, run_id_exec, uid, lease, "complete", detail)
+            return {"run": daily.describe(db, uid, run_id), "execution": detail}
+        _eligible_session(row, intent)
+        _limits_match(db, user, row, intent)
         if not status["matched"] or (status.get("pending") and not recovering):
             raise ValueError("Review reconciliation or outstanding orders")
         adapter = get_broker(paper._broker_id(meta))
-        adapter.market_status()
+        market = adapter.market_status()
+        if market.get("ok") is not True or market.get("open") is not True:
+            raise ValueError("Broker market unavailable")
         if adapter.supports_market_protection is not True:
             raise ValueError("No supported protected market order form")
+        rate = fee_card(paper._broker_id(meta), day)
+        if not rate or rate > row.commission:
+            raise ValueError("Current verified CNC fee coverage required")
+        if not _truthy("BROKER_API_POLICY_VERIFIED"):
+            raise ValueError("Operator review of broker API requirements is missing")
         quote = executable_quote(intent["symbol"], meta)
         side, quantity = _quantity(row, spec, intent, quote)
         if quantity <= 0 and not recovering:
@@ -306,8 +333,11 @@ def execute(db, user, run_id, data=None, *, cron=False):
             side=side,
             action=intent["decision"].get("action") or side,
             quantity=max(quantity, 1) if recovering else quantity,
-            price=quote["last"],
+            price=quote["protected_price"] if side == "BUY" else quote["last"],
             decision={
+                **{k: intent[k] for k in ("cash", "position", "peak", "observations")},
+                "atr": intent["decision"].get("atr"),
+                "forecast": intent["decision"].get("forecast"),
                 "ticket_run": plan["id"],
                 "frozen_quantity": intent["decision"]["quantity"],
                 "quote": quote["last"],
@@ -320,7 +350,10 @@ def execute(db, user, run_id, data=None, *, cron=False):
             bar_key=intent.get("bar"),
             bar_index=intent["decision"].get("decision_bar"),
         )
-        fill = (outcome.get("broker") or {}).get("average_price")
+        broker_result = outcome.get("broker")
+        if not isinstance(broker_result, dict):
+            broker_result = row.meta().get("last_order") or {}
+        fill = broker_result.get("average_price")
         detail = {
             "quantity": quantity,
             "frozen_quantity": intent["decision"]["quantity"],
@@ -328,11 +361,13 @@ def execute(db, user, run_id, data=None, *, cron=False):
             "simulated_open": simulated_open,
             "fill": fill,
             "difference": None if fill is None else float(fill) - float(simulated_open),
+            "broker_status": broker_result.get("status"),
+            "filled_quantity": broker_result.get("filled_quantity"),
             "pending": bool(outcome.get("pending_order")),
         }
         ticket = db.query(OpsTicket).filter_by(run_id=plan["id"], user_id=uid).first()
-        ticket.status = "executed" if not detail["pending"] else "approved"
-        db.commit()
+        ticket.status = ("approved" if detail["pending"] else
+                         "executed" if detail["filled_quantity"] else "blocked")
         _finish(db, run_id_exec, uid, lease, "complete", detail)
         return {"run": daily.describe(db, uid, plan["id"]), "execution": detail}
     except (

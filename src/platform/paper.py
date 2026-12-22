@@ -42,6 +42,7 @@ def _serialize_position(pos: Optional[Position]) -> Optional[dict]:
         "shares": pos.shares,
         "side": pos.side,
         "stop_price": pos.stop_price,
+        "stop_distance": pos.entry_price - pos.stop_price if pos.stop_price is not None else None,
         "take_price": pos.take_price,
     }
 
@@ -232,7 +233,7 @@ def require_live_sizing(spec: Dict[str, Any], meta: Optional[dict] = None, *,
                 meta.get("broker_product", "CNC"), meta.get("product", "CNC"), execution.get("product", "CNC"),
                 spec.get("product", "CNC")))):
         raise ValueError("Live execution supports single-symbol long-only CNC only.")
-    allowed_fills = (None, "same_close", "next_open") if enabled and forecast else (None, "same_close")
+    allowed_fills = (None, "same_close", "next_open")
     if execution.get("fill") not in allowed_fills or execution.get("capital_mode") not in (None, "compounding"):
         raise ValueError("Unsupported live fill or capital mode.")
     atr_stop = any(
@@ -274,6 +275,8 @@ def freeze_live_stop(risk: RiskConfig, df: pd.DataFrame, idx: int, price: float)
     }
     if distance is not None and (not math.isfinite(distance) or distance <= 0):
         raise BrokerError("Missing or stale stop distance; reconciliation required")
+    if distance and not risk.stop_loss_pct and risk.sizing_mode == "risk_percent":
+        terms["atr"] = float(distance) / risk.atr_stop_mult
     return terms
 
 
@@ -343,7 +346,8 @@ def live_forecast_decision(engine, row, spec, risk, df, idx, risk_reason, halted
             requested=delta, cash=engine.cash, price=price,
             commission=engine.commission, risk=risk,
         )
-        return ("BUY", "BUY", qty, {"forecast": detail}) if qty else (None, None, 0, {})
+        terms = freeze_live_stop(risk, frame, idx, price) if risk.stop_loss_pct else {}
+        return ("BUY", "BUY", qty, {"forecast": detail, **terms}) if qty else (None, None, 0, {})
     if delta < 0 and position > 0:
         return "SELL", "SELL", min(position, -delta), {"forecast": detail}
     return None, None, 0, {"forecast": detail}
@@ -855,6 +859,10 @@ def _settle_fill_delta(
     settled_notional = float(pending.get("settled_notional") or 0)
     if delta <= 0:
         return 0
+    if pending.get("requires_stop") and not pending.get("stop_distance"):
+        raise BrokerError("Missing frozen entry protection; reconciliation required")
+    if filled > int(pending["quantity"]):
+        raise BrokerError("Broker quantity exceeds the intent; reconciliation required")
     delta_notional = cum_notional - settled_notional
     fill_px = delta_notional / delta
     if not math.isfinite(fill_px) or fill_px <= 0:
@@ -927,6 +935,9 @@ def _submit_live(
     _require_live_session(db, session.user_id, meta)
     if meta.get("pending_order"):
         raise BrokerError("Reconcile the existing intent first.")
+    if not market_protection:
+        from .journal.checklists import enforce
+        enforce(db, db.get(User, session.user_id), session)
     order = {"symbol":symbol, "quantity":quantity if side=="BUY" else -quantity, "price":price,
              "cost":quantity*price*session.commission}
     if not policies.live_check(db,session,meta,order,bar_key,"intent"):
@@ -951,11 +962,18 @@ def _submit_live(
         "reservation":order,
         "requested_quantity": int((decision or {}).get("requested_quantity") or quantity),
         "stop_distance": (decision or {}).get("stop_distance"),
+        "requires_stop": side == "BUY" and bool(risk.stop_loss_pct or risk.sizing_mode == "risk_percent"),
+        "atr": (decision or {}).get("atr"),
         "atr_stop_mult": (decision or {}).get("atr_stop_mult"),
         "atr_period": (decision or {}).get("atr_period"),
         "decision_price": (decision or {}).get("decision_price") or price,
         "decision_bar": (decision or {}).get("decision_bar", bar_index),
     }
+    if intent["requires_stop"] and intent["stop_distance"] is None:
+        if risk.stop_loss_pct:
+            intent["stop_distance"] = float(intent["decision_price"]) * risk.stop_loss_pct / 100
+        else:
+            raise BrokerError("Missing entry protection")
     meta["pending_order"] = intent
     meta["last_acted_bar"] = bar_key
     audit.live(db, session, meta, intent, "submitting", detail=decision)

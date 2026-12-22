@@ -13,56 +13,35 @@ Primary users are India-first retail and independent quant traders who iterate o
 
 ## Product Purpose
 
-<!-- inferred -->
-AlgoTrader Studio lets traders describe a strategy in natural language, compile it to a safe Strategy Spec (DSL), backtest on India OHLCV, browse curated and community strategies, and paper-trade the same rules on a shared execution engine — with optional live broker orders (Zerodha/Angel) only after explicit server and session opt-in. Success means a trader can go from idea → validated Spec → evidence → paper session without leaving the app or writing unsafe code.
-
-## Positioning
-
-<!-- inferred -->
-The meaningfully different mechanism is **NL → editable, allowlisted Strategy Spec → same engine for backtest and paper**. Competitors may offer charting, Python notebooks, or black-box “AI strategies”; this product keeps the rules inspectable, India-first by default, and execution-consistent across Studio, Classic, and Paper.
+AlgoTrader Studio connects strategy research, simulation, portfolio risk and daily operating records for Indian markets. The editable strategy and the evidence behind each decision stay inspectable. Success means an owner can reproduce a test, trace a decision to a simulated fill or rejection and explain why a session is eligible or blocked.
 
 ## Operating Context
 
-<!-- inferred -->
-Frequent sessions: draft NL, compile, inspect Spec/warnings, backtest, skim metrics/equity/trades, save or share, step a paper session. Secondary: Classic named strategies with CSV upload; Library browse/load; auth for ownership of strategies, runs, and paper accounts. Light is typically desk lighting / evening screens — long Operate sessions, not a marketing glance.
+The nine workspaces support after-hours research and regular review. A guest can explore simulations. Signing in adds private strategies, saved trials, paper accounts, operating history and notes.
+
+| Workspace | Main decisions |
+|---|---|
+| Studio and Library | Compile a strategy into validated rules, inspect its assumptions and save a version |
+| Classic | Compare established strategies against a CSV history |
+| Research | Select on development data, inspect sensitivity and significance, then open a frozen holdout |
+| Portfolio | Model multiple instruments with shared cash and constrained weights |
+| Risk | Inspect returns, drawdowns, volatility bands, protection and limits |
+| Paper | Replay history or record forward practice with an independent simulated ledger |
+| Ops | Compare decisions with fills, reconcile balances, review daily plans and ticket outcomes |
+| Journal | Review strategy fit, annotate decisions, check evidence and export an IST month or quarter |
 
 ## Capabilities and Constraints
 
-Confirmed in Phase 1:
+The rule compiler and optional language model produce data for validation. Arbitrary Python does not run as a strategy. Research and paper execution share decision logic. A new strategy version, another user's evidence or a replayed history cannot substitute for matching forward practice. Automatic diary events are immutable through the application. Only owners can edit their own notes.
 
-- Auth: email/password + JWT; guest can explore; sign-in required for save/paper ownership paths
-- Views: Strategy Studio, Library, Classic Backtest, Paper Trading
-- NL compiler (rule-based; optional LLM refine) never executes — Spec is the contract
-- DSL validation; Classic backtest API preserved
-- Paper mode steps historical bars as simulated live feed
-- Stack: Flask modular monolith + vanilla HTML/CSS/JS SPA shell + Chart.js
-- Optional live broker routing (Kite/Angel) behind `BROKER_LIVE_ENABLED` + session confirm; paper remains default
-- Non-goals: SSO, arbitrary unsandboxed Python in prod path, paid marketplace, F&O/short-first live routing
+Portfolio and intraday experiments remain simulations. The execution boundary covers authorized long-only single-instrument delivery tickets. Adapter support for positive market-open verification is still required before real dispatch. The [operating guide](docs/operations.md) explains the independent controls, default-off capabilities and failure recovery.
 
-Undecided: formal accessibility standard beyond sensible defaults; final production brand lock beyond “AlgoTrader Studio”.
+## Design principles
 
-## Brand Commitments
+Keep the rules, warnings, currency and data source visible. Show paper and live records separately. Label quantities, simulation assumptions and unavailable values. Use a dark, high-contrast workspace with keyboard access, visible focus and labelled fields. Convey risk and readiness with text as well as colour.
 
-<!-- inferred from shipping product copy -->
-Product name: **AlgoTrader Studio**. Voice is direct, technical, India-aware (₹, BANKNIFTY/NIFTY-style examples). No separate logo asset beyond the in-app brand mark.
+## Project references
 
-## Evidence on Hand
-
-- Live Phase 1 UI: `frontend/index.html`, `frontend/styles.css`, `frontend/app.js`
-- Spec: `docs/superpowers/specs/2026-12-09-platform-phase1-design.md`
-- README feature list and API table
-- Bundled India sample data under `Equity_1min/`, `futures_1_day/`
-- Do not fabricate testimonials, customer logos, or performance claims beyond what the local engine / configured broker produces
-
-## Product Principles
-
-1. **Inspectable rules over magic** — Spec and warnings stay visible; never hide the contract behind AI chat chrome.
-2. **One execution truth** — Backtest and paper must feel like the same machine with different clocks.
-3. **India-first specificity** — Symbols, currency, and sample language should feel local without locking the core.
-4. **Operate for scan speed** — Dense work sessions need clear hierarchy, calm surfaces, and fast mode switching — not marketing clutter.
-5. **Preserve function while replacing look** — Redesign may replace visual world; workflows and capabilities stay.
-
-## Accessibility & Inclusion
-
-<!-- inferred default; no product-specific WCAG mandate stated -->
-Keyboard-reachable controls, visible focus, readable contrast for long sessions, and form labels on auth/studio inputs. No confirmed assistive-tech research yet.
+- The Flask application serves the mirrored interface from `public/`. Edit `frontend/` and synchronize every shipped file.
+- The [README](README.md) covers the runtime, data, API and test commands.
+- A clean checkout uses synthetic sample data when historical files are absent. Label simulation results as such.

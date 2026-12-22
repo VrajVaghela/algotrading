@@ -6,7 +6,7 @@
     <title>AlgoTrader Studio</title>
     <meta name="description" content="Build strategies in natural language, backtest on India market data, and paper trade.">
     <link rel="stylesheet" href="styles.css">
-    <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
@@ -16,7 +16,7 @@
                 <div class="brand-mark" aria-hidden="true"></div>
                 <div>
                     <div class="brand-name">AlgoTrader Studio</div>
-                    <div class="brand-sub">India-first · NL → DSL · Research · Paper</div>
+                    <div class="brand-sub">Equity research &amp; execution</div>
                 </div>
             </div>
             <nav class="nav-tabs" id="navTabs" aria-label="Primary">
@@ -713,7 +713,7 @@
                             </select>
                         </label>
                     </div>
-                    <p class="live-warning hidden" id="paperLiveWarning">Live orders require PostgreSQL, broker credentials, account authorization and confirmation. Only single-symbol, long-only CNC with percent-equity sizing is supported. Historical bars warm indicators; only fresh completed bars from a live feed can trigger orders.</p>
+                    <p class="live-warning hidden" id="paperLiveWarning">Live orders require PostgreSQL, broker credentials, account authorization and confirmation. Only single-symbol long-only CNC tickets qualify. Dynamic sizing requires separate operator approval. The current broker adapters cannot confirm an open market, so dispatch is blocked.</p>
                     <div class="row-actions">
                         <button type="button" class="btn-primary" id="paperStartBtn" disabled>Start from current Spec</button>
                         <button type="button" class="btn-secondary" id="paperStepBtn" disabled>Step 1 bar</button>
@@ -722,6 +722,7 @@
                         <button type="button" class="btn-ghost" id="paperStopBtn" disabled>Stop</button>
                     </div>
                     <label>Optional stop reason<input maxlength="500" id="stopReason" placeholder="Stop immediately and follow up later if blank"></label>
+                    <p id="startWarnings" role="status"></p>
                     <div class="metric-grid" id="paperMetrics"></div>
                     <p id="paperRisk" role="status"></p>
                     <button type="button" class="btn-secondary" id="paperParity" disabled>Check replay parity</button>
@@ -773,6 +774,43 @@
                     </div>
                     <div id="journalTimeline"></div>
                     <button id="journalMore" class="btn-ghost" hidden>Show older entries</button>
+                </div>
+                <div class="panel narrow">
+                    <h2>Strategy fit</h2>
+                    <p class="muted">Explore a research starting point. Your current strategy stays unchanged until you load a template.</p>
+                    <form id="fitForm">
+                        <label>Hours per day<input name="hours_per_day" type="number" value="1" min=".1" max="24" step=".1" required></label>
+                        <label>Experience<select name="skills"><option>beginner</option><option>intermediate</option><option>advanced</option></select></label>
+                        <label>Goal<select name="goal"><option>research</option><option>preservation</option><option>growth</option></select></label>
+                        <label>Capital (₹)<input type="number" name="capital" value="100000" min="1" required></label>
+                        <label>Drawdown tolerance (%)<input name="drawdown_tolerance" type="number" min=".1" step=".1" max="100" value="10" required></label>
+                        <label>Daily risk per block (₹)<input type="number" name="daily_icv" min=".01" step=".01" value="20" required></label>
+                        <label>Assumed net Sharpe<input type="number" name="expected_sr" min=".01" step=".01" value=".4" required></label>
+                        <button class="btn-primary">Review fit</button>
+                    </form>
+                    <p id="fitResult" role="status"></p>
+                    <div id="fitExample" hidden>
+                        <label>Example symbol<input id="fitSymbol" maxlength="24" pattern="[A-Za-z0-9.&amp;\-]+" required value="RELIANCE"></label>
+                        <button class="btn-secondary" id="fitTemplate">Load trend example in Studio</button>
+                    </div>
+                </div>
+                <div class="panel narrow">
+                    <h2>Live readiness</h2>
+                    <p class="muted">Check an existing session. Saving a review cannot place orders or arm a session.</p>
+                    <form id="reviewForm">
+                        <label>Session ID<input type="number" required min="1" id="reviewSession"></label>
+                        <button class="btn-secondary" type="button" id="checkReadiness">Check evidence</button>
+                        <div id="readinessResult" role="status"></div>
+                        <h3>Operating review</h3>
+                        <label class="check"><input type="checkbox" name="broker_terms">Broker permissions, costs and product rules reviewed</label>
+                        <label class="check"><input type="checkbox" name="connectivity">Host, clock, connection and monitoring checked</label>
+                        <label class="check"><input type="checkbox" name="backup">Backup access and recovery contacts tested</label>
+                        <label class="check"><input type="checkbox" name="recovery">Stop, restore and reconciliation rehearsed</label>
+                        <label class="check"><input type="checkbox" name="discipline">Loss limits and response to drawdown documented</label>
+                        <label class="check"><input type="checkbox" name="acknowledge_significance">I acknowledge missing significance evidence</label>
+                        <label>Reason for acknowledgement<textarea name="reason" maxlength="500" rows="2"></textarea></label>
+                        <button class="btn-secondary">Record review</button>
+                    </form>
                 </div>
             </section>
         </main>

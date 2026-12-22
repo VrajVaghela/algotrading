@@ -85,9 +85,12 @@ def place_market_order(
 ) -> OrderResult:
     """Submit a market order. Kill-switch is enforced at submission time."""
     require_kill_switch()
+    if not market_protection or not tag or product != "CNC":
+        raise BrokerError("Only tagged, protected CNC tickets may be submitted")
     adapter = get_broker(broker)
     if market_protection and adapter.supports_market_protection is not True:
         raise BrokerError("No supported protected market order form")
+    require_kill_switch()
     return adapter.place_order(
         OrderRequest(
             symbol=symbol,

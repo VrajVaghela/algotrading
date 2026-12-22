@@ -202,9 +202,11 @@ def _plan(db, user, row, mode, day):
     steps = record_steps(point, symbol)
     info = {"calendar": CALENDAR, "quality": quality, "live": live, "reconciled": True}
     intent = None
-    if mode == "semi" and point.get("pending_intent"):
+    if mode == "semi" and point.get("pending_intent") and "portfolio_config" in meta:
+        info["basket_proposal"] = point["pending_intent"]
+    elif mode == "semi" and point.get("pending_intent"):
         intent = {
-            "version": 1,
+            "version": 2 if live and paper.live_dynamic_enabled() else 1,
             "session_id": row.id,
             "symbol": symbol,
             "live": live,

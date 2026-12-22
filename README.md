@@ -2,6 +2,8 @@
 
 India-first algorithmic trading platform: describe strategies in natural language, compile them to a safe Strategy DSL, backtest on real OHLCV, and paper trade the same rules — on CSV replay or a live India market-data adapter.
 
+Start with [the operating guide](docs/operations.md) for a paper walkthrough, evidence requirements and recovery procedures. **Local execution defaults to paper.** The bundled broker adapters lack affirmative market-open evidence, so real order dispatch is blocked.
+
 ## Features
 
 - **Natural language → Strategy Spec (DSL)** with editable, validated rules
@@ -9,7 +11,9 @@ India-first algorithmic trading platform: describe strategies in natural languag
 - **Shared execution engine** for classic strategies, DSL backtests, and paper sessions
 - **Auth** (register/login JWT) with per-user strategies, runs, and paper accounts
 - **India market data adapters** — CSV replay, Yahoo (free/delayed), Zerodha Kite, Angel One
-- **Broker paper → live** — same DSL/paper session path; Zerodha/Angel orders only with explicit opt-in
+- **Ops** for reconciliations, daily plans, approval history and protected ticket simulation
+- **Journal** for owner notes, immutable decisions, strategy fit, session readiness and IST monthly or quarterly reports
+- **Portfolio and risk** for shared cash, forecast targets, allocation constraints, limits and volatility scenarios
 - **Risk controls** — stop-loss, take-profit, max-drawdown kill-switch
 - **Research** — parameter grid search, walk-forward validation, strategy compare, watchlists
 - **Library marketplace** — fork, like, and tag filters
@@ -23,7 +27,15 @@ cp .env.example .env   # optional; edit secrets locally, never commit .env
 python3 main.py serve --port 5000
 ```
 
-Open `http://localhost:5000`.
+Open `http://localhost:5000`. A clean checkout with no local data uses the bundled sample generator. The development database and user uploads are local.
+
+For a Windows checkout with a virtual environment, run the following in PowerShell from the repository root.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m flask --app src.api_server:app run --host 127.0.0.1 --port 5001 --no-reload
+```
+
+Open `http://127.0.0.1:5001` for this command.
 
 ### Optional LLM refinement
 
@@ -310,7 +322,7 @@ See [API and storage](docs/superpowers/specs/2026-12-22-saved-portfolios.md).
 
 ## Broker execution (paper → live)
 
-Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.
+Use Paper for simulated fills. Ops separates the after-close decision, approval and next-session checks. A direct session step cannot submit a protected ticket.
 
 | Gate | Requirement |
 |------|-------------|
@@ -321,15 +333,12 @@ Paper (simulated fills) remains the default. Live places real India equity marke
 | Session opt-in | `execution_mode=live` + JSON `confirm_live: true` on start |
 | Market data | Live feed only — CSV / upload replay cannot drive real orders |
 | Execution | Single-symbol long-only CNC. Default remains v1 `percent_equity`. `BROKER_LIVE_DYNAMIC=1` also allows vol-target, stop-risk and single-name v2, still cash-capped. |
-| Persistence | PostgreSQL for live execution; SQLite is never a live order ledger. |
+| Persistence | PostgreSQL for live execution. SQLite is for research and paper practice. |
+| Account | Dedicated broker identity matched to the numeric owner and instrument |
+| Readiness | Journal reports evidence gaps at start. Strict policy rejects gaps at start, arming and dispatch. |
+| Submission | Daily ticket, account controls, current verified costs, static egress, broker policy, open market, executable quote and order protection |
 
-```bash
-export BROKER_LIVE_ENABLED=1
-export BROKER_LIVE_ALLOWED_USERS=1   # numeric Studio user id from login/register
-export BROKER_PROVIDER=kite   # or angel | auto
-export KITE_API_KEY=...
-export KITE_ACCESS_TOKEN=...
-```
+See [the operating guide](docs/operations.md) for the exact evidence and configuration contract.
 
 Studio **Paper** view shows execution mode, broker, connection status, and a confirm checkbox for live. See `docs/superpowers/specs/2026-12-15-broker-paper-to-live.md`.
 
@@ -352,7 +361,12 @@ See [the integration contract](docs/superpowers/specs/2026-12-22-execution-gate.
 | `POST /api/strategies/compile-nl` | NL → Spec |
 | `GET /api/library` | Builtin + community + mine |
 | `POST /api/backtest/dsl` | Backtest a Spec (CSV or live frame) |
-| `POST /api/paper/start` + `/step` | Paper / live trading session |
+| `POST /api/paper/start` + `/step` | Create a session, advance paper or reconcile a pending order |
+| `GET/POST /api/journal` | Private event timeline and notes |
+| `PUT/DELETE /api/journal/<id>` | Manage an owned note |
+| `GET /api/journal/report?period=2026-Q4&format=html` | IST month or quarter export, JSON by default |
+| `POST /api/journal/fit-questionnaire` | Record strategy fit without changing the active spec |
+| `GET /api/journal/go-live-checklist?session_id=1` | Check current evidence. POST answers to save a review. |
 | `GET /api/broker/status` | Live routing readiness (no secret values) |
 | `GET /api/marketdata/providers` | Adapter readiness (no secret values) |
 | `GET\|POST /api/marketdata/ohlcv` | Normalized India OHLCV |
@@ -370,7 +384,7 @@ See [the integration contract](docs/superpowers/specs/2026-12-22-execution-gate.
 ## Tests
 
 ```bash
-python3 -m unittest tests.test_platform tests.test_marketdata tests.test_phase2 tests.test_broker -v
+DATABASE_URL="sqlite:///$(mktemp)" python3 -B -m unittest discover -s tests
 ```
 
 ## Design

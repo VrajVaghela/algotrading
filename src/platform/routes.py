@@ -21,6 +21,8 @@ from .http.research_routes import research_bp
 from .http.risk_routes import risk_bp
 from .http.ops_routes import ops_bp
 from .http.journal_routes import journal_bp
+from .journal import checklists
+from .ops import audit
 from .portfolio_risk.policies import record as record_risk_events
 from .research.robustness import add_trial, development, family_hash, trial_summary
 from .compare import compare_strategies
@@ -625,11 +627,27 @@ def api_paper_start():
         market_meta["broker_product"] = str(data.get("broker_product") or "CNC").upper()
         market_meta["confirm_live"] = True
         market_meta["authorized_user_id"] = g.user.id
+        market_meta["account_key"] = audit.account_key(resolved_broker)
     else:
         market_meta["broker"] = None
         market_meta["resolved_broker"] = None
+        broker_name, key = checklists.bind_account(g.user.id, broker_req)
+        market_meta.update(evidence_account=key, evidence_broker=broker_name)
 
     try:
+        readiness = None
+        if execution_mode == "live":
+            market_meta["half_spread"] = float(data["half_spread"] if data.get("half_spread") is not None
+                                               else RiskConfig.from_spec(spec).half_spread or 0)
+            candidate = PaperSession(user_id=g.user.id, spec_json=json.dumps(DSLStrategy(spec=spec).spec),
+                                     slippage=float(data.get("slippage", .0005)),
+                                     meta_json=json.dumps(json_safe(market_meta)),
+                                     initial_capital=float(data.get("initial_capital", 100000)),
+                                     commission=float(data.get("commission", .001)))
+            readiness = checklists.evaluate(g.db, g.user, candidate)
+            if checklists.strict() and not readiness["ready"]:
+                return jsonify(success=False, error="Readiness gaps: " + ", ".join(readiness["gaps"]),
+                               readiness=readiness), 400
         session = start_paper_session(
             g.db,
             user_id=g.user.id,
@@ -644,7 +662,8 @@ def api_paper_start():
         )
     except (ValueError, TypeError, BrokerError) as e:
         return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
-    return jsonify({"success": True, "session": session_to_dict(session, total_bars=len(df))})
+    return jsonify(success=True, session=session_to_dict(session, total_bars=len(df)),
+                   readiness=readiness, warnings=readiness["gaps"] if readiness else [])
 
 
 @platform_bp.route("/paper/<int:session_id>/step", methods=["POST"])
@@ -669,7 +688,10 @@ def api_paper_step(session_id: int):
         return _stopped_response(session, reconcile_stopped_session)
     if live_exec and not meta.get("pending_order"):
         try:
-            require_live_sizing(json.loads(session.spec_json), meta)
+            live_spec = json.loads(session.spec_json)
+            require_live_sizing(live_spec, meta)
+            if live_spec.get("execution", {}).get("fill") == "next_open" or "forecast" in live_spec:
+                return json_error("Use daily plan tickets for live execution")
             require_live_allowed(
                 execution_mode="live",
                 confirm_live=meta.get("confirm_live"),
