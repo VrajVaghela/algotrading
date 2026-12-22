@@ -175,15 +175,55 @@ def fixed_decision(engine, row, spec, risk_reason, halted):
     return None, None, 0
 
 
+def live_dynamic_enabled() -> bool:
+    """Separate default-off switch for live vol-target, stop-risk and single-name v2."""
+    return str(os.environ.get("BROKER_LIVE_DYNAMIC") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def live_cash_fraction(risk: RiskConfig) -> float:
+    """Authorized cash fraction for a live BUY. Never above 1, never raised by leverage."""
+    if risk.forecast or risk.sizing_mode != "percent_equity":
+        return max(0.0, min(1.0, float(risk.max_leverage)))
+    return max(0.0, min(1.0, float(risk.position_size)))
+
+
+def cap_live_buy_quantity(*, requested: int, cash: float, price: float, commission: float,
+                          risk: RiskConfig, approved: Optional[int] = None) -> int:
+    """Shrink a live BUY to cash, fees and any tighter approved quantity. Never round up."""
+    requested = max(0, int(requested))
+    affordable = quantity_from_notional(
+        cash=cash, price=price, position_size=live_cash_fraction(risk), commission=commission,
+    )
+    capped = min(requested, affordable)
+    if approved is not None:
+        capped = min(capped, max(0, int(approved)))
+    return max(0, capped)
+
+
 def require_live_fixed_sizing(spec: Dict[str, Any], meta: Optional[dict] = None) -> None:
     """Live broker orders keep PR #10 percent-equity sizing and the cash cap."""
+    require_live_sizing(spec, meta, dynamic=False)
+
+
+def require_live_sizing(spec: Dict[str, Any], meta: Optional[dict] = None, *,
+                        dynamic: Optional[bool] = None) -> None:
+    """Authorize a live spec. Dynamic modes stay off unless BROKER_LIVE_DYNAMIC is set."""
     meta = meta or {}
+    enabled = live_dynamic_enabled() if dynamic is None else bool(dynamic)
     execution = spec.get("execution") or {}
     if not isinstance(execution, dict):
         raise ValueError("Live execution must be an object.")
     if execution.get("cost_preset") is not None:
         raise ValueError("India fee scenarios are simulation-only.")
-    if spec.get("version", 1) != 1 or "forecast" in spec:
+    forecast = "forecast" in spec
+    version = spec.get("version", 2 if forecast else 1)
+    if not enabled:
+        if version != 1 or forecast:
+            raise ValueError("Live execution requires a v1 strategy.")
+    elif forecast:
+        if version != 2 or len((spec.get("universe") or {}).get("symbols", [])) != 1:
+            raise ValueError("Live v2 execution supports a single-name forecast only.")
+    elif version != 1:
         raise ValueError("Live execution requires a v1 strategy.")
     risk = RiskConfig.from_spec(spec)
     if (risk.allow_short or (spec.get("entry") or {}).get("short") or (spec.get("exit") or {}).get("short")
@@ -192,7 +232,8 @@ def require_live_fixed_sizing(spec: Dict[str, Any], meta: Optional[dict] = None)
                 meta.get("broker_product", "CNC"), meta.get("product", "CNC"), execution.get("product", "CNC"),
                 spec.get("product", "CNC")))):
         raise ValueError("Live execution supports single-symbol long-only CNC only.")
-    if execution.get("fill") not in (None, "same_close") or execution.get("capital_mode") not in (None, "compounding"):
+    allowed_fills = (None, "same_close", "next_open") if enabled and forecast else (None, "same_close")
+    if execution.get("fill") not in allowed_fills or execution.get("capital_mode") not in (None, "compounding"):
         raise ValueError("Unsupported live fill or capital mode.")
     atr_stop = any(
         any(block.get(key) is not None for key in ("atr_stop", "atr_stop_mult", "atr_stop_multiplier"))
@@ -200,13 +241,127 @@ def require_live_fixed_sizing(spec: Dict[str, Any], meta: Optional[dict] = None)
         for block in (spec, spec.get("constraints") or {}, spec.get("sizing") or {}, execution,
                       meta, meta.get("risk") or {})
     )
-    if (risk.sizing_mode != "percent_equity" or atr_stop or not math.isfinite(risk.sizing_value)
+    allowed_modes = {"percent_equity", "volatility_target", "risk_percent"} if enabled else {"percent_equity"}
+    if (risk.sizing_mode not in allowed_modes or (atr_stop and not enabled)
+            or not math.isfinite(risk.sizing_value)
             or not math.isfinite(risk.max_leverage) or risk.sizing_value < 0):
         raise ValueError(
             "Live broker execution supports percent_equity sizing only. "
             "Volatility-target, risk-percent, fixed-share sizing, and ATR stops "
             "are not available in live mode."
+            if not enabled else
+            "Live dynamic execution supports percent_equity, volatility_target, "
+            "risk_percent and single-name v2 only."
         )
+    if enabled and (forecast or risk.sizing_mode in ("volatility_target", "risk_percent")
+                    or risk.stop_loss_pct):
+        risk.bind_frame_cadence(pd.DataFrame(), meta=meta, spec=spec,
+                                request_timeframe=meta.get("explicit_timeframe"))
+        if forecast and risk.timeframe not in (None, "1d"):
+            raise ValueError("Forecast replay requires daily history")
+
+
+def freeze_live_stop(risk: RiskConfig, df: pd.DataFrame, idx: int, price: float) -> Dict[str, Any]:
+    """Capture the decision-time stop distance. Never recompute this at settlement."""
+    stop_fn = risk.stop_distance_fn(df)
+    distance = None if stop_fn is None else stop_fn(price, idx)
+    terms = {
+        "stop_distance": None if distance is None else float(distance),
+        "atr_stop_mult": float(risk.atr_stop_mult),
+        "atr_period": int(risk.atr_period),
+        "decision_price": float(price),
+        "decision_bar": int(idx),
+    }
+    if distance is not None and (not math.isfinite(distance) or distance <= 0):
+        raise BrokerError("Missing or stale stop distance; reconciliation required")
+    return terms
+
+
+def live_dynamic_decision(engine, row, spec, risk, df, idx, risk_reason, halted,
+                          share_sizer, stop_distance_fn):
+    """Paper-equivalent live decision using confirmed cash and the completed bar."""
+    if "forecast" in spec:
+        return live_forecast_decision(engine, row, spec, risk, df, idx, risk_reason, halted)
+    price = float(row["close"])
+    if risk_reason and engine.position is not None:
+        qty = int(round(float(engine.position.shares)))
+        return risk_reason, "SELL", qty, {}
+    if halted:
+        return None, None, 0, {}
+    enter, leave = _live_predicates(row, spec, engine.position)
+    if engine.position is None and enter:
+        equity = engine._calculate_equity(price)
+        if share_sizer is None:
+            requested = quantity_from_notional(
+                cash=engine.cash, price=price, position_size=engine.position_size,
+                commission=engine.commission,
+            )
+        else:
+            requested = int(math.floor(float(share_sizer(equity, price, idx))))
+        qty = cap_live_buy_quantity(
+            requested=requested, cash=engine.cash, price=price,
+            commission=engine.commission, risk=risk,
+        )
+        terms = freeze_live_stop(risk, df, idx, price) if stop_distance_fn is not None else {}
+        if stop_distance_fn is not None and terms.get("stop_distance") is None:
+            return None, None, 0, {}
+        return ("BUY", "BUY", qty, terms) if qty else (None, None, 0, {})
+    if engine.position is not None and engine.position.side == "LONG" and leave:
+        return "SELL", "SELL", int(round(float(engine.position.shares))), {}
+    return None, None, 0, {}
+
+
+def live_forecast_decision(engine, row, spec, risk, df, idx, risk_reason, halted):
+    """Share the v2 target with paper; live still submits a broker order."""
+    from .forecast.engine import signed_shares, target_position, _daily_panel
+    from .forecast.combine import combine
+    from .forecast.vol import ewma_vol
+
+    if risk.timeframe not in (None, "1d"):
+        raise ValueError("Forecast replay requires daily history")
+    symbol = spec["universe"]["symbols"][0]
+    frame = df.iloc[: idx + 1].copy()
+    panel = _daily_panel(frame, symbol)
+    forecasts = combine(panel, spec["forecast"])
+    sigma = ewma_vol(panel.close.where(panel.tradable), spec["forecast"].get("vol_span", 36))
+    price = float(row["close"])
+    forecast = forecasts.combined[symbol].iat[idx]
+    inst_vol = sigma[symbol].iat[idx]
+    position = signed_shares(engine.position)
+    equity = engine._calculate_equity(price)
+    detail = target_position(
+        price=price, position=position, sigma=inst_vol, forecast=forecast,
+        annual_target=risk.target_annual_vol, capital=equity,
+        max_leverage=risk.max_leverage, allow_short=False,
+        force_flat=bool(risk_reason) or halted or equity <= 0,
+        inertia=float((spec.get("execution") or {}).get("inertia", 0.10)),
+        cash=max(0.0, engine.cash),
+    )
+    delta = int(detail.get("delta") or 0)
+    if delta > 0:
+        qty = cap_live_buy_quantity(
+            requested=delta, cash=engine.cash, price=price,
+            commission=engine.commission, risk=risk,
+        )
+        return ("BUY", "BUY", qty, {"forecast": detail}) if qty else (None, None, 0, {})
+    if delta < 0 and position > 0:
+        return "SELL", "SELL", min(position, -delta), {"forecast": detail}
+    return None, None, 0, {"forecast": detail}
+
+
+def apply_frozen_stop(engine: BacktestEngine, pending: Dict[str, Any]) -> None:
+    """Anchor a long stop to confirmed VWAP minus the original decision distance."""
+    if pending.get("side") != "BUY" or engine.position is None:
+        return
+    distance = pending.get("stop_distance")
+    if distance is None:
+        return
+    distance = float(distance)
+    vwap = float(engine.position.entry_price)
+    stop = vwap - distance
+    if not math.isfinite(distance) or distance <= 0 or not math.isfinite(vwap) or vwap <= 0 or not math.isfinite(stop) or stop <= 0:
+        raise BrokerError("Missing or invalid frozen stop; reconciliation required")
+    engine.position.stop_price = stop
 
 
 def _require_live_session(db: Session, user_id: int, meta: dict, *, reconcile: bool = False) -> None:
@@ -263,7 +418,7 @@ def start_paper_session(
     bar_index = 0
     if _execution_mode(meta) == "live":
         require_live_market(meta)
-        require_live_fixed_sizing(spec, meta)
+        require_live_sizing(spec, meta)
         meta["authorized_user_id"] = user_id
         _require_live_session(db, user_id, meta)
         meta["account_key"] = audit.account_key(_broker_id(meta))
@@ -713,6 +868,7 @@ def _settle_fill_delta(
     )
     pending["settled_quantity"] = filled
     pending["settled_notional"] = cum_notional
+    apply_frozen_stop(engine, pending)
     fills.append(
         {
             "date": str(date),
@@ -749,7 +905,21 @@ def _submit_live(
     if quantity <= 0:
         raise BrokerError(f"Refusing live order with non-positive quantity ({quantity})")
     require_step_lease(db, session, lease)
-    require_live_fixed_sizing(json.loads(session.spec_json), meta)
+    spec = json.loads(session.spec_json)
+    require_live_sizing(spec, meta)
+    if side == "BUY":
+        risk = RiskConfig.from_spec(spec)
+        capped = cap_live_buy_quantity(
+            requested=quantity, cash=session.cash, price=price,
+            commission=session.commission, risk=risk,
+        )
+        if capped < quantity:
+            decision = dict(decision or {})
+            decision["requested_quantity"] = quantity
+            decision["capped_quantity"] = capped
+            quantity = capped
+        if quantity <= 0:
+            raise BrokerError("Live BUY exceeds authorized cash")
     _require_live_session(db, session.user_id, meta)
     if meta.get("pending_order"):
         raise BrokerError("Reconcile the existing intent first.")
@@ -775,6 +945,12 @@ def _submit_live(
         "settled_quantity": 0,
         "settled_notional": 0.0,
         "reservation":order,
+        "requested_quantity": int((decision or {}).get("requested_quantity") or quantity),
+        "stop_distance": (decision or {}).get("stop_distance"),
+        "atr_stop_mult": (decision or {}).get("atr_stop_mult"),
+        "atr_period": (decision or {}).get("atr_period"),
+        "decision_price": (decision or {}).get("decision_price") or price,
+        "decision_bar": (decision or {}).get("decision_bar", bar_index),
     }
     meta["pending_order"] = intent
     meta["last_acted_bar"] = bar_key
@@ -980,13 +1156,19 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
     # Live warmup / bar completion still uses the session fetch interval.
     timeframe = str(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe") or "1d")
     if live:
-        require_live_fixed_sizing(spec, meta)
+        require_live_sizing(spec, meta)
         if not meta.get("last_acted_bar") or "halted" not in meta or "peak_equity" not in meta:
             raise BrokerError("Live session missing completed-bar watermark or risk state")
         signals_df = _compute_indicators(df, spec)
         _require_live_session(db, session.user_id, meta)
-        # Live keeps PR #10 percent-equity sizing. Do not bind ATR cadence or stops.
-        share_sizer, stop_distance_fn = None, None
+        if live_dynamic_enabled():
+            risk.bind_frame_cadence(
+                df, meta=meta, spec=spec, request_timeframe=meta.get("explicit_timeframe"),
+            )
+            share_sizer, stop_distance_fn = risk.execution_hooks(signals_df)
+        else:
+            # Live keeps PR #10 percent-equity sizing. Do not bind ATR cadence or stops.
+            share_sizer, stop_distance_fn = None, None
         half_spread = 0.0
     else:
         # Sizing cadence must not treat a defaulted meta timeframe as a CSV request field.
@@ -1121,7 +1303,14 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         policies.checkpoint(db,session,meta,gate)
         if risk_reason == "MAX_DD":
             halted = True
-        traded, intended_side, intended_qty = fixed_decision(engine, row, spec, risk_reason, halted)
+        frozen = {}
+        if live_dynamic_enabled():
+            traded, intended_side, intended_qty, frozen = live_dynamic_decision(
+                engine, row, spec, risk, signals_df, idx, risk_reason, halted,
+                share_sizer, stop_distance_fn,
+            )
+        else:
+            traded, intended_side, intended_qty = fixed_decision(engine, row, spec, risk_reason, halted)
         if traded in ("BUY", "SELL"):
             signal = 1 if traded == "BUY" else -1
 
@@ -1142,7 +1331,8 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
                         bar_key=key,
                         price=close,
                         decision={"observations":audit.observations(df.iloc[:idx+1]), "cash":engine.cash,
-                                  "position":_serialize_position(engine.position), "peak":peak_equity},
+                                  "position":_serialize_position(engine.position), "peak":peak_equity,
+                                  "requested_quantity": intended_qty, **frozen},
                         lease=lease,
                     )
                     last_acted = key

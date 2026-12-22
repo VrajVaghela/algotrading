@@ -58,7 +58,7 @@ from .paper import (
     commit_owned_session,
     reconcile_stopped_session,
     release_session_step,
-    require_live_fixed_sizing,
+    require_live_sizing,
     require_live_market,
     session_to_dict,
     start_paper_session,
@@ -595,7 +595,7 @@ def api_paper_start():
         if data.get("risk"):
             spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
         if execution_mode == "live":
-            require_live_fixed_sizing(spec, data)
+            require_live_sizing(spec, data)
             if data.get("strategy_id"):
                 owned = g.db.query(StrategyRecord).filter_by(
                     id=int(data["strategy_id"]), user_id=g.user.id
@@ -667,7 +667,7 @@ def api_paper_step(session_id: int):
         return _stopped_response(session, reconcile_stopped_session)
     if live_exec and not meta.get("pending_order"):
         try:
-            require_live_fixed_sizing(json.loads(session.spec_json), meta)
+            require_live_sizing(json.loads(session.spec_json), meta)
             require_live_allowed(
                 execution_mode="live",
                 confirm_live=meta.get("confirm_live"),
