@@ -185,6 +185,7 @@ class API(unittest.TestCase):
             self.assertIn('id="convertPortfolio"', page.text)
             self.assertIn('id="replayPortfolio"', page.text)
             self.assertIn('id="runPairLab"', page.text)
+            self.assertIn('id="hedgeChart"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -221,8 +222,27 @@ class API(unittest.TestCase):
             assert.match($('pairStatus').textContent,/log.*100 matched bars.*3 excluded/);
             assert.match($('pairTable').innerHTML,/&lt;TCS&gt;.*Do not reject.*-3.100 · 2 · 97.*-3.400/);
             assert.match($('pairNotes').textContent,/does not prove/);
+            $('pairMethod').value='johansen';
+            $('pairMethod').change();
+            result = {success:true,method:'johansen',sample:{bars:200},symbols:['A','B'],
+                rank:1,tests:[],anchor:0,vectors:[[1,-1.5]],history:[{rank:1,spread:5,vector:[1,-1.5]}]};
+            await $('runPairLab').click();
+            assert.equal(sent.method,'johansen');
+            assert.equal(sent.lag,1);
+            assert.match($('pairStatus').textContent,/Trace rank at 5%: 1/);
+            assert.match($('pairTable').innerHTML,/-1.5000/);
+            $('pairMethod').value='normalized';
+            $('pairMethod').change();
+            result = {success:true,method:'kalman',mode:'normalized',sample:{bars:100},symbols:['A','B'],
+                history:[{predicted_beta:1,beta:2,z:-1.5,q:.001,spread:2}]};
+            await $('runPairLab').click();
+            assert.equal(sent.transform,'levels');
+            assert.equal(sent.mode,'normalized');
+            assert.match($('pairTable').innerHTML,/Innovation z.*-1.5000/);
+            assert.equal($('hedgePlot').hidden,false);
             result = {success:false,error:'No matched observations'};
             await $('runPairLab').click();
+            assert.equal($('hedgePlot').hidden,true);
             assert.equal($('pairTable').innerHTML,'');
             assert.equal($('pairStatus').textContent,'No matched observations');
             $('portfolioSymbols').value = 'ABC, XYZ';

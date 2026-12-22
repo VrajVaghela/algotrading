@@ -1460,18 +1460,78 @@ function renderPairLab(data) {
         'The variance-ratio z assumes homoskedastic increments. Half-life is unavailable for a nonnegative slope.';
 }
 
+function renderHedges(data) {
+    const {start, end, bars, dropped} = data.sample;
+    const fmt = x => Number(x).toFixed(4);
+    const rows = [];
+    const series = [['Spread', p => p.spread]];
+    $('pairStatus').textContent = `${data.method} · ${data.mode || data.transform} · ${bars} matched bars, ${start} to ${end}. ${dropped} excluded.`;
+    if (data.method === 'kalman') {
+        const last = data.history.at(-1);
+        rows.push(['Predicted β', fmt(last.predicted_beta)], ['Updated β', fmt(last.beta)],
+            ['Innovation z', fmt(last.z)], ['Prediction variance Q', fmt(last.q)]);
+        series.push(['Pre-update z', p => p.z], ['Predicted hedge (shares)', p => p.predicted_beta],
+            ['Updated hedge (shares)', p => p.beta]);
+        $('pairNotes').textContent = `${data.symbols[0]} on ${data.symbols[1]}. Spread in ₹ uses the prior hedge. ` +
+            `δ = ${data.delta}, measurement variance = ${data.ve}. ` +
+            (data.mode === 'raw' ? 'Raw estimates depend on price units.' : 'Each price is scaled by its initial close.');
+    } else {
+        $('pairStatus').textContent += ` Trace rank at 5%: ${data.rank} · lag ${data.lag}.`;
+        rows.push(['Null rank', 'Trace / 95%', 'Max eigen / 95%']);
+        data.tests.forEach(t => rows.push([t.rank, `${fmt(t.trace)} / ${fmt(t.trace_critical[1])}`,
+            `${fmt(t.max_eigen)} / ${fmt(t.max_critical[1])}`]));
+        rows.push(['Leg', 'First vector', '']);
+        data.symbols.forEach((s, i) => {
+            rows.push([s, fmt(data.vectors[0][i]), '']);
+            if (i !== data.anchor) series.push([`Weight · ${s}`, p => p.vector[i]]);
+        });
+        series.push(['Trace rank at 5%', p => p.rank]);
+        $('pairNotes').textContent = `Full-sample vector normalized to ${data.symbols[data.anchor]}. ` +
+            `History uses ${data.window} prior bars every ${data.stride} sessions. ` +
+            (data.history.length ? 'A vector alone does not imply cointegration.' : 'Request more bars to see rolling fits.');
+    }
+    $('pairTable').innerHTML = '<table><tbody>' + rows.map(row =>
+        '<tr>' + row.map(cell => `<td>${escapeHtml(cell)}</td>`).join('') + '</tr>').join('') + '</tbody></table>';
+    if (!data.history.length) return;
+    $('hedgePlot').hidden = false;
+    const selector = $('hedgeSeries');
+    selector.innerHTML = series.map(([label],i) => `<option value="${i}">${escapeHtml(label)}</option>`).join('');
+    selector.value = '0';
+    selector.onchange = () => {
+        state.hedgeChart = lineChart($('hedgeChart'), data.history.map(p => p.date),
+            data.history.map(series[selector.value][1]), state.hedgeChart);
+    };
+    selector.onchange();
+}
+
+$('pairMethod')?.addEventListener('change', () => {
+    const mode = $('pairMethod').value;
+    const kalman = ['raw', 'normalized'].includes(mode);
+    $('pairTransform').disabled = $('pairLag').disabled = kalman;
+    $('pairTransform').value = mode === 'unit' ? 'log' : 'levels';
+    $('pairLag').value = mode === 'johansen' ? '1' : '';
+    $('pairLag').placeholder = mode === 'unit' ? 'Auto (AIC)' : '—';
+});
+
 $('runPairLab')?.addEventListener('click', async () => {
     $('pairStatus').textContent = 'Matching daily observations…';
     $('pairTable').innerHTML = '';
     $('pairNotes').textContent = '';
+    $('hedgePlot').hidden = true;
     try {
         setLoading(true);
         const symbols = $('pairSymbols').value.split(',').map(s => s.trim()).filter(Boolean);
-        const path = symbols.length === 1 ? 'stationarity' : 'cointegration';
+        const mode = $('pairMethod').value;
+        const kalman = ['raw', 'normalized'].includes(mode);
+        const path = kalman ? 'kalman' : mode === 'johansen' || symbols.length !== 1 ? 'cointegration' : 'stationarity';
         const body = {symbols, source:'yahoo', timeframe:'1d', adjusted:true,
             transform:$('pairTransform').value, lookback:Number($('pairBars').value),
             lag:$('pairLag').value === '' ? null : Number($('pairLag').value)};
-        renderPairLab(await api(`/api/research/${path}`, {method:'POST', body:JSON.stringify(body)}));
+        if (kalman) body.mode = mode;
+        if (mode === 'johansen') body.method = mode;
+        const data = await api(`/api/research/${path}`, {method:'POST', body:JSON.stringify(body)});
+        if (kalman || mode === 'johansen') renderHedges(data);
+        else renderPairLab(data);
     } catch (e) {
         $('pairStatus').textContent = e.message;
     } finally {

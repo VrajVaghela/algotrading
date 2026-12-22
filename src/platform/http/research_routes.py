@@ -26,7 +26,8 @@ from ..research.robustness import (
 from ..research.significance import significance
 from ..research.walkforward import evaluate, run_folds
 from ..risk import merge_risk_into_spec
-from ..stats.cointegration import pair_report
+from ..stats.cointegration import johansen_report, pair_report
+from ..stats.kalman import kalman_report
 from ..web import auth_required, json_error, optional_auth, rate_limited
 from .analytics_routes import save_research
 from .forecast_routes import daily_panel
@@ -201,7 +202,9 @@ def lab_inputs(data, count):
             raise NotFound("Watchlist not found")
         names = watch.symbols()
     names = validate_symbols(names)
-    if len(names) != count:
+    if count is None and not 2 <= len(names) <= 12:
+        raise ValueError("Johansen requires two to twelve instruments")
+    if count is not None and len(names) != count:
         raise ValueError(f"Expected {count} distinct instrument(s)")
     selectors = {"timeframe": universe.get("timeframe", "1d"), **data}
     panel = daily_panel(selectors, names, 1)
@@ -239,23 +242,41 @@ def lab_inputs(data, count):
 
 @research_bp.post("/stationarity", defaults={"method": "adf"})
 @research_bp.post("/cointegration", defaults={"method": "cadf"})
+@research_bp.post("/kalman", defaults={"method": "kalman"})
 @optional_auth
 @rate_limited
 @limits.bounded
 def pair_lab(method):
     data = request.get_json()
-    if not isinstance(data, dict) or data.get("method", method) != method:
+    if not isinstance(data, dict):
+        return json_error("Expected a JSON object")
+    if method == "cadf" and data.get("method") == "johansen":
+        method = "johansen"
+    if data.get("method", method) != method:
         return json_error(f"Expected a JSON object for {method}")
     lag = data.get("lag")
     horizon = data.get("horizon", 2)
-    transform = data.get("transform", "log")
+    transform = data.get("transform", "log" if method in ("adf", "cadf") else "levels")
     if lag is not None and (type(lag) is not int or lag < 0):
         return json_error("Expected a nonnegative integer lag or null for AIC")
     if transform not in ("log", "levels") or type(horizon) is not int or horizon < 2:
         return json_error("Choose log or levels and an integer variance-ratio horizon of at least two")
     try:
-        panel, spec = lab_inputs(data, 2 if method == "cadf" else 1)
-        report = pair_report(panel, transform=transform, lag=lag, horizon=horizon)
+        if method == "johansen":
+            if data.get("det_order", 0) != 0 or (lag is not None and lag > 5):
+                return json_error("Use the constant case with zero to five lagged differences")
+            panel, spec = lab_inputs(data, None)
+            report = johansen_report(panel, 1 if lag is None else lag, data.get("anchor", 0),
+                                     transform, data.get("window", 126), data.get("stride", 21))
+        elif method == "kalman":
+            mode = data.get("mode", "normalized")
+            if mode not in ("normalized", "raw") or transform != "levels" or lag is not None:
+                return json_error("Kalman requires price levels, normalized or raw, and no lag")
+            panel, spec = lab_inputs(data, 2)
+            report = kalman_report(panel, mode, data.get("delta", .0001), data.get("ve", .001))
+        else:
+            panel, spec = lab_inputs(data, 2 if method == "cadf" else 1)
+            report = pair_report(panel, transform=transform, lag=lag, horizon=horizon)
         if g.user:
             limits.remaining()
             report["run_id"] = save_research(method, spec or {"symbols": panel.symbols}, data, report)

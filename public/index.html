@@ -373,7 +373,13 @@
                         </table>
                     </div>
                     <h2>Pair Lab</h2>
-                    <p class="muted">Enter one symbol for stationarity or two for cointegration. The first is the response (Y); the reverse fit is for comparison only. Uses adjusted Yahoo daily closes.</p>
+                    <p class="muted">The first symbol is the response (Y) or Johansen anchor. Reverse CADF is for comparison only. Uses adjusted Yahoo daily closes.</p>
+                    <label>Test<select id="pairMethod">
+                        <option value="unit">ADF / CADF · 1–2 symbols</option>
+                        <option value="johansen">Johansen rank · 2–12 symbols</option>
+                        <option value="normalized">Kalman · 2 symbols, normalized</option>
+                        <option value="raw">Kalman · 2 symbols, raw prices</option>
+                    </select></label>
                     <label>Symbols, in order<input id="pairSymbols" value="INFY, TCS"></label>
                     <div class="row-actions">
                         <label>Transform<select id="pairTransform">
@@ -387,6 +393,10 @@
                     <p role="status" id="pairStatus"></p>
                     <div class="table-wrap" id="pairTable"></div>
                     <p class="muted" id="pairNotes"></p>
+                    <div id="hedgePlot" hidden>
+                        <label>History<select id="hedgeSeries"></select></label>
+                        <canvas id="hedgeChart"></canvas>
+                    </div>
                 </div>
             </section>
 
