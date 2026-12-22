@@ -220,6 +220,58 @@ class OrderAudit(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class OpsTarget(Base):
+    __tablename__ = "ops_targets"
+    __table_args__ = (UniqueConstraint("user_id", "session_id"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    session_id = Column(Integer, nullable=False)
+    mode = Column(String(16), nullable=False)
+    scheduled = Column(Boolean, nullable=False, default=False)
+
+
+class OpsRun(Base):
+    __tablename__ = "ops_runs"
+    __table_args__ = (UniqueConstraint("user_id", "target_id", "session_date", "phase"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    target_id = Column(Integer, nullable=False)
+    session_date = Column(String(10), nullable=False)
+    phase = Column(String(16), nullable=False)
+    status = Column(String(16), nullable=False)
+    lease = Column(String(64))
+    expires_at = Column(DateTime)
+    started_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    finished_at = Column(DateTime)
+    steps_json = Column(Text, nullable=False, default="[]")
+    detail_json = Column(Text, nullable=False, default="{}")
+
+
+class OpsTicket(Base):
+    __tablename__ = "ops_tickets"
+
+    run_id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    intent_json = Column(Text, nullable=False)
+    status = Column(String(16), nullable=False)
+    decided_at = Column(DateTime)
+
+
+class OpsAlert(Base):
+    __tablename__ = "ops_alerts"
+    __table_args__ = (UniqueConstraint("user_id", "event_key"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    event_key = Column(String(96), nullable=False)
+    severity = Column(String(16), nullable=False)
+    message = Column(Text, nullable=False)
+    acknowledged = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class PaperSession(Base):
     __tablename__ = "paper_sessions"
 

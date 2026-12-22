@@ -197,6 +197,7 @@ class API(unittest.TestCase):
             self.assertIn('id="loadLimits"', page.text)
             self.assertIn('id="paperRisk"', page.text)
             self.assertIn('id="opsReconcile"', page.text)
+            self.assertIn('id="dailyRun"', page.text)
             self.assertIn('id="paperParity"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
@@ -234,6 +235,22 @@ class API(unittest.TestCase):
             assert.equal(sent.session_id,4);
             assert.equal($('opsStatus').textContent,result.error);
             assert.equal($('opsResults').innerHTML,'');
+            $('dailyMode').value = 'semi';
+            result = {success:true,run:{id:9,status:'complete',detail:{quality:[{symbol:'ABC',warnings:['Unknown price basis']}]},
+                steps:[{name:'account',result:{cash:100000}},{name:'trade',result:{quantity:10}}],
+                ticket:{status:'proposed',intent:{decision:{quantity:10}}}}};
+            await $('dailyRun').click();
+            assert.equal(sent.session_id,4);
+            assert.equal(sent.mode,'semi');
+            assert.match($('dailyStatus').textContent,/proposed/);
+            assert.match($('dailyResults').innerHTML,/Unknown price basis/);
+            assert.equal($('dailyDecision').hidden,false);
+            result = {success:true,run:{id:9,status:'complete',detail:{},steps:[],ticket:{status:'approved',intent:{}}}};
+            await $('dailyApprove').click();
+            assert.equal($('dailyStatus').textContent.includes('approved'), true);
+            result = {success:false,error:'Expired ticket or changed session'};
+            await $('dailyReject').click();
+            assert.equal($('dailyStatus').textContent,result.error);
             $('limitScope').value = 'account';
             result = {success:true,version:2,limits:{position:.2},effective:{position:.2},
                 events:[{kind:'limit_block',detail:{session_id:2,stage:'execution',reasons:['order_notional']}}]};
