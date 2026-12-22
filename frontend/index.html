@@ -27,6 +27,7 @@
                 <button type="button" class="nav-tab" data-view="risk">Risk</button>
                 <button type="button" class="nav-tab" data-view="classic">Classic</button>
                 <button type="button" class="nav-tab" data-view="paper">Paper</button>
+                <button type="button" class="nav-tab" data-view="ops">Ops</button>
             </nav>
             <div class="auth-box" id="authBox">
                 <span id="authStatus">Guest</span>
@@ -614,6 +615,28 @@
                 </div>
             </section>
 
+            <section class="view" id="view-ops">
+                <div class="panel">
+                    <h2>Account reconciliation</h2>
+                    <p class="muted">Check a paper session against its original observations, or compare the whole live account with the broker. A mismatch blocks new orders.</p>
+                    <button class="btn-secondary" id="opsHealth">Check broker access</button>
+                    <p id="opsAccess" role="status"></p>
+                    <label>Session ID<input type="number" min="1" id="opsSession"></label>
+                    <button class="btn-secondary" id="opsReconcile">Reconcile</button>
+                    <button class="btn-secondary" id="opsCompare">Compare decisions and fills</button>
+                    <p id="opsStatus" role="status"></p>
+                    <div id="opsResults" class="table-wrap"></div>
+                    <p id="opsUnits" class="muted"></p>
+                    <div class="chart-wrap"><canvas id="opsChart"></canvas></div>
+                    <details>
+                        <summary>Request cancellation of a live order</summary>
+                        <p class="muted">Use the pending ID for this session. Cancellation is not a fill guarantee. Reconcile again to check for late fills.</p>
+                        <label>Broker order ID<input id="opsOrder" maxlength="64"></label>
+                        <button class="btn-ghost" id="opsCancel">Request cancellation…</button>
+                    </details>
+                </div>
+            </section>
+
             <!-- PAPER -->
             <section class="view" id="view-paper">
                 <div class="panel">
@@ -679,6 +702,8 @@
                     </div>
                     <div class="metric-grid" id="paperMetrics"></div>
                     <p id="paperRisk" role="status"></p>
+                    <button type="button" class="btn-secondary" id="paperParity" disabled>Check replay parity</button>
+                    <span role="status" id="paperParityStatus"></span>
                     <button type="button" class="btn-secondary" id="paperReport" disabled>Paper tearsheet</button>
                     <pre class="spec-box" id="paperLog">No active paper session.</pre>
                 </div>

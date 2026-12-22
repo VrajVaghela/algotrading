@@ -26,6 +26,7 @@ from .dsl_strategy import DSLStrategy, _compute_indicators, predicate_values
 from .marketdata.symbols import is_index, split_exchange_symbol
 from .portfolio_risk import policies
 from .portfolio_risk.limits import Gate
+from .ops import audit, reconcile
 from .risk import RiskConfig
 from .sizing import normalize_timeframe, resolve_cadence
 
@@ -249,6 +250,7 @@ def start_paper_session(
         require_live_fixed_sizing(spec, meta)
         meta["authorized_user_id"] = user_id
         _require_live_session(db, user_id, meta)
+        meta["account_key"] = audit.account_key(_broker_id(meta))
         policies.resolve(db,user_id,live=True)
         timeframe = normalize_timeframe(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe")) or "1d"
         meta["timeframe"] = timeframe
@@ -365,6 +367,7 @@ def commit_owned_session(
     allowed = ("stepping", "stopped") if payload.get("status") == "stopped" else ("stepping",)
     # Drop dirty ORM state so a later flush cannot bypass the lease predicate.
     db.expire(session)
+    audit.paper_fills(db, session, payload)
     updated = (
         db.query(PaperSession)
         .filter(
@@ -612,6 +615,8 @@ def _reconcile_pending(meta: Dict[str, Any]) -> Optional[OrderResult]:
     pending = meta.get("pending_order") or None
     if not pending:
         return None
+    if meta.get("account_key"):
+        reconcile.require_profile(get_broker(_broker_id(meta)), meta["account_key"])
     try:
         result = reconcile_order(
             broker=_broker_id(meta),
@@ -721,6 +726,7 @@ def _submit_live(
     bar_index: int,
     bar_key: str,
     price: float,
+    decision: dict,
     lease: Optional[str] = None,
 ) -> OrderResult:
     if quantity <= 0:
@@ -755,6 +761,7 @@ def _submit_live(
     }
     meta["pending_order"] = intent
     meta["last_acted_bar"] = bar_key
+    audit.live(db, session, meta, intent, "submitting", detail=decision)
     # Durable intent before broker I/O. The step outcome is persisted once, later.
     commit_owned_session(db, session, lease, {"meta_json": json.dumps(meta), "status": "stepping"})
 
@@ -767,7 +774,17 @@ def _submit_live(
         policies.record(db, session, [event])
         meta["risk_events"] = [event]
         approved = False
+    if approved:
+        try:
+            reconcile.require_account(db, session, meta, order)
+        except BrokerError:
+            event = {"kind":"limit_block", "stage":"execution", "date":bar_key,
+                     "reasons":["reconciliation_required"]}
+            policies.record(db, session, [event])
+            meta["risk_events"] = [event]
+            approved = False
     if not approved:
+        audit.live(db, session, meta, intent, "blocked")
         meta["pending_order"] = None
         raise BrokerError("Pre-trade risk limit blocked execution")
     try:
@@ -785,17 +802,20 @@ def _submit_live(
     except BrokerTimeoutError:
         require_step_lease(db, session, lease)
         intent["status"] = "uncertain"
+        audit.live(db, session, meta, intent, "uncertain")
         meta["pending_order"] = intent
         raise
     except BrokerError:
         require_step_lease(db, session, lease)
         intent["status"] = "error"
+        audit.live(db, session, meta, intent, "error")
         meta["pending_order"] = intent
         raise
 
     require_step_lease(db, session, lease)
     if not order_matches_intent(result, intent):
         intent["status"] = "mismatch"
+        audit.live(db, session, meta, intent, "mismatch")
         meta["pending_order"] = intent
         raise BrokerError("Broker order does not match the submitted intent")
 
@@ -843,6 +863,7 @@ def _reconcile_owned(db, session, lease, meta, *, stopped):
             mark = float(result.average_price)
         pending.update(order_id=result.order_id or pending.get("order_id"),
                        status=result.status, filled_quantity=result.filled_quantity)
+        audit.live(db, session, meta, pending, result.status or "unknown", fill=fills[-1] if delta else None)
         if result.is_terminal():
             meta["pending_order"] = None
             meta["last_order"] = {
@@ -926,6 +947,8 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
     live = _execution_mode(meta) == "live"
     if live and meta.get("pending_order"):
         return _reconcile_owned(db, session, lease, meta, stopped=False)
+    if not live and meta.get("reconciliation_required"):
+        raise ValueError("Paper ledger mismatch; reconcile before stepping")
     if df is None:
         raise ValueError("No pending order to reconcile")
     if not live and "portfolio_config" in meta:
@@ -1121,6 +1144,8 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
                         bar_index=idx,
                         bar_key=key,
                         price=close,
+                        decision={"observations":audit.observations(df.iloc[:idx+1]), "cash":engine.cash,
+                                  "position":_serialize_position(engine.position), "peak":peak_equity},
                         lease=lease,
                     )
                     last_acted = key
@@ -1129,13 +1154,15 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
                     broker_fill["requested_quantity"] = intended_qty
                     pending = meta.get("pending_order") or {}
                     status_now = (result.status or "").lower()
-                    _settle_fill_delta(
+                    delta = _settle_fill_delta(
                         engine,
                         pending,
                         result,
                         date=date,
                         fills=fills,
                     )
+                    audit.live(db, session, meta, pending, status_now or "unknown",
+                               fill=fills[-1] if delta else None)
                     meta["pending_order"] = pending
                     if status_now in ("rejected",) or (
                         status_now == "cancelled" and int(result.filled_quantity or 0) <= 0
@@ -1255,6 +1282,9 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
     next_bar_index = session.bar_index
     if not live:
         fills.extend(replay.fills)
+        audit.policy_change(meta, replay.gate, session.bar_index)
+        if "forecast" not in spec:
+            audit.capture(meta, df, start, end)
         policies.checkpoint(db,session,meta,replay.gate)
         if "forecast" in spec:
             from .web import json_safe
@@ -1331,6 +1361,8 @@ def session_to_dict(session: PaperSession, total_bars: Optional[int] = None) -> 
     public_meta.pop("pending_order", None)
     public_meta.pop("fee_state", None)
     public_meta.pop("engine_state", None)
+    for private in ("account_key", "audit_observations", "audit_limits"):
+        public_meta.pop(private, None)
     pending = meta.get("pending_order")
     return {
         "id": session.id,

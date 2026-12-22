@@ -8,6 +8,7 @@ import pandas as pd
 from .. import limits
 from ..data.panel import align_panel
 from ..forecast.spec import gap_rule
+from ..ops.audit import policy_change
 from ..portfolio_risk.policies import session_gate, checkpoint as save_limits
 from ..web import json_safe
 from .book import PortfolioBook
@@ -94,6 +95,7 @@ def step_owned(db, session, panel, bars, exhaust_completes, lease):
     if not waiting:
         replay = replay_for(panel, config, state)
         replay.book.gate = session_gate(db,session,meta,config.spec)
+        policy_change(meta, replay.book.gate, session.bar_index)
         for i in range(session.bar_index, end):
             point = replay.step(i)
             history.append(point)

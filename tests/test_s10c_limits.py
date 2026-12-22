@@ -117,6 +117,7 @@ class Sessions(unittest.TestCase):
         self.enterContext(patch.object(paper, "require_session_storage"))
         self.enterContext(patch.object(paper, "live_bar_is_fresh", return_value=True))
         self.adapter = self.enterContext(patch.object(paper, "get_broker"))
+        self.enterContext(patch("src.platform.ops.reconcile.require_account"))
         self.submit = self.enterContext(patch.object(paper, "submit_and_reconcile"))
         self.submit.return_value = OrderResult(True, "kite", "test", "open")
 

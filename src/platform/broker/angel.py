@@ -7,11 +7,13 @@ from typing import Dict, Optional
 
 from ..marketdata.angel_instrument import resolve_angel_instrument
 from .base import (
+    AccountSnapshot,
     BrokerAdapter,
     BrokerError,
     BrokerTimeoutError,
     OrderRequest,
     OrderResult,
+    quantities,
     sanitize_broker_message,
 )
 
@@ -42,7 +44,9 @@ class AngelBrokerAdapter(BrokerAdapter):
 
     name = "angel"
     supports_live = True
+    supports_cancel = True
     BASE = "https://apiconnect.angelone.in"
+    ACCOUNT = "rest/secure/angelbroking/"
 
     def __init__(self):
         self.api_key = os.environ.get("ANGEL_API_KEY", "").strip()
@@ -284,6 +288,30 @@ class AngelBrokerAdapter(BrokerAdapter):
         if not matches:
             return None
         return self._result_from_row(matches[-1])
+
+    def holdings(self):
+        rows = self._account_data(self.ACCOUNT+"portfolio/v1/getHolding")
+        return quantities(rows,"quantity"), quantities(rows,"t1quantity")
+
+    def positions(self):
+        rows = self._account_data(self.ACCOUNT+"order/v1/getPosition")
+        if any(row.get("producttype") != "DELIVERY" and float(row["netqty"]) for row in rows):
+            raise BrokerError("Unexpected non-delivery exposure")
+        return quantities(rows,"netqty",day=True)
+
+    def orders(self):
+        return [self._result_from_row(row) for row in self._account_data(self.ACCOUNT+"order/v1/getOrderBook")]
+
+    def account_id(self):
+        return self._account_data(self.ACCOUNT+"user/v1/getProfile")["clientcode"]
+
+    def snapshot(self):
+        account = self.account_id()
+        cash = float(self._account_data(self.ACCOUNT+"user/v1/getRMS")["availablecash"])
+        return AccountSnapshot(account,cash,*self.holdings(),self.positions(),self.orders())
+
+    def cancel_order(self, order_id):
+        self._account_data(self.ACCOUNT+"order/v1/cancelOrder",cancel_id=order_id)
 
     def health(self) -> dict:
         try:
