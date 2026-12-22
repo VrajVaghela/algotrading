@@ -188,6 +188,7 @@ class API(unittest.TestCase):
             self.assertIn('id="hedgeChart"', page.text)
             self.assertIn('id="loadReversion"', page.text)
             self.assertIn('id="saveSpread"', page.text)
+            self.assertIn('id="gapDeadline"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -351,6 +352,22 @@ class API(unittest.TestCase):
             $('forecastSource').value='csv';
             await $('previewForecast').click();
             assert.match($('forecastStatus').textContent,/independent instruments/);
+            const gap = {version:2, universe:{symbols:['TCS'],timeframe:'60m'},constraints:{allow_short:false},
+                forecast:{rules:[{type:'buy_on_gap'}]},sizing:{value:80},execution:{product:'MIS',fill:'next_close',
+                execution_session:'intraday_open_close',open_impact:.001,close_impact:.0005,deadline:'15:10'}};
+            setSpec(gap);
+            assert.equal($('gapControls').hidden,false);
+            assert.equal($('fillTiming').disabled,true);
+            result = {success:true,spec:gap,portfolio:{history:[{pending_intent:{},gross_exposure:0,detail:{}}]},
+                fills:[{symbol:'TCS',action:'BUY',decision_date:'2024-05-07T09:15:00+05:30',
+                        date:'2024-05-07T11:15:00+05:30',costs:{brokerage:20,slippage:5}}]};
+            await $('previewForecast').click();
+            assert.equal(sent.timeframe,'60m');
+            assert.equal(sent.spec.execution.open_impact,.001);
+            assert.match($('forecastStatus').textContent,/09:15 IST.*11:15 IST.*₹25.00/);
+            $('forecastSource').value='csv';
+            await $('previewForecast').click();
+            assert.match($('forecastStatus').textContent,/Yahoo intraday/);
             $('targetScenario').value = '{"correlations":[[1]]}';
             result = {success:true, weights:[1], warnings:[], fdm:1, combined:10,
                       target:{target:1000, delta:0, reason:'inertia'}};

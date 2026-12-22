@@ -9,9 +9,10 @@ from flask import Blueprint, g, jsonify, request
 from .. import limits
 from ..analytics.metrics import turnover
 from ..analytics.tearsheet import build_tearsheet
-from ..data.panel import load_panel
+from ..data.panel import load_panel, panel_for_request
 from ..db import ResearchHoldout, StrategyRecord, Watchlist
 from ..dsl import validate_spec
+from ..forecast.spec import gap_rule
 from ..marketdata.base import MarketDataError
 from ..marketdata.service import MarketDataRequest
 from ..portfolio.runner import PortfolioSpec, run_portfolio
@@ -98,6 +99,7 @@ def portfolio_requested(data, spec):
         "portfolio" in data
         or "watchlist_id" in data
         or "symbols" in data
+        or bool(gap_rule(spec))
         or "forecast" in spec
         and len(spec["universe"]["symbols"]) > 1
     )
@@ -112,6 +114,8 @@ class PortfolioAccessError(ValueError):
 def portfolio_config(data, spec):
     if data.get("execution_mode", "paper") != "paper":
         raise ValueError("Portfolios support simulation only")
+    if gap_rule(spec) and any(data.get(k) for k in ("cron", "schedule", "scheduled", "auto_run")):
+        raise ValueError("MIS simulations support manual replay only")
     for key, model in (("strategy_id", StrategyRecord), ("watchlist_id", Watchlist)):
         if key not in data:
             continue
@@ -130,13 +134,28 @@ def portfolio_config(data, spec):
 
 
 def portfolio_panel(data, config):
-    selector = MarketDataRequest.from_mapping({"lookback": 500, **data}).to_meta()
-    panel = daily_panel(selector, sorted(config.instruments), len(config.spec["forecast"]["rules"]) ** 2)
+    intraday = gap_rule(config.spec)
+    req = MarketDataRequest.from_mapping({"lookback": 1500 if intraday else 500, **data}, spec=config.spec)
+    selector = req.to_meta()
+    if intraday:
+        if req.timeframe != config.spec["universe"]["timeframe"]:
+            raise ValueError("Intraday data must match the selected interval")
+        panel = panel_for_request(sorted(config.instruments), req)
+        if not panel.index.normalize().has_duplicates:
+            raise ValueError("Daily-only observations cannot establish intraday execution")
+        for meta in panel.meta.values():
+            if "error" in meta:
+                error = limits.ProviderUnavailable if meta["status"] == 503 else limits.InsufficientData
+                raise error(meta["error"])
+    else:
+        panel = daily_panel(
+            selector, sorted(config.instruments), len(config.spec["forecast"]["rules"]) ** 2
+        )
     live = any(meta.get("resolved_source") == "live" for meta in panel.meta.values())
     return panel, {
         "portfolio_request": selector,
         "instruments": panel.meta,
-        "timeframe": "1d",
+        "timeframe": req.timeframe,
         "resolved_source": "live" if live else "replay",
         "bars": len(panel.index),
     }
@@ -153,7 +172,8 @@ def portfolio_report(panel, config):
         filled[fill["symbol"]] += fill["quantity"]
     for name, check in result.checks.items():
         held = sum(abs(p["positions"][name]) for p in result.history) / len(curve)
-        trips = turnover(filled[name], held, len(curve))
+        periods = panel.index.normalize().nunique() if gap_rule(config.spec) else len(curve)
+        trips = turnover(filled[name], held, periods)
         check["round_trips"] = trips
         cost = check.get("cost_sr")
         drag = trips * cost if trips is not None and cost is not None else None

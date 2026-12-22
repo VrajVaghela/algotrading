@@ -8,7 +8,7 @@ from .. import limits
 from ..dsl_strategy import _compute_indicators, predicate_values
 from ..forecast.combine import combine
 from ..forecast.engine import round_block, sizing_capital, target_position, trade_delta
-from ..forecast.spec import basket_rule, spread_rule
+from ..forecast.spec import basket_rule, gap_rule, spread_rule
 from ..forecast.vol import ewma_vol
 from ..risk import RiskConfig
 from ..web import json_safe
@@ -16,6 +16,7 @@ from .book import PortfolioBook
 from .checks import check_target
 from .grouped import NeutralBasket
 from .idm import idm
+from .intraday import IntradayReplay
 from .spec import PortfolioSpec
 from .spread import Spread
 from .weights import check_portfolio_work, fit_schedule, subsystem_returns
@@ -326,11 +327,30 @@ class PortfolioReplay:
         )
 
 
+def replay_for(panel, config, state=None):
+    cls = IntradayReplay if gap_rule(config.spec) else PortfolioReplay
+    return cls(panel, config, state)
+
+
 @limits.bounded
 def run_portfolio(panel, config):
-    replay = PortfolioReplay(panel, config)
+    replay = replay_for(panel, config)
     history = [replay.step(i) for i in range(len(panel.index))]
     fills = [fill for point in history for fill in point["fills"]]
+    if isinstance(replay, IntradayReplay):
+        from ..analytics.costs_india import WARNING
+
+        checks = {s: {"warnings": []} for s in panel.symbols}
+        warnings = [
+            WARNING,
+            "Simulated MIS: later bar closes only, no guaranteed exit",
+            *history[-1]["alerts"],
+        ]
+        if any(history[-1]["positions"].values()) and not history[-1]["alerts"]:
+            warnings.append("Open MIS exposure at sample end; scheduled exit not observed")
+        return PortfolioResult(
+            history, fills, [f["trade"] for f in fills if f["trade"]], [], checks, warnings
+        )
     fits = [fit for ts, fit in zip(panel.index, replay.fits) if ts == fit["as_of"]]
     warnings = list(dict.fromkeys(w for fit in fits for w in fit["warnings"]))
     if replay.book.ledger:

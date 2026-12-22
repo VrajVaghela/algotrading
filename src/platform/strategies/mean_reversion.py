@@ -119,3 +119,13 @@ def cross_section(panel, config):
     )
     limits.check_work(len(panel.index), len(panel.symbols))
     return panel.close.where(panel.tradable & active).pct_change(fill_method=None)
+
+
+def gap_ranks(candidates):
+    """Negative gaps only; break equal scores deterministically by symbol."""
+    return sorted((s for s, v in candidates.items() if v < 0), key=lambda s: (candidates[s], s))[:10]
+
+
+def buy_on_gap(opening, prior_low, sigma, average):
+    gap = (opening - prior_low) / prior_low
+    return gap if gap < -sigma and opening > average else None

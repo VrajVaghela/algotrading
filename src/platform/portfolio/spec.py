@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from ..data.panel import validate_symbols
 from ..dsl import validate_spec
 from ..forecast.combine import _weights
-from ..forecast.spec import basket_rule, spread_rule
+from ..forecast.spec import basket_rule, gap_rule, spread_rule
 from ..risk import RiskConfig, merge_risk_into_spec
 from ..sizing import MAX_IDM
 
@@ -97,6 +97,9 @@ class PortfolioSpec:
         preset = options.get("preset", "dynamic")
         if preset not in ("asset_allocator", "dynamic", "semi_auto"):
             raise ValueError("Unknown portfolio preset")
+        gap = gap_rule(system)
+        if gap and preset != "dynamic":
+            raise ValueError("Intraday simulation requires the dynamic preset")
         if preset == "asset_allocator":
             if (
                 system["constraints"].get("allow_short")
@@ -114,7 +117,7 @@ class PortfolioSpec:
         elif method not in ("equal", "handcrafted", "bootstrap") or weights is not None:
             raise ValueError("Select equal, handcrafted, bootstrap or explicit weights")
         idm = options.get("idm", "auto")
-        if basket_rule(system) or spread_rule(system):
+        if basket_rule(system) or spread_rule(system) or gap:
             if method != "equal" or idm not in ("auto", 1) or preset != "dynamic":
                 raise ValueError("A grouped strategy supplies its own weights and budget")
             idm = 1.0
@@ -125,6 +128,8 @@ class PortfolioSpec:
             raise ValueError("Expected nonnegative integer seed")
         if half_spread is None:
             half_spread = RiskConfig.from_spec(system).half_spread
+        if gap:
+            slippage = max(system["execution"][k] for k in ("open_impact", "close_impact"))
         expected = options.get("expected_sr", 0.4)
         if (
             not all(

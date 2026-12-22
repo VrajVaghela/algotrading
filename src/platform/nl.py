@@ -51,6 +51,17 @@ def compile_nl_rules(text: str) -> Tuple[Dict[str, Any], List[str], str]:
 
     lower = t.lower()
     symbols = _detect_symbols(t)
+    if re.search(r"\bbuy[- ]on[- ]gap\b|\bopening[- ](?:gap|momentum)\b", lower):
+        from .library import get_builtin
+
+        kind = "buy_on_gap" if "buy" in lower else "opening_momentum"
+        spec = get_builtin("builtin_"+kind)["spec"]
+        recognized = [s for s in symbols if re.search(rf"\b{s}\b", t.upper())]
+        if recognized:
+            spec["universe"]["symbols"] = recognized
+        spec["constraints"]["allow_short"] = kind == "opening_momentum" and bool(re.search(r"\bshort\b", lower))
+        warnings.append("60m simulated MIS. Verify symbols, impact and deadline. Entry uses a later bar close.")
+        return validate_spec(spec), warnings, humanize_spec(spec)
     if re.search(r"\b(pairs?|triplet|kalman|johansen)\b", lower):
         from .library import get_builtin
 

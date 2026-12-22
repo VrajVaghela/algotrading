@@ -652,6 +652,10 @@ def api_paper_step(session_id: int):
     data = request.json or {}
     bars = max(1, min(int(data.get("bars", 1)), MAX_PAPER_BARS_PER_STEP))
     meta = session.meta() if hasattr(session, "meta") else {}
+    if meta.get("execution_session") == "intraday_open_close" and any(
+        data.get(k) for k in ("schedule", "scheduled", "cron", "auto_run")
+    ):
+        return json_error("MIS simulations support manual replay only")
     live_exec = str(meta.get("execution_mode") or "paper").lower() == "live"
     if session.status == "stopped" and meta.get("pending_order"):
         return _stopped_response(session, reconcile_stopped_session)
