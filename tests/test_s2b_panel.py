@@ -180,6 +180,7 @@ class API(unittest.TestCase):
             self.assertIn('id="robustTable"', page.text)
             self.assertIn('id="estimateScalar"', page.text)
             self.assertIn('id="previewForecast"', page.text)
+            self.assertIn('id="previewWeights"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -205,6 +206,20 @@ class API(unittest.TestCase):
         """
         checks = """
         (async () => {
+            $('portfolioSymbols').value = 'ABC, XYZ';
+            $('portfolioMethod').value = 'bootstrap';
+            $('portfolioSeed').value = '7';
+            result = {success:true, fit:{symbols:['<ABC>'], weights:{'<ABC>':1}, correlations:[[1]],
+                      idm:1, source:'table_54', observations:0, warnings:['Proxy only']}};
+            await $('previewWeights').click();
+            assert.equal(sent.seed, 7);
+            assert.deepEqual(sent.symbols, ['ABC','XYZ']);
+            assert.match($('portfolioStatus').textContent, /Proxy only/);
+            assert.match($('portfolioMatrix').innerHTML, /&lt;ABC&gt;/);
+            result = {success:false, error:'No daily history'};
+            await $('previewWeights').click();
+            assert.equal($('portfolioMatrix').innerHTML, '');
+            assert.equal($('portfolioStatus').textContent, 'No daily history');
             setSpec({version:2});
             assert.equal($('fillTiming').value, 'next_open');
             $('forecastSource').value = 'csv';

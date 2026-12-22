@@ -337,6 +337,50 @@ $('previewTarget')?.addEventListener('click', async () => {
     }
 });
 
+function portfolioInputs() {
+    const symbols = $('portfolioSymbols').value.split(',').map(s => s.trim()).filter(Boolean);
+    const strategy = $('portfolioSystem').value;
+    if (strategy === 'studio' && !state.currentSpec?.forecast) {
+        throw new Error('Select a forecast in Studio first.');
+    }
+    return {
+        symbols, seed:Number($('portfolioSeed').value), method:$('portfolioMethod').value,
+        source:'yahoo', timeframe:'1d', lookback:Number($('portfolioBars').value),
+        ...(strategy === 'studio' ? {spec:applyRiskToSpec(state.currentSpec)} : {builtin_id:strategy}),
+    };
+}
+
+function renderWeights(data) {
+    const {fit} = data;
+    const heads = fit.symbols.map(s => `<th>${escapeHtml(s)}</th>`).join('');
+    const rows = fit.symbols.map((s,i) => {
+        const cells = fit.correlations[i].map(v =>
+            `<td class="${v > .95 ? 'loss' : v < .3 ? 'gain' : ''}">${reportNumber(v)}</td>`).join('');
+        return `<tr><th>${escapeHtml(s)}</th><td>${reportNumber(fit.weights[s],100)}%</td>${cells}</tr>`;
+    }).join('');
+    $('portfolioMatrix').innerHTML = `<table class="heatmap"><thead><tr>
+        <th>Symbol</th><th>Weight</th>${heads}</tr></thead><tbody>${rows}</tbody></table>`;
+    $('portfolioStatus').textContent = `IDM ${reportNumber(fit.idm)} · ${fit.source} · ` +
+        `${fit.observations} observations through ${fit.fit_end?.slice(0,10) ?? '—'}. ${fit.warnings.join(' ')}`;
+    $('portfolioDetails').textContent = JSON.stringify(data, null, 2);
+}
+
+$('previewWeights').addEventListener('click', async () => {
+    $('portfolioStatus').textContent = 'Fitting prior daily returns…';
+    $('portfolioMatrix').innerHTML = '';
+    $('portfolioDetails').textContent = '';
+    try {
+        setLoading(true);
+        renderWeights(await api('/api/portfolios/preview-weights', {
+            method:'POST', body:JSON.stringify(portfolioInputs()),
+        }));
+    } catch (e) {
+        $('portfolioStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+});
+
 function renderReport(sheet) {
     const rows = [
         ['CAGR %', 'cagr', 100], ['Volatility %', 'volatility', 100],
