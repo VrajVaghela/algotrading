@@ -136,6 +136,19 @@ rate unless configured; intraday and self-financing (excluding interest) deduct 
 `run_id` for owner-only `GET /api/analytics/runs/<id>`. DSL responses also include
 `analytics_v2`. See [daily metrics and assumptions](docs/superpowers/specs/2026-12-22-risk-tearsheets.md).
 
+## Walk-forward research
+
+Sign in and run **Research → Walk-forward v2** before testing the full history.
+The last 20% is reserved. Each fold searches only its training bars, then starts
+flat with warmed indicators. With the defaults (252 training bars, three tests)
+use at least 353 bars when signed in. Leave the grid `{}` for a fixed Spec.
+Anonymous runs explore the entire dataset without a claimable holdout.
+
+The first successful selection freezes its last training winner and costs.
+Revealing its holdout uses the one blind test. A prior full-history backtest
+or explicit audited rerun marks the sample contaminated. See the
+[partition, objective and trial rules](docs/superpowers/specs/2026-12-22-walk-forward.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.
@@ -187,6 +200,9 @@ See [the integration contract](docs/superpowers/specs/2026-12-22-execution-gate.
 | `POST /api/run-backtest` | Classic named strategies |
 | `POST /api/research/optimize` | Parameter grid search |
 | `POST /api/research/walk-forward` | Walk-forward validation |
+| `POST /api/research/walk-forward-v2` | Train-only selection, stitched equity and holdout dates |
+| `POST /api/research/holdout-test` | Test a frozen `holdout_id` once |
+| `GET /api/research/trials` | Private trial history, newest first |
 | `POST /api/research/compare` | Side-by-side strategy compare |
 | `GET/POST /api/watchlists` | Multi-symbol watchlists |
 | `POST /api/watchlists/<id>/run` | Independent simulations or explicitly shared CSV replay |

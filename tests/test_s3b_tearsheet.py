@@ -116,7 +116,7 @@ class SheetsAPI(unittest.TestCase):
         self.assertEqual(self.client.get(url, headers=self.other).status_code, 404)
         self.assertEqual(self.client.get(url).status_code, 401)
         self.assertEqual(self.client.get(url, headers=self.owner).json["result"], data["tearsheet"])
-        replay = self.client.post("/api/backtest/dsl", json=self.body)
+        replay = self.client.post("/api/backtest/dsl", json=self.body, headers=self.owner)
         self.assertIn("analytics_v2", replay.json)
         self.assertIn("metrics", replay.json)
         self.assertEqual(replay.json["analytics_v2"]["sharpe"], data["tearsheet"]["risk"]["sharpe"])

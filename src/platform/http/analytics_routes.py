@@ -99,7 +99,13 @@ def tearsheet():
                     id=int(data["strategy_id"]), user_id=g.user.id).first()
                 if not owned:
                     return json_error("Strategy not found", 404)
-            result, spec, meta = simulate_dsl(data, _resolve_spec(g.db, data, g.user))
+            spec = _resolve_spec(g.db, data, g.user)
+            if g.user:
+                from ..research.robustness import lock_dataset
+                from ..routes import _load_frame_for_request
+                full, _ = _load_frame_for_request(data, spec=spec)
+                lock_dataset(g.db, g.user.id, spec, full)
+            result, spec, meta = simulate_dsl(data, spec)
             frame, initial, fills = result.equity_curve, result.initial_capital, result.fills
             meta.update(fill=result.strategy_params["fill"], execution_warnings=result.strategy_params["warnings"],
                         cost_schedule=result.strategy_params.get("cost_schedule"))

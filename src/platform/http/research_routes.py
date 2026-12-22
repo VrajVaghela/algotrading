@@ -1,0 +1,163 @@
+"""Research API. Only a frozen, owner-scoped snapshot may cross the holdout boundary."""
+
+from datetime import datetime
+import json
+
+from flask import Blueprint, g, jsonify, request
+from werkzeug.exceptions import NotFound, Unauthorized
+
+from .. import limits
+from ..db import ResearchHoldout, ResearchTrial, StrategyRecord
+from ..dsl import validate_spec
+from ..marketdata.base import MarketDataError
+from ..research.objectives import score
+from ..research.robustness import (add_trial, canonical, digest, lock_dataset, restore,
+                                   trial_summary)
+from ..research.walkforward import evaluate, run_folds
+from ..risk import merge_risk_into_spec
+from ..web import auth_required, json_error, optional_auth, rate_limited
+from .analytics_routes import save_research
+
+
+research_bp = Blueprint("research", __name__, url_prefix="/research")
+
+
+@research_bp.errorhandler(NotFound)
+@research_bp.errorhandler(Unauthorized)
+def lookup_error(exc):
+    return json_error(exc.description, exc.code)
+
+
+def research_inputs(data):
+    from ..routes import _load_frame_for_request, _resolve_spec
+
+    if "strategy_id" in data:
+        if not g.user:
+            raise Unauthorized("Authentication required")
+        owned = g.db.query(StrategyRecord).filter_by(user_id=g.user.id, id=int(data["strategy_id"])).first()
+        if not owned:
+            raise NotFound("Strategy not found")
+        spec = validate_spec(owned.spec())
+    else:
+        spec = _resolve_spec(g.db, data, g.user)
+    if data.get("risk"):
+        spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
+    df, meta = _load_frame_for_request(data, spec)
+    execution = dict(initial_capital=float(data.get("initial_capital", 100000)),
+                     commission=float(data.get("commission", .001)),
+                     slippage=float(data.get("slippage", .0005)),
+                     half_spread=data.get("half_spread"),
+                     request_timeframe=data.get("timeframe"), cadence_meta=meta)
+    lock = None
+    if g.user:
+        lock = lock_dataset(g.db, g.user.id, spec, df)
+        df = restore(lock).iloc[:lock.cutoff].copy()
+    return spec, df, execution, lock
+
+
+def lock_info(lock):
+    frame = restore(lock)
+    return {"id": lock.id, "state": lock.state, "cutoff": lock.cutoff,
+            "first_date": frame.date.iat[lock.cutoff].isoformat(),
+            "last_date": frame.date.iat[-1].isoformat(), "chosen_spec_hash": lock.chosen_spec_hash}
+
+
+def freeze(lock, chosen, execution, objective, penalty):
+    # Only the first successful selection can nominate a test. Later grids
+    # accumulate trials but cannot change the nominated spec or execution.
+    frozen = canonical(dict(spec=chosen, execution=execution, objective=objective, penalty=penalty))
+    g.db.query(ResearchHoldout).filter_by(id=lock.id, user_id=g.user.id, frozen_json=None).update(
+        dict(frozen_json=frozen, chosen_spec_hash=digest(chosen)), synchronize_session=False)
+    g.db.commit()
+    return lock_info(lock)
+
+
+@research_bp.post("/walk-forward-v2")
+@optional_auth
+@rate_limited
+@limits.bounded
+def walk_forward_v2():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return json_error("Expected a JSON object")
+    try:
+        spec, df, execution, lock = research_inputs(data)
+        objective = data.get("objective", "net_sr")
+        penalty = float(data.get("penalty", 1))
+
+        def record(row):
+            if lock:
+                add_trial(g.db, g.user.id, lock.family_hash, lock.dataset_id, "walk_forward",
+                          objective, row)
+
+        try:
+            result = run_folds(df, spec, folds=data.get("folds", 3), train_bars=data.get("train_bars", 252),
+                               mode=data.get("mode", "rolling"), param_grid=data.get("param_grid"),
+                               objective=objective, penalty=penalty, record=record, **execution)
+        finally:
+            if lock:
+                g.db.commit()  # Preserve failures, even if a whole fold was invalid.
+        result["holdout"] = None
+        if lock:
+            chosen = result["windows"][-1]["spec_used"]
+            result["holdout"] = freeze(lock, chosen, execution, objective, penalty)
+            result.update(trial_summary(g.db, g.user.id, lock.family_hash))
+            result["run_id"] = save_research("walk_forward", spec, data, result)
+        return jsonify(success=True, **result)
+    except (ValueError, KeyError, TypeError, MarketDataError) as exc:
+        return json_error(exc)
+
+
+@research_bp.get("/trials")
+@auth_required
+def trials():
+    query = g.db.query(ResearchTrial).filter_by(user_id=g.user.id)
+    if request.args.get("before", type=int):
+        query = query.filter(ResearchTrial.id < request.args.get("before", type=int))
+    rows = query.order_by(ResearchTrial.id.desc()).limit(100).all()
+    return jsonify(success=True, trials=[
+        dict(id=r.id, family=r.spec_hash, dataset=r.dataset_id, kind=r.kind, objective=r.objective,
+             value=r.value, params=json.loads(r.params_json), error=r.error, oos_used=r.oos_used,
+             created_at=r.created_at.isoformat() + "Z") for r in rows])
+
+
+@research_bp.post("/holdout-test")
+@auth_required
+@rate_limited
+@limits.bounded
+def holdout_test():
+    data = request.get_json()
+    if not isinstance(data, dict) or data.keys() - {"holdout_id", "rerun", "reason"}:
+        return json_error("Supply only a holdout_id and optional audited rerun")
+    rerun, reason = data.get("rerun", False), data.get("reason", "")
+    if (type(data.get("holdout_id")) is not int or type(rerun) is not bool
+            or not isinstance(reason, str) or rerun != bool(reason.strip())):
+        return json_error("Expected holdout_id and a reason for explicit reruns")
+    query = g.db.query(ResearchHoldout).filter_by(user_id=g.user.id, id=data["holdout_id"])
+    lock = query.first()
+    if not lock:
+        return json_error("Holdout not found", 404)
+    if not lock.frozen_json:
+        return json_error("No frozen selection", 409)
+    states = ["used", "contaminated"] if rerun else ["locked"]
+    state = "contaminated" if rerun else "used"
+    # Claim and result commit together. A second transaction must re-check
+    # state after acquiring the write lock; a failed evaluation rolls back.
+    if not query.filter(ResearchHoldout.state.in_(states)).update(
+            dict(state=state, used_at=datetime.utcnow()), synchronize_session=False):
+        return json_error("Holdout already exposed or unavailable", 409)
+    frozen = json.loads(lock.frozen_json)
+    try:
+        frame = restore(lock)
+        result = evaluate(frame, frozen["spec"], warmup=lock.cutoff, **frozen["execution"])
+        metrics, value = score(result, frozen["objective"], frozen["penalty"])
+        limits.remaining()
+    except (ValueError, KeyError, TypeError) as exc:
+        g.db.rollback()
+        return json_error(exc)
+    add_trial(g.db, g.user.id, lock.family_hash, lock.dataset_id, "holdout", frozen["objective"],
+              {"params": data, "objective_value": value}, exposed=True)
+    report = dict(state=state, bars=len(frame)-lock.cutoff, metrics=metrics,
+                  chosen_spec_hash=lock.chosen_spec_hash, spec=frozen["spec"])
+    report["run_id"] = save_research("holdout", frozen["spec"], data, report)
+    return jsonify(success=True, **report)

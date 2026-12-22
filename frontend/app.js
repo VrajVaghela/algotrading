@@ -878,7 +878,7 @@ function renderResearchTable(rows, notice = '') {
         }
         return `<tr>
             <td>${name}</td>
-            <td>${Number(m.sharpe_ratio || r.objective_value || 0).toFixed(2)}</td>
+            <td>${m.sharpe_ratio == null ? '—' : Number(m.sharpe_ratio).toFixed(2)}</td>
             <td>${Number(m.total_return_pct || 0).toFixed(2)}</td>
             <td>${Number(m.max_drawdown_pct || 0).toFixed(2)}</td>
             <td>${escapeHtml(m.total_trades ?? '—')}</td>
@@ -926,31 +926,73 @@ $('walkForwardBtn')?.addEventListener('click', async () => {
         alert('Compile a Spec in Strategy Studio first');
         return;
     }
+    $('wfResults').hidden = true;
+    $('holdoutResult').textContent = '';
+    $('wfStatus').textContent = 'Evaluating development windows…';
+    $('researchTable').innerHTML = '';
+    $('researchOut').textContent = '';
     try {
         setLoading(true);
-        let grid = null;
-        try {
-            const parsed = JSON.parse($('optGrid').value || '{}');
-            if (Object.keys(parsed).length) grid = parsed;
-        } catch { /* ignore */ }
-        const data = await api('/api/research/walk-forward', {
+        let grid;
+        try { grid = JSON.parse($('optGrid').value || '{}'); } catch { throw new Error('Invalid param grid JSON'); }
+        const data = await api('/api/research/walk-forward-v2', {
             method: 'POST',
             body: JSON.stringify({
                 spec: applyRiskToSpec(state.currentSpec),
                 param_grid: grid,
-                n_windows: 4,
-                mode: 'rolling',
+                train_bars: Number($('wfTrain').value),
+                folds: Number($('wfFolds').value),
+                mode: $('wfMode').value,
+                objective: $('wfObjective').value,
             }),
         });
-        $('researchOut').textContent = JSON.stringify(data.summary, null, 2);
-        renderResearchTable((data.windows || []).map(w => ({
-            name: `Window ${w.window} OOS`,
+        const { holdout, stitched_equity: curve } = data;
+        state.holdoutId = holdout?.id;
+        $('wfStatus').textContent = holdout
+            ? `Holdout ${holdout.state}: ${holdout.first_date.slice(0,10)} – ${holdout.last_date.slice(0,10)} · ${data.trial_count} family trials. ${(data.warnings || []).join(' ')}`
+            : 'Anonymous exploration · no locked holdout or private trial history.';
+        $('wfResults').hidden = false;
+        $('claimHoldout').hidden = holdout?.state !== 'locked';
+        $('claimHoldout').disabled = false;
+        state.wfChart = lineChart($('wfCurve'), curve.map(p => p.date), curve.map(p => p.equity), state.wfChart);
+        $('researchOut').textContent = JSON.stringify({ ...data.summary, holdout }, null, 2);
+        renderResearchTable(data.windows.map(w => ({
+            name: `Test ${w.window} · ${JSON.stringify(w.optimization.best.params)}`,
             metrics: w.out_of_sample,
         })));
     } catch (e) {
-        alert(e.message);
+        $('wfStatus').textContent = e.message;
     } finally {
         setLoading(false);
+    }
+});
+
+$('claimHoldout')?.addEventListener('click', async () => {
+    if (!window.confirm('Reveal the reserved results for the frozen strategy? This uses its one blind test.')) return;
+    $('claimHoldout').disabled = true;
+    try {
+        const data = await api('/api/research/holdout-test', {
+            method: 'POST', body: JSON.stringify({ holdout_id: state.holdoutId }),
+        });
+        $('wfStatus').textContent = $('wfStatus').textContent.replace('Holdout locked:', 'Holdout used:');
+        $('holdoutResult').textContent = `Frozen test · ${data.bars} bars · ${data.metrics.total_return_pct.toFixed(2)}% net return`;
+        $('researchOut').textContent = JSON.stringify(data, null, 2);
+    } catch (e) {
+        $('holdoutResult').textContent = e.message;
+        $('claimHoldout').disabled = false;
+    }
+});
+
+$('trialHistoryBtn')?.addEventListener('click', async () => {
+    const out = $('trialHistory');
+    out.hidden = false;
+    try {
+        const { trials } = await api('/api/research/trials');
+        out.textContent = trials.map(t =>
+            `#${t.id} ${t.family.slice(0,8)} · ${t.kind} ${JSON.stringify(t.params)} · ${t.objective}: ${t.error ?? t.value ?? 'undefined'}`
+        ).join('\n') || 'No trials yet.';
+    } catch (e) {
+        out.textContent = e.message;
     }
 });
 
