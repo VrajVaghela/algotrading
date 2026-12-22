@@ -125,6 +125,14 @@
                     <label>Watchlist symbols (comma-separated)
                         <input type="text" id="watchSymbols" value="BANKNIFTY,NIFTY,FINNIFTY">
                     </label>
+                    <label>Watchlist history
+                        <select id="watchProvider">
+                            <option value="yahoo">Yahoo · adjusted, delayed</option>
+                            <option value="kite">Kite · historical</option>
+                            <option value="angel">Angel One · historical</option>
+                            <option value="csv">CSV · shared replay only</option>
+                        </select>
+                    </label>
                     <div class="row-actions">
                         <button type="button" class="btn-secondary" id="createWatchBtn">Save watchlist</button>
                         <button type="button" class="btn-ghost" id="runWatchBtn">Run Spec on watchlist</button>
@@ -133,6 +141,7 @@
                 </div>
                 <div class="panel">
                     <h2>Ranked results</h2>
+                    <p class="warnings" id="watchNotice" role="status" hidden></p>
                     <div class="table-wrap">
                         <table>
                             <thead><tr><th>Name / Params</th><th>Sharpe</th><th>Return %</th><th>Max DD</th><th>Trades</th></tr></thead>

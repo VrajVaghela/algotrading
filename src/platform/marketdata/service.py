@@ -99,21 +99,29 @@ def _is_live(req: MarketDataRequest) -> bool:
     return False
 
 
+def resolve_provider(req: MarketDataRequest) -> str:
+    """Resolve auto before deciding whether a panel is independent."""
+    if not _is_live(req):
+        return "csv"
+    provider = req.source if req.source in ("yahoo", "kite", "angel") else choose_provider(req.provider)
+    return "yahoo" if provider == "csv" else provider
+
+
 @limits.bounded
-def load_market_frame(req: MarketDataRequest) -> tuple[pd.DataFrame, Dict[str, Any]]:
+def load_market_frame(req: MarketDataRequest, *, frame=None) -> tuple[pd.DataFrame, Dict[str, Any]]:
     """Load one series and report the actual basis, coverage and as-of flags."""
     from ..data.quality import flag_bars
 
-    live = _is_live(req)
+    provider = "injected" if frame is not None else resolve_provider(req)
+    live = provider not in ("csv", "injected")
     if live and not req.symbol:
         raise MarketDataError("symbol is required for live market data")
-    provider = "csv"
-    if live:
-        provider = req.source if req.source in ("yahoo", "kite", "angel") else choose_provider(req.provider)
-        if provider == "csv":
-            provider = "yahoo"
-    adapter = get_adapter(provider)
-    count = req.lookback if live or not req.full_csv else 0
+    if frame is not None:
+        from .csv_replay import CsvReplayAdapter
+        adapter = CsvReplayAdapter(frame_loader=lambda: frame)
+    else:
+        adapter = get_adapter(provider)
+    count = req.lookback if provider != "csv" or not req.full_csv else 0
     options = {"adjusted": req.adjusted} if provider == "yahoo" else {}
     try:
         df = adapter.fetch_ohlcv(req.symbol or "", timeframe=req.timeframe, lookback=count,
@@ -127,11 +135,11 @@ def load_market_frame(req: MarketDataRequest) -> tuple[pd.DataFrame, Dict[str, A
         df = df.tail(count).reset_index(drop=True)
     limits.bounded_int(len(df), "bars", limits.MAX_PANEL_BARS)
     dataset_timeframe = None
-    if not live:
+    if provider == "csv":
         from ...api_server import get_dataset_timeframe
         dataset_timeframe = get_dataset_timeframe()
     tf = dataset_timeframe or req.timeframe
-    if live and tf == "1d" and df.date.dt.normalize().duplicated().any():
+    if provider != "csv" and tf == "1d" and df.date.dt.normalize().duplicated().any():
         raise MarketDataError("Provider returned conflicting daily sessions")
     df = flag_bars(df, symbol=req.symbol, timeframe=tf)
     shortfall = max(count - len(df), 0)
@@ -157,8 +165,8 @@ def load_market_frame(req: MarketDataRequest) -> tuple[pd.DataFrame, Dict[str, A
     vintage = pd.Timestamp.now(tz=IST)
     meta = {
         **req.to_meta(),
-        "resolved_source": "live" if live else "csv",
-        "resolved_provider": adapter.name,
+        "resolved_source": "live" if live else provider,
+        "resolved_provider": adapter.name if frame is None else provider,
         "bars": len(df),
         "supports_live": adapter.supports_live,
         "dataset_timeframe": dataset_timeframe,

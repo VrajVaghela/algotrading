@@ -41,7 +41,9 @@ async function api(path, options = {}) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
-        throw new Error(data.error || data.errors?.join('; ') || `Request failed (${res.status})`);
+        const error = new Error(data.error || data.errors?.join('; ') || `Request failed (${res.status})`);
+        error.response = data;
+        throw error;
     }
     return data;
 }
@@ -725,19 +727,21 @@ $('paperStopBtn').addEventListener('click', async () => {
     }
 });
 
-function renderResearchTable(rows) {
+function renderResearchTable(rows, notice = '') {
+    $('watchNotice').textContent = notice;
+    $('watchNotice').hidden = !notice;
     $('researchTable').innerHTML = (rows || []).map(r => {
-        const name = r.name || JSON.stringify(r.params || {});
+        const name = escapeHtml(r.name || JSON.stringify(r.params || {}));
         const m = r.metrics || {};
         if (r.error) {
-            return `<tr><td colspan="5">${name}: ${r.error}</td></tr>`;
+            return `<tr><td colspan="5">${name}: ${escapeHtml(r.error)}</td></tr>`;
         }
         return `<tr>
             <td>${name}</td>
             <td>${Number(m.sharpe_ratio || r.objective_value || 0).toFixed(2)}</td>
             <td>${Number(m.total_return_pct || 0).toFixed(2)}</td>
             <td>${Number(m.max_drawdown_pct || 0).toFixed(2)}</td>
-            <td>${m.total_trades ?? '—'}</td>
+            <td>${escapeHtml(m.total_trades ?? '—')}</td>
         </tr>`;
     }).join('') || '<tr><td colspan="5">No results</td></tr>';
 }
@@ -833,17 +837,33 @@ $('compareBtn')?.addEventListener('click', async () => {
     }
 });
 
+async function saveWatchlist() {
+    const symbols = $('watchSymbols').value.split(',').map(s => s.trim()).filter(Boolean);
+    const data = await api('/api/watchlists', {
+        method: 'POST',
+        body: JSON.stringify({ name: 'India watchlist', symbols }),
+    });
+    state.watchlistId = data.watchlist.id;
+    return data.watchlist;
+}
+
+function renderWatchlist(data) {
+    $('researchOut').textContent = JSON.stringify(data, null, 2);
+    const notice = [...(data.warnings || []), data.error].filter(Boolean).join(' ');
+    renderResearchTable((data.results || []).map(r => ({
+        name: `${r.symbol} · ${r.provider}`,
+        metrics: r.metrics,
+        error: r.error,
+    })), notice);
+}
+
+$('watchSymbols')?.addEventListener('input', () => { state.watchlistId = null; });
+
 $('createWatchBtn')?.addEventListener('click', async () => {
     if (!state.token) return $('authToggleBtn').click();
     try {
         setLoading(true);
-        const symbols = ($('watchSymbols').value || '').split(',').map(s => s.trim()).filter(Boolean);
-        const data = await api('/api/watchlists', {
-            method: 'POST',
-            body: JSON.stringify({ name: 'India indices', symbols }),
-        });
-        state.watchlistId = data.watchlist.id;
-        $('researchOut').textContent = JSON.stringify(data.watchlist, null, 2);
+        $('researchOut').textContent = JSON.stringify(await saveWatchlist(), null, 2);
     } catch (e) {
         alert(e.message);
     } finally {
@@ -859,25 +879,19 @@ $('runWatchBtn')?.addEventListener('click', async () => {
     }
     try {
         setLoading(true);
-        if (!state.watchlistId) {
-            const symbols = ($('watchSymbols').value || '').split(',').map(s => s.trim()).filter(Boolean);
-            const created = await api('/api/watchlists', {
-                method: 'POST',
-                body: JSON.stringify({ name: 'India indices', symbols }),
-            });
-            state.watchlistId = created.watchlist.id;
-        }
+        if (!state.watchlistId) await saveWatchlist();
+        const provider = $('watchProvider').value;
         const data = await api(`/api/watchlists/${state.watchlistId}/run`, {
             method: 'POST',
-            body: JSON.stringify({ spec: applyRiskToSpec(state.currentSpec) }),
+            body: JSON.stringify({
+                spec: applyRiskToSpec(state.currentSpec),
+                source: provider === 'csv' ? 'csv' : 'live',
+                provider,
+            }),
         });
-        $('researchOut').textContent = JSON.stringify(data, null, 2);
-        renderResearchTable((data.results || []).map(r => ({
-            name: r.symbol,
-            metrics: r.metrics,
-        })));
+        renderWatchlist(data);
     } catch (e) {
-        alert(e.message);
+        renderWatchlist(e.response?.error ? e.response : { error: e.message });
     } finally {
         setLoading(false);
     }
