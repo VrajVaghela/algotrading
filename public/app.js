@@ -201,6 +201,10 @@ function applyRiskToSpec(spec) {
 
 function setSpec(spec, meta = {}) {
     state.currentSpec = spec;
+    $('fillTiming').disabled = !spec;
+    $('fillTiming').value = spec?.execution?.fill ?? (!spec || spec.version === 2 ? 'next_open' : 'same_close');
+    $('fillWarning').hidden = $('fillTiming').value !== 'same_close';
+    $('fillSummary').textContent = '';
     $('specPreview').textContent = JSON.stringify(spec, null, 2);
     $('specExplanation').textContent = meta.explanation || '';
     $('specWarnings').innerHTML = (meta.warnings || []).map(w => `<li>${escapeHtml(w)}</li>`).join('');
@@ -291,6 +295,25 @@ $('authSubmitBtn').addEventListener('click', async () => {
 });
 
 /* Studio */
+$('fillTiming').addEventListener('change', () => {
+    const spec = state.currentSpec;
+    const fill = $('fillTiming').value;
+    if (!spec || !['next_open', 'next_close'].includes(fill)) return;
+    spec.execution = { ...spec.execution, fill };
+    $('specPreview').textContent = JSON.stringify(spec, null, 2);
+    $('fillWarning').hidden = true;
+    $('fillSummary').textContent = '';
+});
+
+function showFillSummary(data) {
+    $('fillSummary').textContent = [
+        `${data.fill.replace('_', ' ')} · ${data.fills.length} fills`,
+        data.position ? `Open: ${data.position.side} ${Number(data.position.shares).toFixed(2)} shares` : 'Flat',
+        data.pending_intent && `Pending: ${data.pending_intent.action} (no later bar)`,
+        ...(data.warnings || []),
+    ].filter(Boolean).join(' · ');
+}
+
 $('compileBtn').addEventListener('click', async () => {
     try {
         setLoading(true);
@@ -323,6 +346,7 @@ $('studioBacktestBtn').addEventListener('click', async () => {
             }),
         });
         showMetrics($('studioMetrics'), data.summary, data.metrics);
+        showFillSummary(data);
         renderTrades($('studioTrades'), data.trades);
         const labels = (data.equity_curve || []).map(p => p.date);
         const values = (data.equity_curve || []).map(p => p.equity);
@@ -591,6 +615,7 @@ function renderPaper(session) {
         position: session.position,
         market_data: session.market_data,
         waiting_for_bar: session.waiting_for_bar,
+        pending_intent: session.pending_intent,
         pending_order: session.pending_order,
         reconciliation_error: session.reconciliation_error,
         warning: stoppedPending
@@ -605,7 +630,7 @@ function renderPaper(session) {
         <tr>
             <td>${escapeHtml(f.date || '')}</td>
             <td>${escapeHtml(f.action || '')}${f.broker?.order_id ? ` · ${escapeHtml(f.broker.order_id)}` : ''}</td>
-            <td>${f.close != null ? Number(f.close).toFixed(2) : ''}</td>
+            <td>${(f.price ?? f.close) != null ? Number(f.price ?? f.close).toFixed(2) : ''}</td>
             <td>${f.equity != null ? Number(f.equity).toFixed(2) : ''}</td>
         </tr>
     `).join('') || '<tr><td colspan="4">No fills yet</td></tr>';

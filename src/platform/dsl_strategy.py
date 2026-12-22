@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import asdict
+from functools import lru_cache
+import math
 import operator
 import re
 from typing import Any, Dict
 
-import numpy as np
 import pandas as pd
 
 from ..indicators import TechnicalIndicators
 from ..strategy import BaseStrategy, Signal
-from .dsl import validate_spec
+from .dsl import LEGACY_WARNING, fill_timing, validate_spec
 
 
 _OPS = {
@@ -38,61 +40,21 @@ def _normalize_bool_expr(expr: str) -> str:
     return text
 
 
-def eval_expression(expr: str, frame: Dict[str, pd.Series], index: pd.Index) -> pd.Series:
-    tree = ast.parse(_normalize_bool_expr(expr), mode="eval")
-
-    def _eval(node):
-        if isinstance(node, ast.Expression):
-            return _eval(node.body)
-        if isinstance(node, ast.BoolOp):
-            values = [_eval(v) for v in node.values]
-            out = values[0]
-            for v in values[1:]:
-                out = (out & v) if isinstance(node.op, ast.And) else (out | v)
-            return out
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-            return ~_eval(node.operand)
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-            return -_eval(node.operand)
-        if isinstance(node, ast.BinOp):
-            return _OPS[type(node.op)](_eval(node.left), _eval(node.right))
-        if isinstance(node, ast.Compare):
-            left = _eval(node.left)
-            result = None
-            for op, comparator in zip(node.ops, node.comparators):
-                right = _eval(comparator)
-                part = _OPS[type(op)](left, right)
-                result = part if result is None else (result & part)
-                left = right
-            return result
-        if isinstance(node, ast.Name):
-            if node.id in ("true", "True"):
-                return pd.Series(True, index=index)
-            if node.id in ("false", "False"):
-                return pd.Series(False, index=index)
-            if node.id not in frame:
-                raise KeyError(f"Unknown name in expression: {node.id}")
-            return frame[node.id]
-        if isinstance(node, ast.Constant):
-            return pd.Series(node.value, index=index)
-        raise ValueError(f"Unsupported expression node: {type(node).__name__}")
-
-    result = _eval(tree)
-    if isinstance(result, pd.Series):
-        return result.fillna(False).astype(bool)
-    return pd.Series(bool(result), index=index)
+@lru_cache(maxsize=256)
+def _predicate(expr):
+    return ast.parse(_normalize_bool_expr(expr), mode="eval")
 
 
 def _eval_scalar(expr: str, env: Dict[str, Any]) -> bool:
     if not expr:
         return False
-    tree = ast.parse(_normalize_bool_expr(expr), mode="eval")
+    tree = _predicate(expr)
 
     def _eval(node):
         if isinstance(node, ast.Expression):
             return _eval(node.body)
         if isinstance(node, ast.BoolOp):
-            vals = [_eval(v) for v in node.values]
+            vals = (_eval(v) for v in node.values)
             return all(vals) if isinstance(node.op, ast.And) else any(vals)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return not _eval(node.operand)
@@ -118,7 +80,11 @@ def _eval_scalar(expr: str, env: Dict[str, Any]) -> bool:
             return node.value
         raise ValueError(f"Unsupported node {type(node)}")
 
-    return bool(_eval(tree))
+    try:
+        value = _eval(tree)
+    except ZeroDivisionError:
+        return False
+    return bool(value) and not pd.isna(value)
 
 
 def _compute_indicators(df: pd.DataFrame, spec: Dict[str, Any]) -> pd.DataFrame:
@@ -191,78 +157,173 @@ class DSLStrategy(BaseStrategy):
         )
 
     def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
-        data = _compute_indicators(df, self.spec)
-        base_frame: Dict[str, pd.Series] = {
-            "open": data["open"],
-            "high": data["high"],
-            "low": data["low"],
-            "close": data["close"],
-            "volume": data["volume"] if "volume" in data.columns else pd.Series(0, index=data.index),
-            "stop_pct": pd.Series(0.0, index=data.index),
-            "take_pct": pd.Series(0.0, index=data.index),
-        }
-        for ind in self.spec.get("indicators") or []:
-            iid = ind["id"]
-            if iid in data.columns:
-                base_frame[iid] = data[iid]
+        """Standalone preview uses the same book as a backtest, not a shadow position."""
+        from ..backtest_engine import run_backtest
+        from .risk import RiskConfig
+        risk = RiskConfig.from_spec(self.spec, timeframe=self.data_timeframe)
+        return run_backtest(df, self, risk=risk).signals_df
 
-        entry = self.spec.get("entry") or {}
-        exit_ = self.spec.get("exit") or {}
-        entry_expr = entry.get("long") or ""
-        exit_expr = exit_.get("long") or ""
+    def prepare_replay(self, engine, df, state=None):
+        return DSLReplay(engine, _compute_indicators(df, self.spec), self.spec, state or {})
 
-        # Precompute vectorized predicates for speed when stop_pct unused
-        uses_stop = "stop_pct" in exit_expr or "take_pct" in exit_expr
-        if not uses_stop and entry_expr:
-            long_entry = eval_expression(entry_expr, base_frame, data.index)
-            long_exit = (
-                eval_expression(exit_expr, base_frame, data.index)
-                if exit_expr
-                else pd.Series(False, index=data.index)
-            )
+
+def predicate_values(spec, row, position):
+    """Compute position-sensitive rules only after the scheduled fill."""
+    env = {k: float(row[k]) for k in ("open", "high", "low", "close")}
+    env["volume"] = float(row.get("volume", 0.0))
+    for indicator in spec["indicators"]:
+        name = indicator["id"]
+        env[name] = float(row[name])
+    move = 0.0
+    if position is not None:
+        move = (env["close"] - position.entry_price) * 100 / position.entry_price
+        if position.side == "SHORT":
+            move = -move
+    env.update(stop_pct=max(-move, 0.), take_pct=max(move, 0.))
+    return {
+        name: _eval_scalar(spec[group].get(side), env)
+        for name, group, side in (("BUY", "entry", "long"), ("SELL", "exit", "long"),
+                                  ("SHORT", "entry", "short"), ("COVER", "exit", "short"))
+    }
+
+
+class DSLReplay:
+    """One simulation clock shared by stepped paper sessions and batch replay."""
+
+    def __init__(self, engine, data, spec, state):
+        self.engine = engine
+        self.spec = spec
+        self.data = data
+        self.data["signal"] = 0
+        self.timing = fill_timing(spec)
+        self.legacy = self.timing == "same_close"
+        self.warnings = [LEGACY_WARNING] if self.legacy else []
+        self.pending = state.get("pending_intent")
+        self.edges = state.get("predicate_edges", {})
+        self.fills = []
+        self.shorts = engine.allow_short and spec["constraints"].get("allow_short") is True
+        self.last_mark = state.get("last_mark")
+        self.last_dd = float(state.get("last_dd") or 0.0)
+
+    def _decide(self, row, risk_reason, closed):
+        engine = self.engine
+        pos = engine.position
+        now = predicate_values(self.spec, row, pos)
+        before, self.edges = self.edges, now
+        if pos is not None:
+            action = "SELL" if pos.side == "LONG" else "COVER"
+            expr = self.spec["exit"].get(pos.side.lower()) or ""
+            level = "stop_pct" in expr or "take_pct" in expr
+            if risk_reason or (now[action] and (level or not before.get(action))):
+                return action
         else:
-            long_entry = long_exit = None
+            # An exit condition while flat cannot consume the next position's exit.
+            if not self.legacy:
+                self.edges["SELL"] = self.edges["COVER"] = False
+            if closed or engine.halted:
+                return None
+            if now["BUY"] and now["SHORT"]:
+                return None
+            if now["BUY"] and not before.get("BUY"):
+                return "BUY"
+            if self.shorts and now["SHORT"] and not before.get("SHORT"):
+                return "SHORT"
+        return None
 
-        signals = np.full(len(data), Signal.HOLD.value, dtype=int)
-        in_pos = False
-        entry_price = 0.0
-        closes = data["close"].to_numpy(dtype=float)
-        prev_enter = False
-        prev_leave = False
-        eligible = df["tradable"].fillna(False).to_numpy() if "tradable" in df else None
-
-        for i in range(len(data)):
-            if eligible is not None and not eligible[i]:
-                continue
-            env = {k: (float(v.iloc[i]) if isinstance(v, pd.Series) else v) for k, v in base_frame.items()}
-            env["close"] = float(closes[i])
-            if in_pos and entry_price:
-                env["stop_pct"] = max(0.0, (entry_price - closes[i]) / entry_price * 100.0)
-                env["take_pct"] = max(0.0, (closes[i] - entry_price) / entry_price * 100.0)
+    def _intent(self, action, date, price, i, reason):
+        engine = self.engine
+        intent = {"action": action, "decision_date": str(date), "decision_price": price,
+                  "decision_bar": i, "reason": reason or "RULE"}
+        if action in ("SHORT", "COVER"):
+            intent["product"] = "SIMULATED_BORROW"
+        if engine.position is not None:
+            intent["quantity"] = engine.position.shares
+        elif not self.legacy:
+            equity = engine._calculate_equity(price)
+            if engine.share_sizer is None:
+                qty = equity * engine.position_size / (price * (1 + engine.commission))
             else:
-                env["stop_pct"] = 0.0
-                env["take_pct"] = 0.0
+                qty = engine.share_sizer(equity, price, i)
+            if not math.isfinite(qty) or qty <= 0:
+                return None
+            intent["quantity"] = float(qty)
+            if engine.stop_distance_fn and not engine.stop_loss_pct:
+                distance = engine.stop_distance_fn(price, i)
+                if distance is None or not math.isfinite(distance) or distance <= 0:
+                    return None
+                intent["stop_distance"] = float(distance)
+        return intent
 
-            enter_now = bool(long_entry.iloc[i]) if long_entry is not None else _eval_scalar(entry_expr, env)
-            leave_now = bool(long_exit.iloc[i]) if long_exit is not None else _eval_scalar(exit_expr, env)
-            # Edge triggers: fire on False→True transitions
-            enter_edge = enter_now and not prev_enter
-            leave_edge = leave_now and not prev_leave
-            # Stops should fire on level (any bar while true)
-            if uses_stop and in_pos and leave_now:
-                leave_edge = True
+    def _execute(self, date, price, i):
+        if not self.pending:
+            return False
+        intent = self.pending
+        action = intent["action"]
+        if action not in ("BUY", "SHORT", "SELL", "COVER"):
+            raise ValueError("Unknown simulated order side")
+        engine = self.engine
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError("Invalid simulated execution price")
+        if not self.legacy and pd.Timestamp(date) <= pd.Timestamp(intent["decision_date"]):
+            raise ValueError("A queued fill requires a later bar")
+        self.pending = None
+        closing = action in ("SELL", "COVER")
+        if closing:
+            side = "LONG" if action == "SELL" else "SHORT"
+            if not engine.position or engine.position.side != side:
+                raise ValueError("Exit does not match the simulated book")
+            qty = engine.position.shares
+            engine._close_position(date, price)
+            fill = engine.trades[-1].exit_price
+        else:
+            if engine.position or engine.halted or (action == "SHORT" and not self.shorts):
+                raise ValueError("Entry does not match the simulated book")
+            side = "LONG" if action == "BUY" else "SHORT"
+            if not engine._open_position(date, price, side, frozen=None if self.legacy else intent):
+                return False
+            qty, fill = engine.position.shares, engine.position.entry_price
+        pos = engine.position
+        snapshot = {**asdict(pos), "entry_date": str(pos.entry_date)} if pos else None
+        self.fills.append({
+            **intent, "date": str(date), "bar_index": i, "price": fill, "quantity": qty,
+            "action": "STOP" if self.legacy and intent["reason"] == "STOP" else action,
+            "signal": Signal[action].value, "position": snapshot, "cash": engine.cash,
+            "equity": engine._calculate_equity(price), "close": price, "timing": self.timing,
+        })
+        return closing
 
-            if not in_pos and enter_edge:
-                signals[i] = Signal.BUY.value
-                in_pos = True
-                entry_price = float(closes[i])
-            elif in_pos and leave_edge:
-                signals[i] = Signal.SELL.value
-                in_pos = False
-                entry_price = 0.0
-
-            prev_enter = enter_now
-            prev_leave = leave_now
-
-        data["signal"] = signals
-        return data
+    def step(self, i):
+        engine = self.engine
+        engine._bar_iloc = i
+        date = self.data["date"].iat[i]
+        # No current-bar high/low/close, volume or completed-bar flags at the open.
+        row = self.data.iloc[i]
+        close = float(row["close"])
+        tradable = True if "tradable" not in row or pd.isna(row.get("tradable")) else bool(row["tradable"])
+        closed = False
+        if self.pending and not self.legacy:
+            if self.timing == "next_open":
+                closed = self._execute(date, float(self.data["open"].iat[i]), i)
+            elif tradable:
+                closed = self._execute(date, close, i)
+        signal = Signal.HOLD.value
+        if tradable:
+            self.last_mark = close
+            dd, reason = engine.risk_decision(close)
+            self.last_dd = dd
+            action = self._decide(row, reason, closed)
+            if action:
+                self.pending = self._intent(action, date, close, i, reason)
+                if self.pending:
+                    signal = Signal[action].value
+                    self.data.iat[i, self.data.columns.get_loc("signal")] = signal
+                    if self.legacy:
+                        self._execute(date, close, i)
+        else:
+            dd = self.last_dd
+        mark = self.last_mark if self.last_mark is not None else close
+        equity = engine.cash if engine.position is None else engine._calculate_equity(mark)
+        return {"date": date, "equity": equity, "cash": engine.cash, "position_value": equity-engine.cash,
+                "close": close, "mark": mark, "tradable": tradable, "halted": engine.halted,
+                "drawdown_pct": dd, "signal": signal, "bar_index": i, "pending_intent": self.pending,
+                "last_mark": self.last_mark, "last_dd": self.last_dd}

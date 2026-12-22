@@ -19,7 +19,8 @@ from .broker.factory import credentials_present, get_broker, require_live_allowe
 from .broker.service import quantity_from_notional, reconcile_order, submit_and_reconcile
 from .data.quality import bar_tradable, last_tradable_row
 from .db import PaperSession, User, require_session_storage
-from .dsl_strategy import DSLStrategy, _compute_indicators, eval_expression
+from .dsl import LEGACY_WARNING, fill_timing
+from .dsl_strategy import DSLStrategy, _compute_indicators, predicate_values
 from .marketdata.symbols import is_index, split_exchange_symbol
 from .risk import RiskConfig
 from .sizing import normalize_timeframe, resolve_cadence
@@ -147,35 +148,10 @@ def live_bar_is_fresh(ts: Any, timeframe: str = "1d") -> bool:
     return 0 <= age_min <= max_age_min
 
 
-def _live_predicates(df: pd.DataFrame, spec: dict):
-    """Evaluate entry/exit on the live frame using the session position, not historical edges."""
-    data = _compute_indicators(df.copy(), spec)
-    frame = {
-        "open": data["open"],
-        "high": data["high"],
-        "low": data["low"],
-        "close": data["close"],
-        "volume": data["volume"] if "volume" in data.columns else pd.Series(0, index=data.index),
-        "stop_pct": pd.Series(0.0, index=data.index),
-        "take_pct": pd.Series(0.0, index=data.index),
-    }
-    for ind in spec.get("indicators") or []:
-        iid = ind["id"]
-        if iid in data.columns:
-            frame[iid] = data[iid]
-    entry_expr = ((spec.get("entry") or {}).get("long")) or ""
-    exit_expr = ((spec.get("exit") or {}).get("long")) or ""
-    long_entry = (
-        eval_expression(entry_expr, frame, data.index)
-        if entry_expr
-        else pd.Series(False, index=data.index)
-    )
-    long_exit = (
-        eval_expression(exit_expr, frame, data.index)
-        if exit_expr
-        else pd.Series(False, index=data.index)
-    )
-    return data, long_entry, long_exit
+def _live_predicates(row, spec, position):
+    """Use only the confirmed broker position and the completed bar."""
+    values = predicate_values(spec, row, position)
+    return values["BUY"], values["SELL"]
 
 
 def require_live_fixed_sizing(spec: Dict[str, Any], meta: Optional[dict] = None) -> None:
@@ -279,11 +255,15 @@ def start_paper_session(
     else:
         require_session_storage(db)
         RiskConfig.from_spec(spec).bind_frame_cadence(df, meta=meta)
+        meta["fill"] = fill_timing(strategy.spec)
+        if meta["fill"] == "same_close":
+            meta["execution_warnings"] = [LEGACY_WARNING]
+        meta.update(predicate_edges={}, pending_intent=None)
     session = PaperSession(
         user_id=user_id,
         strategy_id=strategy_id,
         strategy_name=strategy.name,
-        spec_json=json.dumps(spec),
+        spec_json=json.dumps(strategy.spec),
         status="active",
         initial_capital=initial_capital,
         cash=initial_capital,
@@ -869,7 +849,8 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
     if df is None:
         raise ValueError("No pending order to reconcile")
     spec = json.loads(session.spec_json)
-    live_entry = live_exit = None
+    strategy = DSLStrategy(spec=spec)
+    spec = strategy.spec
     risk = RiskConfig.from_spec(spec)
     symbol = str(meta.get("symbol") or (spec.get("universe") or {}).get("symbols", ["RELIANCE"])[0])
     # Live warmup / bar completion still uses the session fetch interval.
@@ -878,13 +859,12 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         require_live_fixed_sizing(spec, meta)
         if not meta.get("last_acted_bar") or "halted" not in meta or "peak_equity" not in meta:
             raise BrokerError("Live session missing completed-bar watermark or risk state")
-        signals_df, live_entry, live_exit = _live_predicates(df, spec)
+        signals_df = _compute_indicators(df, spec)
         _require_live_session(db, session.user_id, meta)
         # Live keeps PR #10 percent-equity sizing. Do not bind ATR cadence or stops.
         share_sizer, stop_distance_fn = None, None
         half_spread = 0.0
     else:
-        signals_df = DSLStrategy(spec=spec).generate_signals(df.copy())
         # Sizing cadence must not treat a defaulted meta timeframe as a CSV request field.
         risk.bind_frame_cadence(
             df,
@@ -913,11 +893,15 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
     )
 
     fills, equity_hist = _restore_book(engine, session, meta, live)
+    if not live:
+        replay = strategy.prepare_replay(engine, df, meta)
+        signals_df = replay.data
     broker_errors: List[dict] = []
     peak_equity = float(meta.get("peak_equity") or session.equity or session.initial_capital)
     halted = bool(meta.get("halted"))
 
-    completed = completed_bar_count(signals_df, timeframe) if live else len(signals_df)
+    completed = (completed_bar_count(signals_df, timeframe)
+                 if live or not exhaust_completes else len(signals_df))
     last_acted = meta.get("last_acted_bar")
     live_idx: Optional[int] = None
 
@@ -968,8 +952,12 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
             end = 0
     else:
         start = session.bar_index
-        end = min(len(signals_df), start + max(1, bars))
-        if start >= len(signals_df):
+        if meta.get("last_simulated_bar"):
+            # A rolling lookback can lose its oldest bar while keeping the same length.
+            start = next((i for i, ts in enumerate(signals_df.date)
+                          if _bar_after(ts, meta["last_simulated_bar"])), len(signals_df))
+        end = min(completed, start + max(1, bars))
+        if start >= completed:
             commit_owned_session(db, session, lease, {
                 "status": "completed" if exhaust_completes else "active", "step_lease": None,
             })
@@ -980,6 +968,11 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
     for idx in range(start, end):
         if session.status == "stopped":
             break
+        if not live:
+            point = replay.step(idx)
+            equity_hist.append({**point, "date": str(point["date"]), "execution_mode": "paper",
+                                "high": float(df.high.iat[idx]), "low": float(df.low.iat[idx])})
+            continue
         row = signals_df.iloc[idx]
         date = row["date"]
         close = float(row["close"])
@@ -994,72 +987,30 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         intended_side = None
         intended_qty = 0
 
-        if not live:
-            tradable = bar_tradable(row)
-            if tradable:
-                pos_before = engine.position
-                engine.apply_bar_risk(date, close)
-                if pos_before is not None and engine.position is None:
-                    risk_action = "STOP" if pos_before.stop_price is not None else "RISK_EXIT"
-                    fills.append({
-                        "date": str(date),
-                        "equity": engine._calculate_equity(close),
-                        "cash": engine.cash,
-                        "close": close,
-                        "signal": signal,
-                        "bar_index": idx,
-                        "action": risk_action,
-                        "position": _serialize_position(engine.position),
-                        "high": high,
-                        "low": low,
-                    })
-                if not engine.halted:
-                    if signal == 1:
-                        if engine.position is None:
-                            if engine._open_position(date, close, "LONG"):
-                                traded = "BUY"
-                        elif engine.position.side == "SHORT":
-                            engine._close_position(date, close)
-                            if engine._open_position(date, close, "LONG"):
-                                traded = "COVER_BUY"
-                            else:
-                                traded = "COVER"
-                    elif signal == -1:
-                        if engine.position is not None and engine.position.side == "LONG":
-                            engine._close_position(date, close)
-                            traded = "SELL"
-                        elif engine.position is None and engine.allow_short:
-                            if engine._open_position(date, close, "SHORT"):
-                                traded = "SHORT"
-            peak_equity = engine.peak_equity
-            halted = engine.halted
-        else:
-            # Risk exits run in the stepper (engine.run is not used here).
-            risk_reason, peak_equity = _risk_exit_reason(engine, risk, close, peak_equity)
-            if risk_reason == "MAX_DD":
-                halted = True
-            if risk_reason and engine.position is not None:
-                intended_side = "SELL" if engine.position.side == "LONG" else "BUY"
+        risk_reason, peak_equity = _risk_exit_reason(engine, risk, close, peak_equity)
+        if risk_reason == "MAX_DD":
+            halted = True
+        if risk_reason and engine.position is not None:
+            intended_side = "SELL" if engine.position.side == "LONG" else "BUY"
+            intended_qty = int(round(float(engine.position.shares)))
+            traded = risk_reason
+        elif not halted:
+            enter_now, leave_now = _live_predicates(row, spec, engine.position)
+            if engine.position is None and enter_now:
+                intended_side = "BUY"
+                intended_qty = quantity_from_notional(
+                    cash=engine.cash,
+                    price=close,
+                    position_size=engine.position_size,
+                    commission=engine.commission,
+                )
+                traded = "BUY"
+                signal = 1
+            elif engine.position is not None and engine.position.side == "LONG" and leave_now:
+                intended_side = "SELL"
                 intended_qty = int(round(float(engine.position.shares)))
-                traded = risk_reason
-            elif not halted:
-                enter_now = bool(live_entry.iloc[idx]) if live_entry is not None else False
-                leave_now = bool(live_exit.iloc[idx]) if live_exit is not None else False
-                if engine.position is None and enter_now:
-                    intended_side = "BUY"
-                    intended_qty = quantity_from_notional(
-                        cash=engine.cash,
-                        price=close,
-                        position_size=engine.position_size,
-                        commission=engine.commission,
-                    )
-                    traded = "BUY"
-                    signal = 1
-                elif engine.position is not None and engine.position.side == "LONG" and leave_now:
-                    intended_side = "SELL"
-                    intended_qty = int(round(float(engine.position.shares)))
-                    traded = "SELL"
-                    signal = -1
+                traded = "SELL"
+                signal = -1
 
         if live and traded and intended_side:
             if intended_qty <= 0:
@@ -1200,23 +1151,21 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
             "tradable": tradable,
             "signal": signal,
             "bar_index": idx,
-            "execution_mode": "live" if live else "paper",
+            "execution_mode": "live",
             "high": high,
             "low": low,
         }
         equity_hist.append(point)
-        if traded and not live:
-            fill = {**point, "action": traded, "position": _serialize_position(engine.position)}
-            fills.append(fill)
-        if live:
-            last_acted = key
-            meta["last_acted_bar"] = key
-
-    meta["peak_equity"] = peak_equity if live else engine.peak_equity
-    meta["halted"] = halted if live else engine.halted
+        meta["last_acted_bar"] = key
 
     next_bar_index = session.bar_index
     if not live:
+        fills.extend(replay.fills)
+        meta.update(predicate_edges=replay.edges, pending_intent=replay.pending,
+                    fill=replay.timing, execution_warnings=replay.warnings,
+                    last_mark=replay.last_mark, last_dd=replay.last_dd)
+        if not exhaust_completes:
+            meta["last_simulated_bar"] = _bar_key(signals_df.date.iat[end - 1])
         next_bar_index = end
     elif live_idx is not None:
         next_bar_index = max(session.bar_index, completed)
@@ -1233,7 +1182,7 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         "active",
         "stepping",
     ):
-        if engine.position is not None:
+        if replay.legacy and engine.position is not None:
             last = last_tradable_row(signals_df)
             if last is None:
                 last = signals_df.iloc[-1]
@@ -1278,7 +1227,7 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
             out["waiting_for_bar"] = True
         elif not live_bar_is_fresh(signals_df.iloc[latest]["date"], timeframe):
             out["waiting_for_bar"] = True
-    elif not exhaust_completes and session.bar_index >= len(signals_df) and session.status == "active":
+    elif not exhaust_completes and session.bar_index >= completed and session.status == "active":
         out["waiting_for_bar"] = True
     return out
 
@@ -1305,6 +1254,7 @@ def session_to_dict(session: PaperSession, total_bars: Optional[int] = None) -> 
         "fills": json.loads(session.fills_json or "[]")[-50:],
         "equity_curve": json.loads(session.equity_json or "[]")[-200:],
         "market_data": public_meta,
+        "pending_intent": meta.get("pending_intent"),
         "pending_order": (
             {
                 "order_id": pending.get("order_id"),

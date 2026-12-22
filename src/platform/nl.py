@@ -187,6 +187,7 @@ def compile_nl_rules(text: str) -> Tuple[Dict[str, Any], List[str], str]:
     )
 
     spec = default_spec(
+        execution={"fill": "next_open"},
         name=" ".join(name_bits) + " Strategy" if name_bits else "NL Strategy",
         universe={"symbols": symbols, "timeframe": timeframe, "market": "IN"},
         indicators=uniq_inds,
@@ -211,7 +212,7 @@ def compile_nl_rules(text: str) -> Tuple[Dict[str, Any], List[str], str]:
         try:
             spec = validate_spec(spec)
         except DSLValidationError:
-            spec = default_spec(name="NL RSI Strategy")
+            spec = default_spec(name="NL RSI Strategy", execution={"fill": "next_open"})
             warnings.append("Fell back to default RSI Spec after validation failures.")
 
     explanation = humanize_spec(spec)
@@ -290,7 +291,9 @@ def compile_natural_language(text: str, use_llm: bool = False) -> Dict[str, Any]
         refined = _llm_refine(text, spec)
         if refined:
             try:
-                spec = validate_spec(refined)
+                candidate = validate_spec(refined)
+                candidate.setdefault("execution", {})["fill"] = "next_open"
+                spec = candidate
                 source = "llm"
                 explanation = humanize_spec(spec)
             except DSLValidationError as e:

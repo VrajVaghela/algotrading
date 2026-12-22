@@ -124,6 +124,7 @@ def builtin_strategies() -> List[Dict[str, Any]]:
         },
     ]
     for item in catalog:
+        item["spec"]["execution"] = {"fill": "next_open"}
         item["spec"] = validate_spec(item["spec"])
         item["source"] = "builtin"
         item["is_public"] = True
