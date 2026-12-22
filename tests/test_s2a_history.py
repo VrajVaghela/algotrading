@@ -14,10 +14,14 @@ import requests
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{tempfile.mkdtemp()}/history.db")
 
 from causality import assert_prefix_invariant
+
 from src.api_server import app
+from src.backtest_engine import run_backtest
 from src.platform import limits
+from src.platform.auth import register_user
 from src.platform.broker.base import BrokerError
 from src.platform.data.quality import flag_bars
+from src.platform.db import get_session, init_db
 from src.platform.dsl import default_spec
 from src.platform.dsl_strategy import DSLStrategy
 from src.platform.marketdata.angel import AngelIndiaAdapter
@@ -26,7 +30,11 @@ from src.platform.marketdata.kite import KiteIndiaAdapter
 from src.platform.marketdata.symbols import to_kite_instrument, to_yahoo_ticker
 from src.platform.marketdata.yahoo import YahooIndiaAdapter
 from src.platform.optimize import walk_forward
-from src.platform.paper import require_live_market
+from src.platform.paper import (
+    require_live_market,
+    start_paper_session,
+    step_paper_session,
+)
 from src.platform.routes import _frame_for_session
 from src.platform.web import json_safe
 
@@ -194,6 +202,40 @@ class History(unittest.TestCase):
         strategy = DSLStrategy(spec=default_spec(indicators=[], entry={"long": "close > 200"},
                                                  exit={"long": "false"}))
         self.assertEqual(strategy.generate_signals(bars).at[30, "signal"], 0)
+
+    def test_quarantined_print_does_not_stop_or_size(self):
+        raw = frame(4)
+        raw.loc[:, ["open", "high", "low", "close"]] = 100.
+        raw.loc[2, ["open", "high", "low", "close"]] = 50.
+        bars = flag_bars(normalize_ohlcv(raw), symbol="INFY")
+        self.assertFalse(bars.at[2, "tradable"])
+        self.assertIn("overnight_jump", bars.at[2, "flags"])
+        self.assertIn("possible_circuit_lock", bars.at[2, "flags"])
+        spec = default_spec(indicators=[], entry={"long": "close >= 100"}, exit={"long": "false"},
+                            constraints={"allow_short": False, "stop_loss_pct": 10, "session": "NSE"})
+        result = run_backtest(bars, DSLStrategy(spec=spec), stop_loss_pct=10, commission=0, slippage=0)
+        stops = [t for t in result.trades if abs(t.exit_price - 50) < 1e-9]
+        self.assertEqual(stops, [])
+        self.assertTrue(any(abs(t.entry_price - 100) < 1e-9 for t in result.trades))
+        self.assertEqual(result.equity_curve.iloc[2]["close"], 50)
+        self.assertGreater(result.equity_curve.iloc[2]["equity"], 90000)
+        init_db()
+        db = get_session()
+        self.addCleanup(db.close)
+        owner = register_user(db, f"s2a-quarantine-{id(self)}@example.com", "password123")
+        row = start_paper_session(db, owner.id, bars, spec, market_meta={"symbol": "INFY"})
+        step_paper_session(db, row, bars, bars=3, exhaust_completes=False)
+        db.refresh(row)
+        fills = json.loads(row.fills_json)
+        self.assertFalse(any(f.get("action") == "STOP" and abs(f.get("close", 0) - 50) < 1e-9 for f in fills))
+        self.assertIsNotNone(json.loads(row.position_json))
+        preview = raw.copy()
+        preview.loc[3, ["open", "high", "low", "close"]] = 200.
+        self.hist.return_value = preview
+        sized = self.client.post("/api/research/sizing-preview", json={"provider": "yahoo", "mode": "percent_equity"})
+        self.assertEqual(sized.status_code, 200, sized.text)
+        self.assertNotEqual(sized.json["sizing"]["price"], 200)
+        self.assertEqual(sized.json["sizing"]["price"], 100)
 
     def test_chunk_boundaries(self):
         self.enterContext(patch.dict(os.environ, ANGEL_API_KEY="fake", ANGEL_JWT_TOKEN="fake"))

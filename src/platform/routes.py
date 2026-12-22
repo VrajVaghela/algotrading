@@ -51,6 +51,7 @@ from .paper import (
     stop_paper_session,
 )
 from .costs import estimate_costs
+from .data.quality import last_tradable_row
 from .risk import RiskConfig, merge_risk_into_spec
 from .sanitize import sanitize_text
 from .sizing import cadence_requires_timeframe, daily_instrument_vol_series, preview_sizing, resolve_sizing_timeframe
@@ -792,12 +793,16 @@ def api_sizing_preview():
             df, market_meta = _load_frame_for_request({**data, "adjusted": False}, spec=spec)
             if df.empty:
                 raise ValueError("No bars available for sizing")
+            confirmed = last_tradable_row(df)
+            if confirmed is None and (price is None or needs_atr):
+                raise ValueError("No confirmed close available for sizing")
             if price is None:
-                price = float(df["close"].iloc[-1])
+                price = float(confirmed["close"])
             if needs_atr:
                 timeframe = resolve_sizing_timeframe(meta=market_meta, request_timeframe=data.get("timeframe"))
-                series = daily_instrument_vol_series(df, period=atr_period, timeframe=timeframe)
-                atr = float(series.iloc[-1]) if series.notna().iloc[-1] else 0.0
+                vol_frame = df.loc[: confirmed.name]
+                series = daily_instrument_vol_series(vol_frame, period=atr_period, timeframe=timeframe)
+                atr = float(series.iloc[-1]) if len(series) and series.notna().iloc[-1] else 0.0
         price = float(price)
 
         result = preview_sizing(

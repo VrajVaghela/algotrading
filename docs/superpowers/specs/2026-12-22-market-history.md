@@ -35,4 +35,6 @@ standard deviation floor 1e−8). Missing/zero index volume alone is information
 are warnings, not proof of missing trades. These heuristics cannot confirm a split, a trading
 halt or a holiday. No interpolation or retrospective clearance: the next clean observation
 can resume signals; action confirmations do not relabel past rows. Invalid OHLC is inspectable
-but rejected for simulation. Tests: `tests/test_s2a_history.py`.
+but rejected for simulation. Backtest, paper replay and share previews keep the observed
+print for audit, but they do not mark, stop, exit or size from a `tradable=false` bar.
+Tests: `tests/test_s2a_history.py`.

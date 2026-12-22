@@ -79,8 +79,9 @@ Studio Paper view also exposes **Data source / Symbol / Provider** selectors. AP
 `GET /api/marketdata/ohlcv?provider=yahoo&symbol=INFY&lookback=1500&adjusted=true`
 requests bars, not calendar days. `meta` records provider, price basis, actions, IST coverage,
 shortfall and warnings. `limit` trims only the response (default 500); both counts are capped at
-5,000. Check `flags` and `tradable` before using a bar. `INDIAVIX`, `^INDIAVIX` and `INDIA VIX`
-are data-only aliases.
+5,000. Check `flags` and `tradable` before using a bar. Backtest, paper replay and share
+previews keep a quarantined print for audit, but they do not mark, stop, exit or size from it.
+`INDIAVIX`, `^INDIAVIX` and `INDIA VIX` are data-only aliases.
 
 Yahoo research defaults to adjusted OHLC; use `adjusted=false` for an unadjusted audit.
 Live execution and price-based share previews request unadjusted prices. Broker and CSV

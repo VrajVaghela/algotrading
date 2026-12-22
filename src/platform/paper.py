@@ -17,9 +17,10 @@ from ..backtest_engine import BacktestEngine, Position
 from .broker.base import BrokerError, BrokerTimeoutError, OrderResult, sanitize_broker_message
 from .broker.factory import credentials_present, get_broker, require_live_allowed
 from .broker.service import quantity_from_notional, reconcile_order, submit_and_reconcile
+from .data.quality import bar_tradable, last_tradable_row
 from .db import PaperSession, User, require_session_storage
-from .marketdata.symbols import is_index, split_exchange_symbol
 from .dsl_strategy import DSLStrategy, _compute_indicators, eval_expression
+from .marketdata.symbols import is_index, split_exchange_symbol
 from .risk import RiskConfig
 from .sizing import normalize_timeframe, resolve_cadence
 
@@ -994,40 +995,42 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         intended_qty = 0
 
         if not live:
-            pos_before = engine.position
-            engine.apply_bar_risk(date, close)
-            if pos_before is not None and engine.position is None:
-                risk_action = "STOP" if pos_before.stop_price is not None else "RISK_EXIT"
-                fills.append({
-                    "date": str(date),
-                    "equity": engine._calculate_equity(close),
-                    "cash": engine.cash,
-                    "close": close,
-                    "signal": signal,
-                    "bar_index": idx,
-                    "action": risk_action,
-                    "position": _serialize_position(engine.position),
-                    "high": high,
-                    "low": low,
-                })
-            if not engine.halted:
-                if signal == 1:
-                    if engine.position is None:
-                        if engine._open_position(date, close, "LONG"):
-                            traded = "BUY"
-                    elif engine.position.side == "SHORT":
-                        engine._close_position(date, close)
-                        if engine._open_position(date, close, "LONG"):
-                            traded = "COVER_BUY"
-                        else:
-                            traded = "COVER"
-                elif signal == -1:
-                    if engine.position is not None and engine.position.side == "LONG":
-                        engine._close_position(date, close)
-                        traded = "SELL"
-                    elif engine.position is None and engine.allow_short:
-                        if engine._open_position(date, close, "SHORT"):
-                            traded = "SHORT"
+            tradable = bar_tradable(row)
+            if tradable:
+                pos_before = engine.position
+                engine.apply_bar_risk(date, close)
+                if pos_before is not None and engine.position is None:
+                    risk_action = "STOP" if pos_before.stop_price is not None else "RISK_EXIT"
+                    fills.append({
+                        "date": str(date),
+                        "equity": engine._calculate_equity(close),
+                        "cash": engine.cash,
+                        "close": close,
+                        "signal": signal,
+                        "bar_index": idx,
+                        "action": risk_action,
+                        "position": _serialize_position(engine.position),
+                        "high": high,
+                        "low": low,
+                    })
+                if not engine.halted:
+                    if signal == 1:
+                        if engine.position is None:
+                            if engine._open_position(date, close, "LONG"):
+                                traded = "BUY"
+                        elif engine.position.side == "SHORT":
+                            engine._close_position(date, close)
+                            if engine._open_position(date, close, "LONG"):
+                                traded = "COVER_BUY"
+                            else:
+                                traded = "COVER"
+                    elif signal == -1:
+                        if engine.position is not None and engine.position.side == "LONG":
+                            engine._close_position(date, close)
+                            traded = "SELL"
+                        elif engine.position is None and engine.allow_short:
+                            if engine._open_position(date, close, "SHORT"):
+                                traded = "SHORT"
             peak_equity = engine.peak_equity
             halted = engine.halted
         else:
@@ -1179,13 +1182,22 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
                         session.status = "stopped"
                     break
 
-        eq = engine._calculate_equity(close)
+        tradable = bar_tradable(row)
+        mark = close
+        if not live and not tradable:
+            prior = next((p.get("mark", p.get("close")) for p in reversed(equity_hist)
+                          if p.get("tradable", True)), None)
+            if prior is not None:
+                mark = float(prior)
+        eq = engine.cash if engine.position is None else engine._calculate_equity(mark)
         peak_equity = max(peak_equity, eq)
         point = {
             "date": str(date),
             "equity": eq,
             "cash": engine.cash,
             "close": close,
+            "mark": mark,
+            "tradable": tradable,
             "signal": signal,
             "bar_index": idx,
             "execution_mode": "live" if live else "paper",
@@ -1211,6 +1223,10 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
 
     mark_idx = live_idx if live and live_idx is not None else min(max(next_bar_index, 1), len(signals_df)) - 1
     last_close = float(signals_df.iloc[mark_idx]["close"])
+    if not live:
+        confirmed = last_tradable_row(signals_df.iloc[: max(next_bar_index, 1)])
+        if confirmed is not None:
+            last_close = float(confirmed["close"])
     next_status = session.status
 
     if (not live) and next_bar_index >= len(signals_df) and exhaust_completes and next_status in (
@@ -1218,7 +1234,9 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         "stepping",
     ):
         if engine.position is not None:
-            last = signals_df.iloc[-1]
+            last = last_tradable_row(signals_df)
+            if last is None:
+                last = signals_df.iloc[-1]
             engine._close_position(last["date"], float(last["close"]))
             fills.append(
                 {

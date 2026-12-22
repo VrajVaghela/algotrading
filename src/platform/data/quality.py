@@ -49,3 +49,20 @@ def flag_bars(frame, *, symbol, timeframe="1d", holidays=()):
         suspect |= missing | zero
     out["tradable"] = ~suspect
     return out
+
+
+def bar_tradable(row):
+    """Missing flags stay eligible so legacy frames keep their old clock."""
+    if "tradable" not in row:
+        return True
+    value = row["tradable"]
+    return bool(value) if pd.notna(value) else False
+
+
+def last_tradable_row(frame):
+    if frame is None or frame.empty:
+        return None
+    if "tradable" not in frame:
+        return frame.iloc[-1]
+    eligible = frame.loc[frame["tradable"].fillna(False).astype(bool)]
+    return None if eligible.empty else eligible.iloc[-1]
