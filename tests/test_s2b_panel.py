@@ -182,6 +182,8 @@ class API(unittest.TestCase):
             self.assertIn('id="previewForecast"', page.text)
             self.assertIn('id="previewWeights"', page.text)
             self.assertIn('id="runPortfolio"', page.text)
+            self.assertIn('id="convertPortfolio"', page.text)
+            self.assertIn('id="replayPortfolio"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -225,8 +227,27 @@ class API(unittest.TestCase):
             assert.equal(sent.portfolio.preset, 'asset_allocator');
             assert.equal(sent.initial_capital, 20000);
             assert.match($('portfolioStatus').textContent, /gross exposure.*Weekday calendar/);
+            const fit = result.portfolio.refits[0];
+            $('portfolioWatch').value = '5';
+            result = {success:true,portfolio:{id:4,name:'Saved 1',request:{spec:{universe:{symbols:['ABC']}},
+                lookback:50,initial_capital:20000,portfolio:{method:'equal',preset:'dynamic',holidays:[],
+                    instruments:[{symbol:'ABC'}],seed:9}}}};
+            await $('convertPortfolio').click();
+            assert.equal(sent.symbols, undefined);
+            assert.equal($('portfolioLoaded').textContent, 'Loaded: Saved 1');
+            result = {success:true,run_id:12,warnings:[],portfolio:{refits:[fit],
+                history:[{equity:100,cash:100,positions:{ABC:0},attribution:{ABC:{pnl:0,cost:0,turnover:0}},
+                          requested_risk:.2,effective_target:.09}],
+                checks:{ABC:{warnings:['Below minimum capital <guideline>'],max_round_trips:66.67}}},
+                tearsheet:{risk:{volatility:.08}}};
+            await $('checkSaved').click();
+            assert.match($('portfolioRisk').textContent, /20.00%.*9.00%.*8.00%/);
+            assert.match($('portfolioAttribution').innerHTML, /66.67.*Below minimum capital &lt;guideline&gt;/);
+            await $('replayPortfolio').click();
+            assert.equal(sent.run_id,12);
             result = {success:false, error:'No daily history'};
             await $('runPortfolio').click();
+            assert.equal($('portfolioAttribution').innerHTML, '');
             assert.equal($('portfolioStatus').textContent, 'No daily history');
             await $('previewWeights').click();
             assert.equal($('portfolioMatrix').innerHTML, '');

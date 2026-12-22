@@ -52,12 +52,14 @@ class Storage(unittest.TestCase):
                 db._migrate_sqlite_columns()
         self.assertIn("step_lease", {c["name"] for c in inspect(engine).get_columns("paper_sessions")})
         with engine.connect() as conn:
-            self.assertEqual(conn.execute(text("SELECT id, step_lease FROM paper_sessions")).one(), (3, None))
+            self.assertEqual(conn.execute(text("SELECT id, step_lease, portfolio_id FROM paper_sessions")).one(),
+                             (3, None, None))
 
     def test_postgres_idempotent_ddl_does_not_hide_failures(self):
         with patch.object(db, "_IS_SQLITE", False), patch.object(db, "engine") as engine:
             execute = engine.begin.return_value.__enter__.return_value.execute
             db._migrate_step_lease()
+            self.assertIn("ADD COLUMN IF NOT EXISTS portfolio_id", str(execute.call_args_list[0].args[0]))
             self.assertIn("ADD COLUMN IF NOT EXISTS step_lease", str(execute.call_args.args[0]))
             execute.side_effect = RuntimeError("migration denied")
             with self.assertRaises(RuntimeError):

@@ -15,6 +15,7 @@ from .http.analytics_routes import analytics_bp
 from .http.forecast_routes import forecast_bp
 from .http.portfolio_routes import (portfolio_bp, portfolio_requested, portfolio_backtest,
                                     start_portfolio, portfolio_panel)
+from .http.saved_portfolio_routes import saved_bp, start_saved
 from .portfolio.spec import PortfolioSpec
 from .http.research_routes import research_bp
 from .research.robustness import add_trial, development, family_hash, trial_summary
@@ -73,6 +74,7 @@ platform_bp = Blueprint("platform", __name__, url_prefix="/api")
 platform_bp.register_blueprint(analytics_bp)
 platform_bp.register_blueprint(forecast_bp)
 platform_bp.register_blueprint(portfolio_bp)
+platform_bp.register_blueprint(saved_bp)
 platform_bp.register_blueprint(research_bp)
 
 
@@ -579,6 +581,8 @@ def api_paper_start():
             confirm_live=data.get("confirm_live"),
             user=g.user,
         )
+        if "portfolio_id" in data:
+            return start_saved(data)
         spec = _resolve_spec(g.db, data, g.user)
         if portfolio_requested(data, spec):
             return start_portfolio(data, spec)

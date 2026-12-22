@@ -337,16 +337,46 @@ $('previewTarget')?.addEventListener('click', async () => {
     }
 });
 
+function portfolioSymbols() {
+    return $('portfolioSymbols').value.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+}
+
+function instrumentRows() {
+    return (state.portfolioRows || []).map((symbol,i) => ({
+        symbol, group:$(`group${i}`).value.trim(), start:$(`start${i}`).value || null,
+        end:$(`end${i}`).value || null, weight:$(`weight${i}`).value,
+    }));
+}
+
+function editInstruments(previous = instrumentRows()) {
+    state.portfolioRows = portfolioSymbols();
+    const rows = state.portfolioRows.map((symbol,i) => {
+        const item = previous.find(r => r.symbol === symbol) || {};
+        const field = (key,type='text') => `<td><input type="${type}" id="${key}${i}" ` +
+            `aria-label="${escapeHtml(symbol)} ${key}" value="${escapeHtml(item[key] ?? '')}"></td>`;
+        return `<tr><th>${escapeHtml(symbol)}</th>${field('group')}${field('start','date')}` +
+            `${field('end','date')}${field('weight','number')}</tr>`;
+    });
+    $('portfolioEditor').innerHTML = `<table><thead><tr><th>Symbol</th><th>Group</th><th>From</th>` +
+        `<th>Until</th><th>Weight</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+}
+
+$('portfolioSymbols').addEventListener('change', () => editInstruments());
+editInstruments();
+
 function portfolioInputs() {
-    const symbols = $('portfolioSymbols').value.split(',').map(s => s.trim()).filter(Boolean);
+    const symbols = portfolioSymbols();
     const strategy = $('portfolioSystem').value;
     if (strategy === 'studio' && !state.currentSpec?.forecast) {
         throw new Error('Select a forecast in Studio first.');
     }
+    if (strategy === 'saved' && !state.loadedPortfolio) throw new Error('Load a saved forecast first.');
+    const saved = strategy === 'saved' ? state.loadedPortfolio.request : null;
     return {
+        ...(saved || {}),
         symbols, seed:Number($('portfolioSeed').value), method:$('portfolioMethod').value,
-        source:'yahoo', timeframe:'1d', lookback:Number($('portfolioBars').value),
-        ...(strategy === 'studio' ? {spec:applyRiskToSpec(state.currentSpec)} : {builtin_id:strategy}),
+        source:saved?.source || 'yahoo', timeframe:'1d', lookback:Number($('portfolioBars').value),
+        ...(saved ? {} : strategy === 'studio' ? {spec:applyRiskToSpec(state.currentSpec)} : {builtin_id:strategy}),
     };
 }
 
@@ -354,7 +384,7 @@ function renderWeights(data) {
     const {fit} = data;
     const heads = fit.symbols.map(s => `<th>${escapeHtml(s)}</th>`).join('');
     const rows = fit.symbols.map((s,i) => {
-        const cells = fit.correlations[i].map(v =>
+        const cells = (fit.correlations?.[i] || fit.symbols.map(() => null)).map(v =>
             `<td class="${v > .95 ? 'loss' : v < .3 ? 'gain' : ''}">${reportNumber(v)}</td>`).join('');
         return `<tr><th>${escapeHtml(s)}</th><td>${reportNumber(fit.weights[s],100)}%</td>${cells}</tr>`;
     }).join('');
@@ -367,10 +397,12 @@ function renderWeights(data) {
 
 $('previewWeights').addEventListener('click', async () => {
     $('portfolioStatus').textContent = 'Fitting prior daily returns…';
-    $('portfolioMatrix').innerHTML = '';
-    $('portfolioDetails').textContent = '';
+    clearPortfolioReport();
     try {
         setLoading(true);
+        if ($('portfolioMethod').value === 'explicit') {
+            throw new Error('Explicit weights are supplied directly. Test current inputs to see the allocation.');
+        }
         renderWeights(await api('/api/portfolios/preview-weights', {
             method:'POST', body:JSON.stringify(portfolioInputs()),
         }));
@@ -384,27 +416,153 @@ $('previewWeights').addEventListener('click', async () => {
 function portfolioRequest() {
     const {seed, method, ...data} = portfolioInputs();
     const holidays = $('portfolioHolidays').value.split(',').map(s => s.trim()).filter(Boolean);
+    if (data.symbols.join() !== state.portfolioRows.join()) editInstruments();
+    const rows = instrumentRows();
+    const instruments = rows.map(({symbol,group,start,end}) => ({symbol,group,start,end}));
+    const weights = method === 'explicit' ? Object.fromEntries(rows.map(r => [r.symbol, Number(r.weight)])) : undefined;
     return {...data, initial_capital:Number($('portfolioCapital').value),
-        portfolio:{seed, method, preset:$('portfolioPreset').value, holidays}};
+        portfolio:{...data.portfolio, seed, method, preset:$('portfolioPreset').value, holidays, instruments, weights}};
 }
 
-$('runPortfolio').addEventListener('click', async () => {
-    $('portfolioStatus').textContent = 'Replaying shared cash and next-event fills…';
+function clearPortfolioReport() {
     $('portfolioMatrix').innerHTML = '';
     $('portfolioDetails').textContent = '';
-    try {
-        setLoading(true);
-        const data = await api('/api/backtest/dsl', {method:'POST', body:JSON.stringify(portfolioRequest())});
-        const last = data.portfolio.history.at(-1);
-        renderWeights({fit:data.portfolio.refits.at(-1)});
-        $('portfolioStatus').textContent = `Equity ₹${reportNumber(last.equity)} · cash ₹${reportNumber(last.cash)} · ` +
-            `gross exposure ${reportNumber(last.gross_exposure,100)}%. ${data.warnings.join(' ')}`;
-        $('portfolioDetails').textContent = JSON.stringify(data.portfolio, null, 2);
-    } catch (e) {
-        $('portfolioStatus').textContent = e.message;
-    } finally {
-        setLoading(false);
+    $('portfolioAttribution').innerHTML = '';
+    $('portfolioRisk').textContent = '';
+    $('portfolioReport').disabled = true;
+    state.portfolioSheet = null;
+}
+
+function renderPortfolio(data) {
+    const {history, refits, checks} = data.portfolio;
+    const last = history.at(-1), fit = refits.at(-1);
+    renderWeights({fit});
+    $('portfolioStatus').textContent = `Equity ₹${reportNumber(last.equity)} · cash ₹${reportNumber(last.cash)} · ` +
+        `gross exposure ${reportNumber(last.gross_exposure,100)}%. ${data.warnings.join(' ')}`;
+    $('portfolioRisk').textContent = `IDM ${reportNumber(fit.idm)} · annual risk requested ` +
+        `${reportNumber(last.requested_risk,100)}% · effective target ${reportNumber(last.effective_target,100)}% · ` +
+        `realized ${reportNumber(data.tearsheet?.risk.volatility,100)}%`;
+    const rows = Object.entries(checks || {}).map(([s,c]) => {
+        const a = last.attribution[s];
+        return `<tr><th>${escapeHtml(s)}</th><td>${last.positions[s]}</td><td>${reportNumber(a.pnl)}</td>` +
+            `<td>${reportNumber(a.cost)}</td><td>${reportNumber(a.turnover)}</td>` +
+            `<td>${reportNumber(c.minimum_capital)}</td><td>${reportNumber(c.round_trips)} / ${reportNumber(c.max_round_trips)}</td>` +
+            `<td class="${c.warnings.length ? 'loss' : ''}">${escapeHtml(c.warnings.join(' ') || '—')}</td></tr>`;
+    });
+    $('portfolioAttribution').innerHTML = `<table><thead><tr><th>Symbol</th><th>Shares</th><th>Net ₹</th>` +
+        `<th>Cost ₹</th><th>Turnover ₹</th><th>Min ₹</th><th>Actual / max RT/year</th><th>Flags</th></tr></thead>` +
+        `<tbody>${rows.join('')}</tbody></table>`;
+    $('portfolioDetails').textContent = JSON.stringify(data.portfolio, null, 2);
+    state.portfolioSheet = data.tearsheet;
+    $('portfolioReport').disabled = !state.portfolioSheet;
+}
+
+function portfolioAction(id, action) {
+    $(id).addEventListener('click', async () => {
+        clearPortfolioReport();
+        $('portfolioStatus').textContent = 'Working…';
+        try {
+            setLoading(true);
+            await action();
+        } catch (e) {
+            $('portfolioStatus').textContent = e.message;
+        } finally {
+            setLoading(false);
+        }
+    });
+}
+
+const portfolioApi = '/api/portfolios';
+function loadedPath() {
+    if (!state.loadedPortfolio) throw new Error('Load a saved portfolio first.');
+    return `${portfolioApi}/${state.loadedPortfolio.id}`;
+}
+
+function selectRows(id, rows) {
+    $(id).innerHTML = `<option value="">Select…</option>` + rows.map(r =>
+        `<option value="${r.id}">${escapeHtml(r.name || `${r.kind} #${r.id}`)}</option>`).join('');
+}
+
+function loadPortfolio({portfolio, runs = []}) {
+    state.loadedPortfolio = portfolio;
+    state.portfolioRuns = runs;
+    selectRows('portfolioRuns',runs);
+    $('portfolioLoaded').textContent = portfolio ? `Loaded: ${portfolio.name}` : 'New portfolio';
+    if (!portfolio) return;
+    const data = portfolio.request, options = data.portfolio;
+    $('portfolioName').value = portfolio.name;
+    $('portfolioSystem').value = 'saved';
+    $('portfolioSymbols').value = data.spec.universe.symbols.join(', ');
+    $('portfolioMethod').value = options.method;
+    $('portfolioSeed').value = options.seed;
+    $('portfolioBars').value = data.lookback;
+    $('portfolioCapital').value = data.initial_capital;
+    $('portfolioPreset').value = options.preset;
+    $('portfolioHolidays').value = options.holidays.join(', ');
+    editInstruments(options.instruments.map(r => ({...r, weight:options.weights?.[r.symbol]})));
+    $('portfolioStatus').textContent = `Loaded ${portfolio.name}.`;
+}
+
+portfolioAction('refreshPortfolios', async () => {
+    const [saved,watch] = await Promise.all([api(portfolioApi),api('/api/watchlists')]);
+    selectRows('portfolioSaved',saved.portfolios);
+    selectRows('portfolioWatch',watch.watchlists);
+    $('portfolioStatus').textContent = `${saved.portfolios.length} portfolios · ${watch.watchlists.length} watchlists.`;
+});
+portfolioAction('loadPortfolio', async () => {
+    if (!$('portfolioSaved').value) throw new Error('Select a portfolio to load.');
+    loadPortfolio(await api(`${portfolioApi}/${$('portfolioSaved').value}`));
+});
+portfolioAction('convertPortfolio', async () => {
+    const id = $('portfolioWatch').value;
+    if (!id) throw new Error('Select a watchlist to convert.');
+    const data = portfolioRequest();
+    delete data.symbols;
+    delete data.portfolio.instruments;
+    loadPortfolio(await api(`/api/watchlists/${id}/to-portfolio`, {method:'POST',body:JSON.stringify(data)}));
+});
+for (const update of [false,true]) {
+    portfolioAction(update ? 'updatePortfolio' : 'savePortfolio', async () => {
+        const data = await api(update ? loadedPath() : portfolioApi, {method:update ? 'PUT' : 'POST',
+            body:JSON.stringify({...portfolioRequest(),name:$('portfolioName').value})});
+        loadPortfolio({...data,runs:update ? state.portfolioRuns : []});
+    });
+}
+portfolioAction('deletePortfolio', async () => {
+    const path = loadedPath();
+    if (!window.confirm(`Delete ${state.loadedPortfolio.name}? Archived runs are retained.`)) {
+        $('portfolioStatus').textContent = 'Deletion cancelled.';
+        return;
     }
+    await api(path,{method:'DELETE'});
+    loadPortfolio({});
+    $('portfolioStatus').textContent = 'Deleted. Refresh saved lists to reload.';
+});
+portfolioAction('runPortfolio', async () => renderPortfolio(await api('/api/backtest/dsl',
+    {method:'POST',body:JSON.stringify(portfolioRequest())})));
+function selectedRun() {
+    const id = Number($('portfolioRuns').value);
+    if (!id) throw new Error('Select an archived run first.');
+    return id;
+}
+portfolioAction('viewPortfolioRun', async () => renderPortfolio(await api(`${portfolioApi}/runs/${selectedRun()}`)));
+for (const [id,kind] of [['backtestSaved','backtest'],['checkSaved','checks'],['replayPortfolio','checks']]) {
+    portfolioAction(id, async () => {
+        const params = id === 'replayPortfolio' ? {run_id:selectedRun()} : {};
+        const data = await api(`${loadedPath()}/${kind}`, {method:'POST',body:JSON.stringify(params)});
+        state.portfolioRuns.unshift({kind,id:data.run_id});
+        selectRows('portfolioRuns',state.portfolioRuns);
+        $('portfolioRuns').value = data.run_id;
+        renderPortfolio(data);
+    });
+}
+$('portfolioReport').addEventListener('click', () => {
+    state.reportRequest = (state.reportRequest || 0) + 1;
+    $('reportTitle').textContent = 'Portfolio tearsheet';
+    $('reportStatus').textContent = 'Matched gross and net on the same fills.';
+    $('reportControls').hidden = $('refreshReport').hidden = true;
+    $('reportDrawer').showModal();
+    renderReport(state.portfolioSheet);
 });
 
 function renderReport(sheet) {
@@ -465,6 +623,7 @@ async function refreshReport() {
 }
 
 function openReport(paper) {
+    $('reportControls').hidden = $('refreshReport').hidden = false;
     try {
         state.reportSource = paper ? {paper_session_id: state.paperSessionId}
             : {spec: applyRiskToSpec(state.currentSpec), ...forecastData(state.currentSpec)};
@@ -516,6 +675,14 @@ $('authToggleBtn').addEventListener('click', () => {
         state.token = null;
         state.user = null;
         localStorage.removeItem('at_token');
+        loadPortfolio({});
+        clearPortfolioReport();
+        selectRows('portfolioSaved', []);
+        selectRows('portfolioWatch', []);
+        $('portfolioStatus').textContent = '';
+        for (const input of document.querySelectorAll('#view-portfolio input')) input.value = input.defaultValue;
+        $('portfolioSystem').value = 'builtin_ewmac_trend';
+        editInstruments([]);
         refreshAuthUI();
         return;
     }
