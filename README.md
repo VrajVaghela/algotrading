@@ -179,6 +179,8 @@ Approval stores the frozen quantity; it does not send an order. Holidays,
 unknown calendars, stale closes, missing sessions and gap strategies are
 skipped or blocked. Scheduled runs need durable Postgres, `CRON_SECRET` and
 a forward feed. See [calendar, steps and storage](docs/superpowers/specs/2026-12-22-daily-plans.md).
+Approved live tickets may execute only from 09:20–09:30 IST. See
+[ticket execution](docs/superpowers/specs/2026-12-22-ticket-execution.md).
 
 ## Walk-forward research
 

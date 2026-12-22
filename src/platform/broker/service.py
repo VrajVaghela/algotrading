@@ -81,10 +81,13 @@ def place_market_order(
     broker: Optional[str] = None,
     product: str = "CNC",
     tag: Optional[str] = None,
+    market_protection: bool = False,
 ) -> OrderResult:
     """Submit a market order. Kill-switch is enforced at submission time."""
     require_kill_switch()
     adapter = get_broker(broker)
+    if market_protection and adapter.supports_market_protection is not True:
+        raise BrokerError("No supported protected market order form")
     return adapter.place_order(
         OrderRequest(
             symbol=symbol,
@@ -93,6 +96,7 @@ def place_market_order(
             order_type="MARKET",
             product=product,
             tag=tag,
+            market_protection=market_protection,
         )
     )
 
@@ -125,6 +129,7 @@ def submit_and_reconcile(
     broker: Optional[str] = None,
     product: str = "CNC",
     tag: Optional[str] = None,
+    market_protection: bool = False,
 ) -> OrderResult:
     """
     Place a market order, then reconcile status.
@@ -141,6 +146,7 @@ def submit_and_reconcile(
             broker=broker,
             product=product,
             tag=tag,
+            market_protection=market_protection,
         )
     except BrokerTimeoutError:
         recovered = None

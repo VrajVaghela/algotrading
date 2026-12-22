@@ -217,6 +217,8 @@ class AngelBrokerAdapter(BrokerAdapter):
             "stoploss": "0",
             "quantity": str(qty),
         }
+        if request.market_protection:
+            raise BrokerError("No supported protected market order form")
         if request.tag:
             body["ordertag"] = str(request.tag)[:20]
 
@@ -312,6 +314,12 @@ class AngelBrokerAdapter(BrokerAdapter):
 
     def cancel_order(self, order_id):
         self._account_data(self.ACCOUNT+"order/v1/cancelOrder",cancel_id=order_id)
+
+    def market_status(self):
+        health = self.health()
+        if not health.get("ok"):
+            raise BrokerError("Broker market status unavailable")
+        return {"ok": True, "broker": self.name}
 
     def health(self) -> dict:
         try:

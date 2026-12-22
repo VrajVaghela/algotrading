@@ -637,7 +637,7 @@
                 </div>
                 <div class="panel">
                     <h2>Daily plan · INR</h2>
-                    <p class="muted">Use the session ID above after the NSE close. Paper auto advances one day from the previous session. Semi reads today’s stepped paper decision or proposes a live ticket. Approval does not send an order.</p>
+                    <p class="muted">Use the session ID above after the NSE close. Paper auto advances one day from the previous session. Semi reads today’s stepped paper decision or proposes a live ticket. Approval does not send an order. Live tickets execute only from 09:20–09:30 IST after confirm_live.</p>
                     <label>Mode<select id="dailyMode"><option value="semi">Semi · propose only</option><option value="paper_auto">Paper auto</option></select></label>
                     <button id="dailyRun" class="btn-primary">Run daily plan</button>
                     <button id="dailySchedule" class="btn-secondary">Schedule &amp; run · 16:00 IST</button>
@@ -648,6 +648,11 @@
                     <div id="dailyDecision" hidden>
                         <button id="dailyApprove" class="btn-primary">Approve next session</button>
                         <button id="dailyReject" class="btn-ghost">Reject</button>
+                    </div>
+                    <div id="dailyExecute" hidden>
+                        <label><input type="checkbox" id="dailyConfirmLive"> Confirm live ticket execution</label>
+                        <button id="dailySend" class="btn-primary">Execute approved ticket</button>
+                        <button id="dailyArm" class="btn-secondary">Arm until 09:30 next session</button>
                     </div>
                 </div>
             </section>

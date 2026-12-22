@@ -229,6 +229,7 @@ class OpsTarget(Base):
     session_id = Column(Integer, nullable=False)
     mode = Column(String(16), nullable=False)
     scheduled = Column(Boolean, nullable=False, default=False)
+    armed_until = Column(DateTime, nullable=True)
 
 
 class OpsRun(Base):
@@ -340,6 +341,10 @@ def _migrate_sqlite_columns() -> None:
         if "portfolio_id" not in paper_cols:
             conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN portfolio_id INTEGER"))
 
+        target_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(ops_targets)")).fetchall()}
+        if target_cols and "armed_until" not in target_cols:
+            conn.execute(text("ALTER TABLE ops_targets ADD COLUMN armed_until DATETIME"))
+
         strategy_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(strategies)")).fetchall()}
         if "tags_json" not in strategy_cols:
             conn.execute(text("ALTER TABLE strategies ADD COLUMN tags_json TEXT DEFAULT '[]'"))
@@ -355,6 +360,7 @@ def _migrate_step_lease() -> None:
         return
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS portfolio_id INTEGER"))
+        conn.execute(text("ALTER TABLE ops_targets ADD COLUMN IF NOT EXISTS armed_until TIMESTAMP"))
         conn.execute(text("ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS step_lease VARCHAR(64)"))
 
 

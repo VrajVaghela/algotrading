@@ -10,7 +10,7 @@ from .. import limits
 from ..broker.base import BrokerError
 from ..broker.factory import user_authorized_for_live
 from ..db import require_session_storage
-from ..ops import alerts, daily, divergence, reconcile
+from ..ops import alerts, daily, divergence, execute, reconcile
 from ..paper import StepLeaseLost
 from ..web import auth_required, json_error, rate_limited, with_db
 
@@ -31,11 +31,14 @@ def cron_authorized():
 
 
 @ops_bp.get("/cron/daily")
+@ops_bp.get("/cron/execute")
 @with_db
 def daily_cron():
     if request.method != "GET" or not cron_authorized():
         return json_error("Unauthorized", 401)
     require_session_storage(g.db, live=True)
+    if request.path.endswith("/execute"):
+        return jsonify(success=True, **execute.scheduled(g.db))
     return jsonify(success=True, **daily.scheduled(g.db))
 
 
@@ -45,6 +48,8 @@ def daily_cron():
 @ops_bp.route("/alerts", methods=["GET", "POST"])
 @ops_bp.post("/tickets/<int:run_id>/approve", defaults={"approve": True})
 @ops_bp.post("/tickets/<int:run_id>/reject", defaults={"approve": False})
+@ops_bp.post("/tickets/<int:run_id>/execute", defaults={"approve": None})
+@ops_bp.post("/arm")
 @auth_required
 @rate_limited
 def plans(run_id=None, approve=None):
@@ -61,7 +66,11 @@ def plans(run_id=None, approve=None):
                 return json_error("Expected JSON object")
         if request.path.endswith("/alerts"):
             return jsonify(success=True, alerts=alerts.inbox(db, uid, data))
+        if request.path.endswith("/arm"):
+            return jsonify(success=True, **execute.arm(db, g.user, data))
         if run_id is not None:
+            if request.path.endswith("/execute"):
+                return jsonify(success=True, **execute.execute(db, g.user, run_id, data))
             if data:
                 return json_error("Ticket terms are immutable")
             run = (
@@ -75,6 +84,10 @@ def plans(run_id=None, approve=None):
         return jsonify(success=True, **daily.run(db, g.user, data))
     except LookupError:
         return json_error("Record unavailable", 404)
+    except (BrokerError, RequestException, TimeoutError, limits.ProviderUnavailable):
+        return json_error("Account unavailable; reconcile before trading", 503)
+    except StepLeaseLost:
+        return json_error("Session is busy; reconcile again", 409)
     except ValueError as exc:
         return json_error(exc)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import os
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import pandas as pd
 
@@ -135,6 +135,29 @@ class KiteIndiaAdapter(MarketDataAdapter):
             return (payload.get("data") or {}).get("candles")
 
         return broker_history(self.name, symbol, timeframe.lower(), lookback, start, end, fetch)
+
+    def get_quote(self, symbol: str, **options) -> Dict[str, Any]:
+        exchange, tradingsymbol = to_kite_instrument(symbol)
+        quote_key = f"{exchange}:{tradingsymbol}"
+        payload = self._request("/quote", params={"i": quote_key})
+        data = (payload.get("data") or {}).get(quote_key) or {}
+        last = data.get("last_price")
+        if last is None:
+            raise MarketDataError("Kite quote unavailable")
+        ohlc = data.get("ohlc") or {}
+        return {
+            "symbol": symbol,
+            "provider": self.name,
+            "date": data.get("timestamp") or data.get("last_trade_time"),
+            "last": float(last),
+            "open": float(ohlc.get("open") or last),
+            "high": float(ohlc.get("high") or last),
+            "low": float(ohlc.get("low") or last),
+            "close": float(ohlc.get("close") or last),
+            "volume": float(data.get("volume") or 0),
+            "upper_circuit": data.get("upper_circuit_limit"),
+            "lower_circuit": data.get("lower_circuit_limit"),
+        }
 
     def health(self) -> dict:
         try:
