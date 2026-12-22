@@ -13,6 +13,8 @@ from .. import limits
 from ..data.panel import Panel
 from ..dsl_strategy import DSLReplay, predicate_values
 from ..marketdata.base import IST
+from ..portfolio_risk.cppi import WARNING as CPPI_WARNING
+from ..portfolio_risk.protection import Protection
 from ..risk import RiskConfig
 from ..sizing import DEFAULT_FORECAST_AVG_ABS, MAX_IDM, daily_cash_vol_target
 from ..web import json_safe
@@ -152,6 +154,13 @@ class TargetPositionEngine(DSLReplay):
         self.sigma = ewma_vol(panel.close.where(panel.tradable), spec["forecast"].get("vol_span",36))
         self.warnings.extend(b.warning for b in self.forecasts.rules.values() if b.warning)
         self.detail = None
+        self.protection = None
+        if "protection" in spec:
+            self.protection = Protection(spec["protection"], state.get("engine_state", {}).get("protection"))
+            if self.protection.cppi is not None:
+                self.warnings.append(CPPI_WARNING)
+            if self.protection.x:
+                self.warnings.append("Trailing stops trigger at the close and can gap before execution.")
 
     def _capital(self, price):
         equity = self.engine._calculate_equity(price)
@@ -182,6 +191,8 @@ class TargetPositionEngine(DSLReplay):
             delta = (target-position if abs(position) > bound else
                      trade_delta(target, position, self.execution["inertia"]))
             self.detail.update(target=target, delta=delta, reason="leverage_limit")
+        if self.protection:
+            self.protection.constrain(self.detail, row, book.peak_equity, equity)
         if reason:
             self.detail["reason"] = reason
         delta = self.detail["delta"]
@@ -191,9 +202,16 @@ class TargetPositionEngine(DSLReplay):
             return "SELL" if position > 0 else "SHORT"
 
     def _intent(self, action, date, price, i, reason):
+        extra = {}
+        if self.protection:
+            if self.protection.vix:
+                extra["vix_status"] = self.protection.state["vix"]["status"]
+            if self.protection.x and (action in ("BUY", "SHORT") or
+                                      self.detail["position"] * self.detail["target"] < 0):
+                extra["entry_sigma"] = float(self.detail["sigma"]) * price
         return dict(action=action, decision_date=str(date), decision_price=price, decision_bar=i,
                     target=self.detail["target"], quantity=abs(self.detail["delta"]),
-                    product=self.execution["product"], reason=self.detail["reason"])
+                    product=self.execution["product"], reason=self.detail["reason"], **extra)
 
     def _fill(self, intent, action, qty, price, date, i):
         book = self.engine
@@ -205,6 +223,9 @@ class TargetPositionEngine(DSLReplay):
         if entering:
             if book.halted or (not buy and not self.shorts):
                 return
+            if self.protection and not self.protection.permits(date, intent, self.timing == "next_open"):
+                self.warnings.append("VIX publication or freshness blocked a queued increase")
+                return
             equity = book._calculate_equity(price)
             # Check collateral and exposure including fees and the opening gap.
             def fits(n):
@@ -212,7 +233,10 @@ class TargetPositionEngine(DSLReplay):
                         if book.cost_ledger else n*fill*book.commission)
                 net = equity - cost - n*abs(fill-price)
                 gross = (abs(signed_shares(old))+n)*price
-                return (gross <= max(0.,net)*self.risk.max_leverage
+                budget = max(0.,net)*self.risk.max_leverage
+                if self.protection and self.protection.cppi is not None:
+                    budget = self.protection.budget(net, book.peak_equity, self.risk.max_leverage)["exposure"]
+                return (gross <= budget
                         and (not buy or n*fill+cost <= book.cash))
             low, high = 0, qty
             while low < high:
@@ -234,11 +258,16 @@ class TargetPositionEngine(DSLReplay):
                 old.shares += qty
             else:
                 book.position = Position(date, fill, qty, "LONG" if buy else "SHORT")
+                if self.protection and self.protection.x:
+                    self.protection.state = {"entry":dict(sigma=intent["entry_sigma"],
+                        close_date=str(date) if self.timing == "next_close" else None)}
         else:
             book.trades.append(Trade(old.entry_date, old.entry_price, date, fill, qty, old.side))
             old.shares -= qty
             if not old.shares:
                 book.position = None
+                if self.protection:
+                    self.protection.state = {}
         costs.update(slippage=price*qty*book.slippage, half_spread=price*qty*book.half_spread)
         pos = book.position
         self.fills.append({

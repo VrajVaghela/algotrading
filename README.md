@@ -143,6 +143,14 @@ and resampled log growth for candidate weights. Only the training prefix
 is fitted (default first 80%). These are hypothetical scenarios, not orders.
 See [inputs, constraints and limitations](docs/superpowers/specs/2026-12-22-growth.md).
 
+**Risk → Annual volatility target** uses expected net Sharpe or a saved
+significance run. Copy a positive estimate into the Studio draft explicitly;
+preview it before use. **Capital protection preview** shows a separately
+funded strategy's floor, exposure and gap breaches. Daily single-symbol v2
+simulations and paper sessions can also set `protection` in Studio, e.g.
+`{"cppi":{"drawdown":0.2,"multiplier":3},"trail":{"x":4}}`.
+See [stop timing and as-published India VIX inputs](docs/superpowers/specs/2026-12-22-protection.md).
+
 ## Walk-forward research
 
 Sign in and run **Research → Walk-forward v2** before testing the full history.

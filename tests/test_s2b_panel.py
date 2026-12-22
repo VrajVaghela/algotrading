@@ -192,6 +192,8 @@ class API(unittest.TestCase):
             self.assertIn('id="runMomentum"', page.text)
             self.assertIn('id="seasonalHolidays"', page.text)
             self.assertIn('id="view-risk"', page.text)
+            self.assertIn('id="previewCppi"', page.text)
+            self.assertIn('id="getAdvice"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -217,6 +219,27 @@ class API(unittest.TestCase):
         """
         checks = """
         (async () => {
+            $('volCap').value = '15';
+            $('forecastVol').value = '20';
+            result = {success:true,expected_sr:.4,target:.15,adjustments:['Personal cap'],turnover:{4:8}};
+            await $('getAdvice').click();
+            assert.equal(sent.personal_cap,.15);
+            assert.equal($('forecastVol').value,'20');
+            assert.match($('stopGuidance').textContent,/4× → 8/);
+            $('useAdvice').click();
+            assert.equal($('forecastVol').value,15);
+            result = {success:false,error:'Invalid profile'};
+            await $('getAdvice').click();
+            assert.equal($('useAdvice').disabled,true);
+            assert.equal($('adviceStatus').textContent,result.error);
+            $('cppiReturns').value = '[-0.5]';
+            result = {success:true,history:[],final:{equity:70,breached:true},warnings:['Gap']};
+            await $('previewCppi').click();
+            assert.match($('cppiResults').innerHTML,/Breach/);
+            result = {success:false,error:'Invalid drawdown'};
+            await $('previewCppi').click();
+            assert.equal($('cppiResults').innerHTML,'');
+            assert.equal($('cppiStatus').textContent,result.error);
             $('riskReturns').value = '[[0.1],[0.2],[0.3]]';
             $('riskHalf').checked = true;
             const allocation = {weights:[.4],gross:.4,idle_cash:.6,volatility:.1,growth:.02};

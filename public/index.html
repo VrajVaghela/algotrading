@@ -157,6 +157,10 @@
                         </label>
                         <label>Forecast diversification (auto or 1–2.5)<input id="forecastFdm" value="auto"></label>
                         <label>Annual volatility target (%)<input id="forecastVol" type="number" step="any" min="0.01" max="100" value="20"></label>
+                        <label>Optional protection · one daily symbol (JSON)
+                            <textarea id="forecastProtection" rows="3" placeholder='{"cppi":{"drawdown":0.2,"multiplier":3},"trail":{"x":4}}'></textarea>
+                        </label>
+                        <p class="muted">Gaps can breach the floor or trailing stop. See Risk for volatility advice and CPPI scenarios.</p>
                         <label>Capital
                             <select id="forecastCapital">
                                 <option value="compounding">Current equity</option>
@@ -231,6 +235,43 @@
             </section>
 
             <section class="view" id="view-risk">
+                <div class="panel">
+                    <h2>Annual volatility target</h2>
+                    <p class="muted">Enter expected Sharpe after costs, or use a saved significance run with Table 14 shrinkage. Advice never changes an active session.</p>
+                    <div class="risk-grid" id="adviceFields">
+                        <label>Profile<select id="volProfile">
+                            <option value="systematic">Systematic</option>
+                            <option value="allocator">Asset allocator</option>
+                            <option value="semi_auto">Semi-automatic</option>
+                        </select></label>
+                        <label>Expected net Sharpe<input id="volSharpe" type="number" step="any" value="0.4"></label>
+                        <label>Personal cap (%)<input id="volCap" type="number" min="0" max="100" value="20"></label>
+                        <label><input type="checkbox" id="volSkew"> Negative skew</label>
+                        <label>Significance run ID (overrides estimate)<input type="number" id="volRun" min="1"></label>
+                        <label>Run shrinkage<select id="volShrink">
+                            <option value="single_is">Single · in sample</option><option value="single_oos">Single · out of sample</option>
+                            <option value="bootstrap_is">Bootstrap · in sample</option><option value="bootstrap_oos">Bootstrap · out of sample</option>
+                            <option value="handcrafted_without_sr">Handcrafted without Sharpe</option><option value="handcrafted_with_sr">Handcrafted with Sharpe</option>
+                        </select></label>
+                    </div>
+                    <button type="button" class="btn-secondary" id="getAdvice">Estimate target</button>
+                    <button type="button" class="btn-secondary" id="useAdvice" disabled>Copy to Studio forecast draft</button>
+                    <p id="adviceStatus" role="status"></p>
+                    <p class="muted" id="stopGuidance"></p>
+                </div>
+                <div class="panel">
+                    <h2>Capital protection preview</h2>
+                    <p class="muted">One strategy starting at ₹100. Returns apply after each rebalance. Gaps can breach the floor.</p>
+                    <label>Net returns (fractions, oldest first)<textarea id="cppiReturns" rows="2">[0.05,-0.1,0.03,-0.4]</textarea></label>
+                    <div class="risk-grid">
+                        <label>Drawdown budget (%)<input id="cppiDrawdown" type="number" value="20" min="0" max="100"></label>
+                        <label>Cushion multiplier<input id="cppiMultiplier" type="number" value="3" min="0"></label>
+                        <label>Leverage cap<input id="cppiLeverage" type="number" value="1" min="0"></label>
+                    </div>
+                    <button type="button" class="btn-secondary" id="previewCppi">Preview CPPI</button>
+                    <p id="cppiStatus" role="status"></p>
+                    <div id="cppiResults" class="table-wrap"></div>
+                </div>
                 <div class="panel">
                     <h2>Growth scenarios</h2>
                     <p class="muted">Use aligned returns after fees and funding, in fractions. The sample below is illustrative. Nothing here changes a trading session.</p>
