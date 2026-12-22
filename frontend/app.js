@@ -226,6 +226,36 @@ function setSpec(spec, meta = {}) {
 /* Shared strategy and simulated paper reports */
 const reportNumber = (n, factor = 1) => Number.isFinite(n) ? (n * factor).toFixed(2) : '—';
 
+$('estimateScalar')?.addEventListener('click', async () => {
+    $('scalarResults').innerHTML = '';
+    $('scalarStatus').textContent = 'Calculating prior-only scalars…';
+    try {
+        setLoading(true);
+        let rules;
+        try { rules = JSON.parse($('forecastRules').value); } catch { throw new Error('Invalid forecast rules JSON'); }
+        const symbols = $('forecastSymbols').value.split(',').map(s => s.trim()).filter(Boolean);
+        if (!$('forecastSource').value) throw new Error('Choose a daily history source.');
+        const data = await api('/api/forecast/scalar-estimate', {
+            method: 'POST',
+            body: JSON.stringify({rules, symbols, source:$('forecastSource').value, timeframe:'1d', lookback:500}),
+        });
+        $('scalarStatus').textContent = `As of ${data.as_of} · ${data.forecast_units}. ${data.warnings.join(' ')}`;
+        const rows = data.rules.flatMap(rule => Object.entries(rule.symbols).map(([symbol, v]) => {
+            const fit = rule.method === 'auto' ? `${rule.prior_count} prior · ${rule.fit_start?.slice(0,10) ?? '—'} to ${rule.fit_end?.slice(0,10) ?? '—'}` : rule.method;
+            return `<tr><td>${escapeHtml(symbol)} · ${escapeHtml(rule.id)}</td>
+                <td>${reportNumber(v.raw)} ${escapeHtml(rule.units)}</td>
+                <td>${reportNumber(v.scalar)} · ${escapeHtml(fit)}</td>
+                <td>${v.blocked ? escapeHtml(v.blocked) : reportNumber(v.capped)}</td></tr>`;
+        }));
+        $('scalarResults').innerHTML = `<table><thead><tr><th>Rule</th><th>Raw</th><th>Scalar / fit</th>
+            <th>Capped or blocked</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+    } catch (e) {
+        $('scalarStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+});
+
 function renderReport(sheet) {
     const rows = [
         ['CAGR %', 'cagr', 100], ['Volatility %', 'volatility', 100],

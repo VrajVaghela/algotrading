@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from .auth import authenticate, create_token, get_bearer_user, register_user, user_to_dict
 from .analytics.tearsheet import summary
 from .http.analytics_routes import analytics_bp
+from .http.forecast_routes import forecast_bp
 from .http.research_routes import research_bp
 from .research.robustness import add_trial, development, family_hash, trial_summary
 from .compare import compare_strategies
@@ -67,6 +68,7 @@ MAX_LIBRARY_PUBLIC = 50
 
 platform_bp = Blueprint("platform", __name__, url_prefix="/api")
 platform_bp.register_blueprint(analytics_bp)
+platform_bp.register_blueprint(forecast_bp)
 platform_bp.register_blueprint(research_bp)
 
 

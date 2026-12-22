@@ -157,6 +157,15 @@ selected rule or an equal-weight preview of neighboring rule directions. Neither
 endpoint consumes the reserved holdout. See [null assumptions and selection
 rules](docs/superpowers/specs/2026-12-22-robustness.md).
 
+## Forecast calibration
+
+In **Studio → Forecast calibration**, choose daily CSV or adjusted Yahoo
+history and enter rules as JSON. `POST /api/forecast/scalar-estimate` shows
+the latest raw and capped forecast, scalar, units, prior fit dates and any
+blocked inputs. Automatic estimates pool at least 250 earlier observations.
+This preview does not place orders or change a saved strategy. See
+[forecast rules and units](docs/superpowers/specs/2026-12-22-forecast-calibration.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.

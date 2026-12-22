@@ -1,0 +1,67 @@
+"""Read-only forecast diagnostics; no broker or paper execution."""
+
+from flask import Blueprint, g, jsonify, request
+
+from .. import limits
+from ..data.panel import panel_for_request, validate_symbols
+from ..db import Watchlist
+from ..forecast.scaling import scalar_estimate
+from ..marketdata.base import MarketDataError
+from ..marketdata.service import MarketDataRequest
+from ..sizing import normalize_timeframe, resolve_sizing_timeframe
+from ..web import json_error, optional_auth, rate_limited
+from .analytics_routes import save_research
+
+
+forecast_bp = Blueprint("forecast", __name__, url_prefix="/forecast")
+
+
+def daily_panel(data, symbols, n_rules):
+    names = validate_symbols(symbols)
+    req = MarketDataRequest.from_mapping({"lookback": 500, **data})
+    if normalize_timeframe(req.timeframe) != "1d":
+        raise ValueError("Forecast calibration requires daily bars")
+    limits.check_work(len(names), req.lookback, n_rules)
+    panel = panel_for_request(names, req)
+    for name, meta in panel.meta.items():
+        if "error" in meta:
+            error = limits.ProviderUnavailable if meta["status"] == 503 else limits.InsufficientData
+            raise error(f"{name}: {meta['error']}")
+        if resolve_sizing_timeframe(meta=meta, request_timeframe=data.get("timeframe")) != "1d":
+            raise ValueError("Forecast calibration requires daily bars")
+    if panel.index.normalize().has_duplicates:
+        raise ValueError("Expected one aligned daily observation per session")
+    return panel
+
+
+@forecast_bp.post("/scalar-estimate")
+@optional_auth
+@rate_limited
+@limits.bounded
+def estimate():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return json_error("Expected a JSON object")
+    symbols = data.get("symbols", [data.get("symbol", "RELIANCE")])
+    if "watchlist_id" in data:
+        if not g.user:
+            return json_error("Authentication required", 401)
+        if type(data["watchlist_id"]) is not int or "symbols" in data:
+            return json_error("Provide either watchlist_id or symbols")
+        watchlist = g.db.query(Watchlist).filter_by(user_id=g.user.id, id=data["watchlist_id"]).first()
+        if not watchlist:
+            return json_error("Watchlist not found", 404)
+        symbols = watchlist.symbols()
+    rules = data.get("rules")
+    if not isinstance(rules, list) or not rules:
+        return json_error("Expected a nonempty rules array")
+    try:
+        limits.bounded_int(len(rules), "rules", limits.MAX_GRID)
+        panel = daily_panel(data, symbols, len(rules))
+        result = scalar_estimate(panel, rules, data.get("vol_span", 36))
+        if g.user:
+            limits.remaining()
+            result["run_id"] = save_research("scalar_estimate", {"rules": rules}, data, result)
+        return jsonify(success=True, **result)
+    except (ValueError, KeyError, TypeError, OverflowError, MarketDataError) as exc:
+        return json_error(exc)
