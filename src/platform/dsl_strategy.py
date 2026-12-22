@@ -297,14 +297,15 @@ class DSLReplay:
         engine._bar_iloc = i
         date = self.data["date"].iat[i]
         # No current-bar high/low/close, volume or completed-bar flags at the open.
-        # A quarantined bar still cannot fill: its open is part of the suspect print.
         row = self.data.iloc[i]
         close = float(row["close"])
         tradable = True if "tradable" not in row or pd.isna(row.get("tradable")) else bool(row["tradable"])
         closed = False
-        if tradable and self.pending and not self.legacy:
-            field = "open" if self.timing == "next_open" else "close"
-            closed = self._execute(date, float(self.data[field].iat[i]), i)
+        if self.pending and not self.legacy:
+            if self.timing == "next_open":
+                closed = self._execute(date, float(self.data["open"].iat[i]), i)
+            elif tradable:
+                closed = self._execute(date, close, i)
         signal = Signal.HOLD.value
         if tradable:
             self.last_mark = close
