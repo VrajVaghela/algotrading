@@ -635,6 +635,21 @@
                         <button class="btn-ghost" id="opsCancel">Request cancellation…</button>
                     </details>
                 </div>
+                <div class="panel">
+                    <h2>Daily plan · INR</h2>
+                    <p class="muted">Use the session ID above after the NSE close. Paper auto advances one day from the previous session. Semi reads today’s stepped paper decision or proposes a live ticket. Approval does not send an order.</p>
+                    <label>Mode<select id="dailyMode"><option value="semi">Semi · propose only</option><option value="paper_auto">Paper auto</option></select></label>
+                    <button id="dailyRun" class="btn-primary">Run daily plan</button>
+                    <button id="dailySchedule" class="btn-secondary">Schedule &amp; run · 16:00 IST</button>
+                    <button id="dailyDisable" class="btn-ghost">Disable schedule</button>
+                    <button id="dailyHistory" class="btn-secondary">History &amp; alerts</button>
+                    <p id="dailyStatus" role="status"></p>
+                    <div id="dailyResults" class="table-wrap"></div>
+                    <div id="dailyDecision" hidden>
+                        <button id="dailyApprove" class="btn-primary">Approve next session</button>
+                        <button id="dailyReject" class="btn-ghost">Reject</button>
+                    </div>
+                </div>
             </section>
 
             <!-- PAPER -->

@@ -1,9 +1,69 @@
 """As-of warnings and signal eligibility; never retroactively clean prior rows."""
 
+from datetime import time, timedelta
+
 import numpy as np
 import pandas as pd
 
 from ..marketdata.symbols import is_index
+
+CALENDAR = "NSE-CM-2026/71775+72260+72349+76941"
+HOLIDAYS = {
+    "0115", "0126", "0303", "0326", "0331", "0403", "0414", "0501",
+    "0528", "0626", "0914", "1002", "1020", "1110", "1124", "1225",
+}
+SPECIAL = {"0201": time(9, 15), "1108": time(14, 20)}
+
+
+def session_hours(day):
+    if day.year != 2026:
+        raise ValueError("Unverified exchange calendar")
+    key = day.strftime("%m%d")
+    if key in SPECIAL:
+        return SPECIAL[key], time(15, 30)
+    if day.weekday() < 5 and key not in HOLIDAYS:
+        return time(9, 15), time(15, 30)
+
+
+def adjacent(day, direction):
+    if direction not in (-1, 1):
+        raise ValueError("Expected next or previous session")
+    while True:
+        day += timedelta(days=direction)
+        if session_hours(day):
+            return day
+
+
+def daily_checks(frame, meta, day, symbol):
+    """Check the decision and its predecessor; never bridge a missing close."""
+    dates = pd.DatetimeIndex(frame.date)
+    if dates.tz:
+        dates = dates.tz_convert("Asia/Kolkata")
+    if (len(dates) < 2 or not dates.is_monotonic_increasing or dates.normalize().has_duplicates
+            or dates[-1].date() != day or dates[-2].date() != adjacent(day, -1)):
+        raise ValueError("Stale close or missing exchange session")
+    last = frame.iloc[-1]
+    if not last.get("tradable", True) or last.high == last.low or not 0 < last.low <= last.close <= last.high:
+        raise ValueError("Locked or quarantined close")
+    if any(pd.Timestamp(a["date"]).date() == day for a in meta.get("actions", [])) or any(
+        pd.notna(last.get(key)) and last[key] != 0 for key in ("split", "dividend")
+    ):
+        raise ValueError("Review corporate action before planning")
+    return {
+        "symbol": symbol,
+        "close": float(last.close),
+        "basis": meta.get("basis", "unknown"),
+        "vintage": meta.get("vintage"),
+        "provider": meta.get("resolved_provider"),
+        "warnings": list(last.get("flags", []))
+        + (
+            ["Unknown price basis or action history"]
+            if meta.get("basis", "unknown") == "unknown"
+            else ["Adjusted simulation prices"]
+            if meta.get("adjusted")
+            else []
+        ),
+    }
 
 
 def flag_bars(frame, *, symbol, timeframe="1d", holidays=()):

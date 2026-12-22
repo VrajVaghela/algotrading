@@ -411,6 +411,88 @@ $('opsHealth').addEventListener('click',async ()=>{
         if (request === accessRequest) $('opsAccess').textContent = e.message;
     }
 });
+let dailyRequest = 0, dailyRunId = null;
+function clearDaily() {
+    dailyRequest++;
+    dailyRunId = null;
+    $('dailyStatus').textContent = $('dailyResults').innerHTML = '';
+    $('dailyDecision').hidden = true;
+}
+function showDaily(run) {
+    dailyRunId = run.id;
+    const ticket = run.ticket;
+    $('dailyStatus').textContent = [run.status, run.detail?.reason, ticket ? `Ticket ${ticket.status}` : 'No ticket']
+        .filter(Boolean).join(' · ');
+    const rows = [
+        ...(run.steps || []).map(step => [step.name.replaceAll('_', ' '), JSON.stringify(step.result)]),
+        ...(run.detail?.quality || []).flatMap(item => (item.warnings || []).map(warning => [`${item.symbol} warning`, warning])),
+        ...(ticket ? [['Frozen ticket', JSON.stringify(ticket.intent)]] : []),
+    ];
+    $('dailyResults').innerHTML = `<table><tbody>${rows.map(([label, value]) =>
+        `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join('')}</tbody></table>`;
+    $('dailyDecision').hidden = !(ticket && ticket.status === 'proposed');
+}
+async function runDaily(scheduled) {
+    const session_id = Number($('opsSession').value);
+    const mode = $('dailyMode').value;
+    clearDaily();
+    const request = dailyRequest;
+    $('dailyStatus').textContent = 'Planning…';
+    try {
+        const body = {session_id, mode};
+        if (scheduled !== undefined) body.scheduled = scheduled;
+        const data = await api('/api/ops/daily-run', {method:'POST', body: JSON.stringify(body)});
+        if (dailyRequest !== request) return;
+        if (data.skipped) {
+            $('dailyStatus').textContent = 'Skipped: holiday, incomplete session, or ineligible strategy.';
+            return;
+        }
+        showDaily(data.run);
+    } catch (e) {
+        if (dailyRequest === request) {
+            $('dailyStatus').textContent = e.message;
+            $('dailyResults').innerHTML = '';
+        }
+    }
+}
+async function decideDaily(approve) {
+    if (!dailyRunId) return;
+    const request = dailyRequest;
+    try {
+        const data = await api(`/api/ops/tickets/${dailyRunId}/${approve ? 'approve' : 'reject'}`,
+            {method:'POST', body: '{}'});
+        if (dailyRequest === request) showDaily(data.run);
+    } catch (e) {
+        if (dailyRequest === request) $('dailyStatus').textContent = e.message;
+    }
+}
+$('opsSession').addEventListener('input', clearDaily);
+$('dailyRun').addEventListener('click', () => runDaily());
+$('dailySchedule').addEventListener('click', () => runDaily(true));
+$('dailyDisable').addEventListener('click', () => runDaily(false));
+$('dailyApprove').addEventListener('click', () => decideDaily(true));
+$('dailyReject').addEventListener('click', () => decideDaily(false));
+$('dailyHistory').addEventListener('click', async () => {
+    const request = ++dailyRequest;
+    $('dailyStatus').textContent = 'Loading…';
+    try {
+        const [history, inbox] = await Promise.all([api('/api/ops/runs'), api('/api/ops/alerts')]);
+        if (dailyRequest !== request) return;
+        const rows = [
+            ...history.runs.map(run => [`Run ${run.id} · ${run.session_date}`, `Session ${run.session_id} · ${run.status}`]),
+            ...inbox.alerts.map(alert => [alert.acknowledged ? 'Acknowledged' : alert.severity, alert.message]),
+        ];
+        $('dailyStatus').textContent = `${history.runs.length} runs · ${inbox.alerts.length} alerts`;
+        $('dailyResults').innerHTML = `<table><tbody>${rows.map(([label, value]) =>
+            `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join('')}</tbody></table>`;
+        $('dailyDecision').hidden = true;
+    } catch (e) {
+        if (dailyRequest === request) {
+            $('dailyStatus').textContent = e.message;
+            $('dailyResults').innerHTML = '';
+        }
+    }
+});
 $('paperParity').addEventListener('click',async ()=>{
     const request = ++parityRequest;
     try {
@@ -989,6 +1071,7 @@ $('authToggleBtn').addEventListener('click', () => {
         resetAdvice();
         resetLimits();
         clearOps();
+        clearDaily();
         accessRequest++;
         parityRequest++;
         $('opsSession').value = $('opsOrder').value = '';

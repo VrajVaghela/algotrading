@@ -170,6 +170,16 @@ Live requires a dedicated account with server-side `KITE_OWNER_ID` and
 the existing authorization and risk gates. Missing or mismatched records
 block dispatch. See [assumptions, audit and recovery](docs/superpowers/specs/2026-12-22-reconciliation.md).
 
+## Daily plans
+
+After the NSE close, **Ops → Daily plan** records the INR sizing steps for a
+session. **Paper auto** advances one due paper bar from the previous session.
+**Semi** reads today’s stepped paper decision or proposes a live ticket.
+Approval stores the frozen quantity; it does not send an order. Holidays,
+unknown calendars, stale closes, missing sessions and gap strategies are
+skipped or blocked. Scheduled runs need durable Postgres, `CRON_SECRET` and
+a forward feed. See [calendar, steps and storage](docs/superpowers/specs/2026-12-22-daily-plans.md).
+
 ## Walk-forward research
 
 Sign in and run **Research → Walk-forward v2** before testing the full history.

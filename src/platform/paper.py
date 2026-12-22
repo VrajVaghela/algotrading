@@ -159,6 +159,22 @@ def _live_predicates(row, spec, position):
     return values["BUY"], values["SELL"]
 
 
+def fixed_decision(engine, row, spec, risk_reason, halted):
+    """Pure long-CNC decision, shared with the after-close planner."""
+    if risk_reason and engine.position is not None:
+        return risk_reason, "SELL", int(round(float(engine.position.shares)))
+    if not halted:
+        enter, leave = _live_predicates(row, spec, engine.position)
+        if engine.position is None and enter:
+            return "BUY", "BUY", quantity_from_notional(
+                cash=engine.cash, price=float(row["close"]), position_size=engine.position_size,
+                commission=engine.commission,
+            )
+        if engine.position is not None and engine.position.side == "LONG" and leave:
+            return "SELL", "SELL", int(round(float(engine.position.shares)))
+    return None, None, 0
+
+
 def require_live_fixed_sizing(spec: Dict[str, Any], meta: Optional[dict] = None) -> None:
     """Live broker orders keep PR #10 percent-equity sizing and the cash cap."""
     meta = meta or {}
@@ -1093,10 +1109,7 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         key = _bar_key(date)
         engine._bar_iloc = idx
 
-        traded = None
         broker_fill: Optional[dict] = None
-        intended_side = None
-        intended_qty = 0
 
         risk_reason, peak_equity = _risk_exit_reason(engine, risk, close, peak_equity)
         gate = Gate(account_limits,session.initial_capital,meta.get("limit_state"))
@@ -1106,27 +1119,9 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         policies.checkpoint(db,session,meta,gate)
         if risk_reason == "MAX_DD":
             halted = True
-        if risk_reason and engine.position is not None:
-            intended_side = "SELL" if engine.position.side == "LONG" else "BUY"
-            intended_qty = int(round(float(engine.position.shares)))
-            traded = risk_reason
-        elif not halted:
-            enter_now, leave_now = _live_predicates(row, spec, engine.position)
-            if engine.position is None and enter_now:
-                intended_side = "BUY"
-                intended_qty = quantity_from_notional(
-                    cash=engine.cash,
-                    price=close,
-                    position_size=engine.position_size,
-                    commission=engine.commission,
-                )
-                traded = "BUY"
-                signal = 1
-            elif engine.position is not None and engine.position.side == "LONG" and leave_now:
-                intended_side = "SELL"
-                intended_qty = int(round(float(engine.position.shares)))
-                traded = "SELL"
-                signal = -1
+        traded, intended_side, intended_qty = fixed_decision(engine, row, spec, risk_reason, halted)
+        if traded in ("BUY", "SELL"):
+            signal = 1 if traded == "BUY" else -1
 
         if live and traded and intended_side:
             if intended_qty <= 0:
