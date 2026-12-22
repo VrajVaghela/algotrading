@@ -30,3 +30,6 @@ observation of each new calendar year.
 
 This is a historical allocation preview. The portfolio is selected by
 the caller; the data are not a survivorship-free historical universe.
+Signed-in previews apply the owner's walk-forward holdout lock and fit
+only development bars, matching forecast preview. Later revisions of
+reserved holdout bars stay excluded.

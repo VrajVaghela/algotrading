@@ -1,17 +1,90 @@
 """Owner-scoped portfolio research. Weights are a preview, never a trading instruction."""
 
+import json
+
 from flask import Blueprint, g, jsonify, request
 
 from .. import limits
-from ..db import StrategyRecord, Watchlist
+from ..data.panel import load_panel
+from ..db import ResearchHoldout, StrategyRecord, Watchlist
 from ..dsl import validate_spec
 from ..marketdata.base import MarketDataError
 from ..portfolio.weights import check_portfolio_work, fit_schedule, subsystem_returns
+from ..research.robustness import development, snapshot
 from ..web import json_error, optional_auth, rate_limited
 from .analytics_routes import save_research
 from .forecast_routes import daily_panel
 
 portfolio_bp = Blueprint("portfolios", __name__, url_prefix="/portfolios")
+
+
+def _prefix_cutoff(db, user, frame):
+    """Keep the lock when only reserved holdout bars were revised."""
+    _, saved = snapshot(frame)
+    rows = {bar["date"]: bar for bar in saved["bars"]}
+    cutoff = len(frame)
+    for lock in db.query(ResearchHoldout).filter_by(user_id=user.id).yield_per(10):
+        reserved = json.loads(lock.snapshot_json)["bars"]
+        development_bars = reserved[: lock.cutoff]
+        if not development_bars or lock.cutoff >= len(reserved):
+            continue
+        if any(rows.get(bar["date"]) != bar for bar in development_bars):
+            continue
+        first_holdout = reserved[lock.cutoff]["date"]
+        index = next((i for i, bar in enumerate(saved["bars"]) if bar["date"] == first_holdout), None)
+        if index:
+            cutoff = min(cutoff, index)
+    return cutoff
+
+
+def development_panel(panel, spec):
+    """Keep signed-in weight fits on the same owner development bars as forecast preview."""
+    if not g.user:
+        return panel
+    frames, notes, ends = {}, {}, []
+    for name in panel.symbols:
+        frame = panel.frame(name)
+        trimmed, dataset = development(g.db, g.user, frame, [spec] if spec else [])
+        if len(trimmed) == len(frame):
+            cutoff = _prefix_cutoff(g.db, g.user, frame)
+            if cutoff < len(frame):
+                trimmed = frame.iloc[:cutoff].copy()
+        meta = dict(panel.meta.get(name) or {})
+        if dataset:
+            meta.update(dataset_id=dataset, development_only=len(trimmed) < len(frame))
+        if len(trimmed) < len(frame):
+            end = trimmed.date.iat[-1]
+            ends.append(end)
+            stamp = end.isoformat()
+            meta.update(
+                bars=len(trimmed),
+                as_of=stamp,
+                end=stamp,
+                warnings=["Locked holdout excluded; development history only."],
+            )
+        notes[name] = meta
+        frames[name] = trimmed
+    if not ends:
+        for name, meta in notes.items():
+            panel.meta[name] = {**(panel.meta.get(name) or {}), **meta}
+        return panel
+    stop = min(ends)
+    frames = {
+        name: frame.loc[frame.date <= stop].reset_index(drop=True)
+        for name, frame in frames.items()
+    }
+    for name, frame in frames.items():
+        stamp = frame.date.iat[-1].isoformat()
+        notes[name].update(bars=len(frame), as_of=stamp, end=stamp, development_only=True)
+    rebuilt = load_panel(
+        panel.symbols,
+        frames=frames,
+        lookback=max((len(frame) for frame in frames.values()), default=1),
+        timeframe="1d",
+    )
+    for name, meta in notes.items():
+        rebuilt.meta[name] = {**(rebuilt.meta.get(name) or {}), **meta}
+    return rebuilt
 
 
 @portfolio_bp.post("/preview-weights")
@@ -52,7 +125,7 @@ def preview_weights():
             return json_error("Expected equal, handcrafted or bootstrap and a nonnegative integer seed")
         rules = spec["forecast"]["rules"]
         static = len(rules) == 1 and rules[0]["type"] == "no_rule_long"
-        panel = daily_panel(data, symbols, len(rules) ** 2)
+        panel = development_panel(daily_panel(data, symbols, len(rules) ** 2), spec)
         check_portfolio_work(panel, method, len(rules))
         net = subsystem_returns(
             panel,
