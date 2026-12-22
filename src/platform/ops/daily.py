@@ -288,6 +288,8 @@ def decide(db, uid, run_id, approve):
         {"status": "approved" if approve else "rejected", "decided_at": _utc()}
     ):
         raise Conflict("Ticket already decided")
+    from ..journal.service import ticket
+    ticket(db.connection(), uid, run_id, "approved" if approve else "rejected", intent)
     db.commit()
     return describe(db, uid, run_id)
 

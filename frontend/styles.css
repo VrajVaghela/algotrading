@@ -805,3 +805,17 @@ input[type="range"] {
         transition: none !important;
     }
 }
+
+#view-journal.active { grid-template-columns: minmax(260px, 2fr) minmax(0, 3fr); }
+#view-journal .panel { min-width: 0; }
+#journalTimeline { max-height: 70vh; overflow: auto; margin-top: 1rem; }
+#journalTimeline article { border-top: 1px solid var(--line); padding: 1rem 0; overflow-wrap: anywhere; }
+#journalTimeline p { white-space: pre-wrap; }
+#journalTimeline small { color: var(--muted); }
+#journalTimeline summary { cursor: pointer; }
+#journalTimeline h3 { margin: .4rem 0; }
+#journalKind { width: auto; }
+#journalStatus { color: var(--pin); }
+@media (max-width: 820px) {
+    #view-journal.active { grid-template-columns: minmax(0, 1fr); }
+}

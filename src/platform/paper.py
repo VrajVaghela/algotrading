@@ -551,6 +551,8 @@ def commit_owned_session(
     if updated != 1:
         db.rollback()
         raise StepLeaseLost("Step lease lost; no writes applied")
+    from .journal.service import checkpoint
+    checkpoint(db, session, payload)
     db.commit()
     db.refresh(session)
 
@@ -619,13 +621,15 @@ def release_session_step(db: Session, session: PaperSession, lease: Optional[str
     db.commit()
 
 
-def stop_paper_session(db: Session, session: PaperSession) -> Dict[str, Any]:
+def stop_paper_session(db: Session, session: PaperSession, *, reason=None) -> Dict[str, Any]:
     """Revoke the sender's lease before any I/O, preserving its durable intent."""
     changed = db.query(PaperSession).filter_by(id=session.id, user_id=session.user_id).filter(
         PaperSession.status != "stopped"
     ).update({"status": "stopped", "step_lease": None}, synchronize_session=False)
     if changed:
-        policies.record(db,session,[{"kind":"kill_switch","reason":"manual_stop"}])
+        reason = reason.strip()[:500] if isinstance(reason, str) else ""
+        policies.record(db, session, [{"kind": "kill_switch", "reason": "manual_stop",
+                                       "comment": reason, "follow_up": not reason}])
     db.commit()
     db.refresh(session)
     if not session.meta().get("pending_order"):

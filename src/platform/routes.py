@@ -20,6 +20,7 @@ from .portfolio.spec import PortfolioSpec
 from .http.research_routes import research_bp
 from .http.risk_routes import risk_bp
 from .http.ops_routes import ops_bp
+from .http.journal_routes import journal_bp
 from .portfolio_risk.policies import record as record_risk_events
 from .research.robustness import add_trial, development, family_hash, trial_summary
 from .compare import compare_strategies
@@ -82,6 +83,7 @@ platform_bp.register_blueprint(saved_bp)
 platform_bp.register_blueprint(research_bp)
 platform_bp.register_blueprint(risk_bp)
 platform_bp.register_blueprint(ops_bp)
+platform_bp.register_blueprint(journal_bp)
 
 
 @platform_bp.errorhandler(StorageUnavailable)
@@ -754,7 +756,9 @@ def api_paper_stop(session_id: int):
     )
     if not session:
         return jsonify({"success": False, "error": "Session not found"}), 404
-    return _stopped_response(session, stop_paper_session)
+    data = request.get_json(silent=True)
+    reason = data.get("reason") if isinstance(data, dict) else None
+    return _stopped_response(session, lambda db, row: stop_paper_session(db, row, reason=reason))
 
 
 def _stopped_response(session, operation):

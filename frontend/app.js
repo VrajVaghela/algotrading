@@ -1095,6 +1095,7 @@ $('authToggleBtn').addEventListener('click', () => {
         resetLimits();
         clearOps();
         clearDaily();
+        clearJournal();
         accessRequest++;
         parityRequest++;
         $('opsSession').value = $('opsOrder').value = '';
@@ -1689,7 +1690,7 @@ $('paperStopBtn').addEventListener('click', async () => {
     }
     if (!state.paperSessionId) return;
     try {
-        const data = await api(`/api/paper/${state.paperSessionId}/stop`, { method: 'POST', body: '{}' });
+        const data = await api(`/api/paper/${state.paperSessionId}/stop`, { method: 'POST', body: JSON.stringify({reason: $('stopReason').value}) });
         renderPaper(data.session);
     } catch (e) {
         alert(e.message);

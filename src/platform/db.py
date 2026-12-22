@@ -382,3 +382,20 @@ def get_db() -> Generator[Session, None, None]:
 
 def get_session() -> Session:
     return SessionLocal()
+
+
+class JournalEntry(Base):
+    __tablename__ = "journal_entries"
+    __table_args__ = (UniqueConstraint("user_id", "source_key"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    kind = Column(String(16), nullable=False)
+    source_key = Column(String(160))
+    ref_kind = Column(String(32), nullable=False)
+    ref_id = Column(Integer)
+    title = Column(String(160), nullable=False)
+    body = Column(Text, nullable=False)
+    tags_json = Column(Text, nullable=False, default="[]")
+    detail_json = Column(Text, nullable=False, default="{}")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)

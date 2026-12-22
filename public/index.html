@@ -28,6 +28,7 @@
                 <button type="button" class="nav-tab" data-view="classic">Classic</button>
                 <button type="button" class="nav-tab" data-view="paper">Paper</button>
                 <button type="button" class="nav-tab" data-view="ops">Ops</button>
+                <button class="nav-tab" data-view="journal" type="button">Journal</button>
             </nav>
             <div class="auth-box" id="authBox">
                 <span id="authStatus">Guest</span>
@@ -720,6 +721,7 @@
                         <button type="button" class="btn-secondary" id="paperRunBtn" disabled>Auto-run</button>
                         <button type="button" class="btn-ghost" id="paperStopBtn" disabled>Stop</button>
                     </div>
+                    <label>Optional stop reason<input maxlength="500" id="stopReason" placeholder="Stop immediately and follow up later if blank"></label>
                     <div class="metric-grid" id="paperMetrics"></div>
                     <p id="paperRisk" role="status"></p>
                     <button type="button" class="btn-secondary" id="paperParity" disabled>Check replay parity</button>
@@ -737,6 +739,40 @@
                             <tbody id="paperFills"></tbody>
                         </table>
                     </div>
+                </div>
+            </section>
+            <section class="view" id="view-journal">
+                <div class="panel narrow">
+                    <h2>Trading diary</h2>
+                    <form id="journalEditor">
+                        <label>Title<input id="noteTitle" required maxlength="160" placeholder="Decision or observation"></label>
+                        <label>Note<textarea id="noteBody" rows="5" required maxlength="8000" placeholder="What changed? What did you decide?"></textarea></label>
+                        <label>Tags, separated by commas<input id="noteTags" placeholder="highlight, review"></label>
+                        <div class="row-actions">
+                            <button class="btn-primary">Save note</button>
+                            <button class="btn-ghost" type="reset">Clear</button>
+                        </div>
+                    </form>
+                    <h3>Period report</h3>
+                    <label>Month or quarter in IST<input id="reportPeriod" placeholder="2026-12 or 2026-Q4"></label>
+                    <div class="row-actions">
+                        <button class="btn-secondary" data-export="html">Download HTML</button>
+                        <button class="btn-ghost" data-export="json">JSON</button>
+                    </div>
+                    <p class="muted">Includes saved tearsheets, benchmark comparisons when available, highlights and overrides.</p>
+                    <p role="status" id="journalStatus"></p>
+                </div>
+                <div class="panel narrow">
+                    <h2>Timeline</h2>
+                    <div class="row-actions">
+                        <select id="journalKind" aria-label="Filter entries">
+                            <option value="">All entries</option><option value="note">Notes</option>
+                            <option value="auto">Events</option><option value="checklist">Reviews</option>
+                        </select>
+                        <button id="journalRefresh" class="btn-secondary">Refresh</button>
+                    </div>
+                    <div id="journalTimeline"></div>
+                    <button id="journalMore" class="btn-ghost" hidden>Show older entries</button>
                 </div>
             </section>
         </main>
@@ -771,5 +807,6 @@
     </dialog>
     <div class="loading-overlay hidden" id="loadingOverlay"><div class="spinner"></div><span>Working…</span></div>
     <script src="app.js"></script>
+    <script src="journal.js"></script>
 </body>
 </html>
