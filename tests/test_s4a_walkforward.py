@@ -178,3 +178,46 @@ class ResearchAPI(unittest.TestCase):
             body = {"holdout_id": data["holdout"]["id"]}
             self.assertEqual(self.client.post(self.claim, headers=auth, json=body).status_code, 409)
             self.assertEqual(self.client.post(self.claim, headers=auth, json={**body, "rerun": True}).status_code, 400)
+
+    def test_signed_in_tearsheet_before_lock_hides_holdout(self):
+        with get_session() as db:
+            auth = {"Authorization": "Bearer " + create_token(register_user(db, "wf-sheet@example.com", "secret12"))}
+        with patch("src.api_server.get_data", return_value=market()):
+            sheet = self.client.post("/api/analytics/tearsheet", headers=auth,
+                                     json={"source": "csv", "spec": spec()})
+            self.assertEqual(sheet.status_code, 200, sheet.text)
+            daily = sheet.json["tearsheet"]["daily"]
+            self.assertEqual(len(daily), 402)
+            self.assertLess(str(daily[-1]["date"])[:10], "2024-07-17")
+            locked = self.client.post(self.path, json=self.payload, headers=auth)
+            self.assertEqual(locked.status_code, 200, locked.text)
+            self.assertEqual(locked.json["holdout"]["state"], "locked")
+            claim = self.client.post(self.claim, headers=auth,
+                                     json={"holdout_id": locked.json["holdout"]["id"]})
+            self.assertEqual(claim.status_code, 200, claim.text)
+
+    def test_sizing_preview_after_lock_uses_development_close(self):
+        frame = market()
+        with get_session() as db:
+            auth = {"Authorization": "Bearer " + create_token(register_user(db, "wf-size@example.com", "secret12"))}
+        with patch("src.api_server.get_data", return_value=frame):
+            locked = self.client.post(self.path, json=self.payload, headers=auth)
+            self.assertEqual(locked.status_code, 200, locked.text)
+            preview = self.client.post("/api/research/sizing-preview", headers=auth,
+                                       json={"source": "csv", "spec": spec(), "mode": "percent_equity"})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertEqual(preview.json["market_data"]["bars"], 402)
+            self.assertAlmostEqual(preview.json["sizing"]["price"], float(frame.close.iat[401]))
+            self.assertNotAlmostEqual(preview.json["sizing"]["price"], float(frame.close.iat[-1]))
+
+    def test_fold_end_skips_quarantined_last_bar(self):
+        df = market(300)
+        df["tradable"] = True
+        df.loc[df.index[-1], "tradable"] = False
+        strategy = {**spec(), "entry": {"long": "avg > 0"}, "exit": {"long": "false"}}
+        result = evaluate(df, strategy, warmup=252)
+        fold_exits = [fill for fill in result.fills if fill.get("reason") == "FOLD_END"]
+        self.assertTrue(fold_exits)
+        self.assertNotEqual(fold_exits[-1]["bar_index"], 299)
+        self.assertTrue(bool(df.tradable.iat[fold_exits[-1]["bar_index"]]))
+        self.assertIsNone(result.position)

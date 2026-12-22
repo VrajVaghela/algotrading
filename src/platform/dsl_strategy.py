@@ -319,9 +319,18 @@ class DSLReplay:
         pos = self.engine.position
         if pos:
             i = len(self.data) - 1
+            price = float(self.data.close.iat[i])
+            date = self.data.date.iat[i]
+            if "tradable" in self.data.columns:
+                eligible = self.data.loc[self.data["tradable"].fillna(False).astype(bool)]
+                if eligible.empty:
+                    return
+                i = int(self.data.index.get_loc(eligible.index[-1]))
+                price = float(eligible.close.iloc[-1])
+                date = eligible.date.iloc[-1]
             self.pending = {"action": "SELL" if pos.side == "LONG" else "COVER",
-                            "reason": "FOLD_END", "decision_date": str(self.data.date.iat[i-1])}
-            self._execute(self.data.date.iat[i], float(self.data.close.iat[i]), i)
+                            "reason": "FOLD_END", "decision_date": str(self.data.date.iat[max(i - 1, 0)])}
+            self._execute(date, price, i)
             self.fills[-1]["timing"] = "fold_close"
 
     def finish_legacy(self):

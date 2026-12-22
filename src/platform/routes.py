@@ -883,6 +883,15 @@ def api_sizing_preview():
             df, market_meta = _load_frame_for_request({**data, "adjusted": False}, spec=spec)
             if df.empty:
                 raise ValueError("No bars available for sizing")
+            if g.user:
+                resolved = spec if spec.get("indicators") else None
+                if resolved is None:
+                    try:
+                        resolved = _resolve_spec(g.db, data, g.user)
+                    except ValueError:
+                        resolved = None
+                if resolved:
+                    df = _development_frame(df, market_meta, resolved)
             confirmed = last_tradable_row(df)
             if confirmed is None and (price is None or needs_atr):
                 raise ValueError("No confirmed close available for sizing")

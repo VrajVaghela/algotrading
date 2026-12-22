@@ -26,6 +26,10 @@ penalty defaults to 1). Gross adds back actual costs on the same fills.
 Degradation is (training score − test score) / |training score|, null for
 missing scores and near-zero denominators. A tied grid keeps the first winner.
 
+A signed-in strategy tearsheet creates that lock before the chart, so the
+report stops at the development end. After the lock, sizing-preview uses the
+same development close. Fold-end liquidation exits on the last tradable bar.
+
 The unique owner/rule-family/OHLCV fingerprint fixes the cutoff before search.
 Rule identity normalizes indicator aliases to types and ignores display labels,
 market selectors and searched indicator values. The saved snapshot includes
