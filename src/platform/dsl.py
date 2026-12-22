@@ -100,13 +100,17 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
 
     errors: List[str] = []
     spec = deepcopy(spec)
-    spec.setdefault("version", 1)
+    forecast = "forecast" in spec
+    spec.setdefault("version", 2 if forecast else 1)
+    if forecast and spec["version"] != 2:
+        raise DSLValidationError(["Forecast specs require version 2"])
     spec.setdefault("name", "Untitled strategy")
     spec.setdefault("universe", {"symbols": ["BANKNIFTY"], "timeframe": "1d", "market": "IN"})
     spec.setdefault("indicators", [])
     spec.setdefault("entry", {})
     spec.setdefault("exit", {})
-    spec.setdefault("sizing", {"mode": "percent_equity", "value": 95})
+    spec.setdefault("sizing", {"mode":"volatility_target", "value":20} if forecast
+                    else {"mode":"percent_equity", "value":95})
     spec.setdefault("constraints", {"allow_short": False, "session": "NSE"})
     if type(spec["version"]) is not int or spec["version"] not in (1, 2):
         raise DSLValidationError(["Unsupported strategy version"])
@@ -174,7 +178,7 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
         if side in exit_ and exit_[side]:
             errors.extend([f"exit.{side}: {e}" for e in _validate_expression(exit_[side], known)])
 
-    if not (entry.get("long") or entry.get("short")):
+    if not forecast and not (entry.get("long") or entry.get("short")):
         errors.append("entry requires at least a long or short expression")
 
     sizing = spec.get("sizing") or {}
@@ -210,6 +214,13 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
                 errors.append(f"constraints.{key} must be a number")
     spec["constraints"] = constraints
 
+    if forecast and not errors:
+        from .forecast.spec import validate_forecast
+        from .marketdata.base import MarketDataError
+        try:
+            validate_forecast(spec)
+        except (ValueError, TypeError, KeyError, AttributeError, MarketDataError, OverflowError) as exc:
+            errors.append(str(exc))
     if errors:
         raise DSLValidationError(errors)
     return spec
@@ -233,6 +244,9 @@ class {name}Strategy(DSLStrategy):
 
 
 def humanize_spec(spec: Dict[str, Any]) -> str:
+    if "forecast" in spec:
+        rules = ", ".join(r["type"] for r in spec["forecast"]["rules"])
+        return f"Daily forecasts: {rules}. Volatility targets, {fill_timing(spec)} simulation only."
     entry = (spec.get("entry") or {}).get("long") or (spec.get("entry") or {}).get("short") or "?"
     exit_ = (spec.get("exit") or {}).get("long") or (spec.get("exit") or {}).get("short") or "?"
     inds = ", ".join(i.get("id", i.get("type", "?")) for i in (spec.get("indicators") or []))

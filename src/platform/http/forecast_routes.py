@@ -4,17 +4,52 @@ from flask import Blueprint, g, jsonify, request
 
 from .. import limits
 from ..data.panel import panel_for_request, validate_symbols
-from ..db import Watchlist
+from ..db import StrategyRecord, Watchlist
 from ..forecast.combine import handcraft_preview
 from ..forecast.scaling import scalar_estimate
 from ..marketdata.base import MarketDataError
 from ..marketdata.service import MarketDataRequest
+from ..research.robustness import add_trial, family_hash
 from ..sizing import normalize_timeframe, resolve_sizing_timeframe
 from ..web import json_error, optional_auth, rate_limited
 from .analytics_routes import save_research
 
 
 forecast_bp = Blueprint("forecast", __name__, url_prefix="/forecast")
+
+
+@forecast_bp.post("/preview")
+@optional_auth
+@rate_limited
+@limits.bounded
+def preview():
+    from ..routes import _resolve_spec, simulate_dsl
+
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return json_error("Expected an object")
+    if "strategy_id" in data:
+        if not g.user:
+            return json_error("Authentication required", 401)
+        if type(data["strategy_id"]) is not int or not g.db.query(StrategyRecord).filter_by(
+                id=data["strategy_id"], user_id=g.user.id).first():
+            return json_error("Strategy not found", 404)
+    try:
+        spec = _resolve_spec(g.db, data, g.user)
+        if "forecast" not in spec:
+            return json_error("Choose a forecast strategy")
+        result, spec, meta = simulate_dsl(data, spec)
+        report = dict(spec=spec, history=result.equity_curve.detail.tolist(), market_data=meta,
+                      pending_intent=result.pending_intent, warnings=result.strategy_params["warnings"])
+        if g.user:
+            limits.remaining()
+            add_trial(g.db, g.user.id, family_hash(spec), meta["dataset_id"], "forecast_preview",
+                      "total_return_pct", {"params":{"spec":spec}, "objective_value":result.total_return_pct},
+                      exposed=not meta["development_only"])
+            report["run_id"] = save_research("forecast_preview", spec, data, report)
+        return jsonify(success=True, **report)
+    except (ValueError, KeyError, TypeError, OverflowError, MarketDataError) as exc:
+        return json_error(exc)
 
 
 @forecast_bp.post("/handcraft")

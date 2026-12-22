@@ -201,6 +201,18 @@ function applyRiskToSpec(spec) {
 
 function setSpec(spec, meta = {}) {
     state.currentSpec = spec;
+    $('forecastCharts').hidden = true;
+    $('forecastStatus').textContent = '';
+    if (spec?.forecast) {
+        $('forecastSymbols').value = spec.universe.symbols.join(',');
+        $('forecastRules').value = JSON.stringify(spec.forecast.rules, null, 2);
+        $('forecastWeights').value = spec.forecast.weights_method ?? 'equal';
+        $('forecastFdm').value = spec.forecast.fdm ?? 'auto';
+        const vol = spec.sizing.target_annual_vol ?? spec.sizing.value ?? 20;
+        $('forecastVol').value = vol <= 1 ? vol*100 : vol;
+        $('forecastCapital').value = spec.execution.capital_mode ?? 'compounding';
+        $('paperExecMode').value = 'paper';
+    }
     $('fillTiming').disabled = !spec;
     $('fillTiming').value = spec?.execution?.fill ?? (!spec || spec.version === 2 ? 'next_open' : 'same_close');
     $('fillWarning').hidden = $('fillTiming').value !== 'same_close';
@@ -219,9 +231,56 @@ function setSpec(spec, meta = {}) {
     $('studioBacktestBtn').disabled = !ready;
     $('studioReport').disabled = !ready;
     $('studioSaveBtn').disabled = !ready;
-    $('studioPaperBtn').disabled = !ready;
-    $('paperStartBtn').disabled = !ready;
+    const noPaper = !ready || (spec.forecast && spec.execution.capital_mode === 'fixed');
+    $('studioPaperBtn').disabled = !!noPaper;
+    $('paperStartBtn').disabled = !!noPaper;
 }
+
+function forecastData(spec) {
+    if (!spec?.forecast) return {};
+    const source = $('forecastSource').value;
+    if (!source) throw new Error('Choose daily history under Forecast calibration & replay.');
+    return {source, timeframe:'1d', lookback:500, symbol:spec.universe.symbols[0]};
+}
+
+function showForecast(history) {
+    if (!history?.length) return;
+    const last = history.at(-1);
+    $('forecastStatus').textContent = `${last.inputs.as_of} · Forecast ${reportNumber(last.forecast)} · ` +
+        `Target ${last.target} shares · Delta ${last.delta} (${last.reason})`;
+    $('forecastCharts').hidden = false;
+    const labels = history.map(p => p.inputs.as_of.slice(0,10));
+    state.forecastCurve = lineChart($('forecastCurve'), labels, history.map(p => p.forecast), state.forecastCurve);
+    state.forecastTargets = lineChart($('forecastTargets'), labels, history.map(p => p.target), state.forecastTargets);
+    $('forecastDecision').textContent = JSON.stringify(last, null, 2);
+}
+
+$('previewForecast').addEventListener('click', async () => {
+    $('forecastCharts').hidden = true;
+    $('forecastStatus').textContent = 'Simulating daily targets…';
+    try {
+        setLoading(true);
+        const symbols = $('forecastSymbols').value.split(',').map(s => s.trim());
+        const fdm = $('forecastFdm').value.trim();
+        const rules = JSON.parse($('forecastRules').value);
+        const fill = $('fillTiming').value === 'next_close' ? 'next_close' : 'next_open';
+        const spec = applyRiskToSpec({
+            name:'Daily forecast', version:2, universe:{symbols, timeframe:'1d'},
+            forecast:{rules, weights_method:$('forecastWeights').value, fdm:fdm === 'auto' ? fdm : Number(fdm)},
+            sizing:{mode:'volatility_target', value:Number($('forecastVol').value)/100, max_leverage:1},
+            execution:{fill, capital_mode:$('forecastCapital').value, cost_preset:$('costPreset').value || undefined},
+        });
+        const data = await api('/api/forecast/preview', {
+            method:'POST', body:JSON.stringify({spec,...forecastData(spec)}),
+        });
+        setSpec(data.spec, data);
+        showForecast(data.history);
+    } catch (e) {
+        $('forecastStatus').textContent = e.message;
+    } finally {
+        setLoading(false);
+    }
+});
 
 /* Shared strategy and simulated paper reports */
 const reportNumber = (n, factor = 1) => Number.isFinite(n) ? (n * factor).toFixed(2) : '—';
@@ -336,7 +395,10 @@ async function refreshReport() {
 }
 
 function openReport(paper) {
-    state.reportSource = paper ? {paper_session_id: state.paperSessionId} : {spec: applyRiskToSpec(state.currentSpec)};
+    try {
+        state.reportSource = paper ? {paper_session_id: state.paperSessionId}
+            : {spec: applyRiskToSpec(state.currentSpec), ...forecastData(state.currentSpec)};
+    } catch (e) { alert(e.message); return; }
     $('reportTitle').textContent = paper ? 'Paper tearsheet' : 'Strategy tearsheet';
     $('reportDrawer').showModal();
     return refreshReport();
@@ -508,11 +570,13 @@ $('studioBacktestBtn').addEventListener('click', async () => {
             method: 'POST',
             body: JSON.stringify({
                 spec: applyRiskToSpec(state.currentSpec),
+                ...forecastData(state.currentSpec),
                 initial_capital: 100000,
             }),
         });
         showMetrics($('studioMetrics'), data.summary, data.metrics);
         showFillSummary(data);
+        showForecast(data.forecast_history);
         renderTrades($('studioTrades'), data.trades);
         const labels = (data.equity_curve || []).map(p => p.date);
         const values = (data.equity_curve || []).map(p => p.equity);
@@ -834,6 +898,10 @@ $('paperStartBtn').addEventListener('click', async () => {
         return;
     }
     const executionMode = $('paperExecMode')?.value || 'paper';
+    if (executionMode === 'live' && state.currentSpec.forecast) {
+        alert('Forecast strategies support simulation only.');
+        return;
+    }
     const confirmLive = !!$('paperConfirmLive')?.checked;
     if (executionMode === 'live' && !confirmLive) {
         alert('Check “I understand real orders will be placed” to start a live session.');
@@ -845,6 +913,7 @@ $('paperStartBtn').addEventListener('click', async () => {
             clearInterval(state.paperTimer);
             state.paperTimer = null;
         }
+        const daily = forecastData(state.currentSpec);
         const data = await api('/api/paper/start', {
             method: 'POST',
             body: JSON.stringify({
@@ -859,6 +928,7 @@ $('paperStartBtn').addEventListener('click', async () => {
                 timeframe: executionMode === 'live' || $('paperDataSource')?.value === 'live'
                     ? state.currentSpec.universe?.timeframe || '1d' : undefined,
                 lookback: executionMode === 'live' || $('paperDataSource')?.value === 'live' ? 180 : undefined,
+                ...(daily.source ? {...daily, data_source:daily.source, provider:daily.source} : {}),
             }),
         });
         state.paperSessionId = data.session.id;
@@ -950,6 +1020,7 @@ $('optimizeBtn')?.addEventListener('click', async () => {
         const data = await api('/api/research/optimize', {
             method: 'POST',
             body: JSON.stringify({
+                ...forecastData(state.currentSpec),
                 spec: applyRiskToSpec(state.currentSpec),
                 param_grid: grid,
                 objective: 'sharpe_ratio',
@@ -990,6 +1061,7 @@ $('walkForwardBtn')?.addEventListener('click', async () => {
         const data = await api('/api/research/walk-forward-v2', {
             method: 'POST',
             body: JSON.stringify({
+                ...forecastData(state.currentSpec),
                 spec: applyRiskToSpec(state.currentSpec),
                 param_grid: grid,
                 train_bars: Number($('wfTrain').value),
@@ -1098,7 +1170,7 @@ async function runRobustness(kind) {
     try {
         if (!state.currentSpec) throw new Error('Compile a Spec in Strategy Studio first.');
         setLoading(true);
-        const body = { spec: applyRiskToSpec(state.currentSpec) };
+        const body = { spec: applyRiskToSpec(state.currentSpec), ...forecastData(state.currentSpec) };
         if (kind === 'significance') {
             body.draws = Number($('robustDraws').value);
             body.seed = Number($('robustSeed').value);
@@ -1135,6 +1207,7 @@ $('compareBtn')?.addEventListener('click', async () => {
         const data = await api('/api/research/compare', {
             method: 'POST',
             body: JSON.stringify({
+                ...forecastData(state.currentSpec),
                 strategies: [
                     { builtin_id: 'builtin_rsi_mean_reversion' },
                     { builtin_id: 'builtin_ema_trend' },

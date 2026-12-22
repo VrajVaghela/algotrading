@@ -343,6 +343,17 @@ def _csv_dataset_meta():
     return {"resolved_source": "csv", "dataset_timeframe": get_dataset_timeframe()}
 
 
+def _research_frame(data, specs):
+    from ..api_server import get_data
+
+    forecasts = [spec for spec in specs if "forecast" in spec]
+    if not forecasts:
+        return get_data(), _csv_dataset_meta()
+    if len({s["universe"]["symbols"][0] for s in forecasts}) > 1:
+        raise ValueError("Compare forecasts on a single instrument")
+    return _load_frame_for_request(data, forecasts[0])
+
+
 def _frame_for_session(session: PaperSession):
     meta = session.meta() if hasattr(session, "meta") else json.loads(session.meta_json or "{}")
     req = MarketDataRequest(
@@ -514,6 +525,8 @@ def api_backtest_dsl():
         return json_error(e)
     metrics = calculate_metrics(result)
     payload = serialize_backtest_result(result, metrics, result.initial_capital)
+    if "forecast" in spec:
+        payload["forecast_history"] = result.equity_curve.detail.tolist()
     try:
         payload["analytics_v2"] = summary(result.equity_curve, result.initial_capital, fills=result.fills)
     except ValueError as e:
@@ -733,15 +746,13 @@ def _stopped_response(session, operation):
 @rate_limited
 @limits.bounded
 def api_optimize():
-    from ..api_server import get_data
-
     data = request.json or {}
     try:
         spec = _resolve_spec(g.db, data, g.user)
         if data.get("risk"):
             spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
         grid = data.get("param_grid") or {}
-        full = get_data()
+        full, cadence = _research_frame(data, [spec])
         frame, dataset = development(g.db, g.user, full, [spec])
         result = run_grid_search(
             frame,
@@ -751,7 +762,7 @@ def api_optimize():
             commission=float(data.get("commission", 0.001)),
             objective=data.get("objective", "sharpe_ratio"),
             max_candidates=data.get("max_candidates", limits.MAX_GRID),
-            cadence_meta=_csv_dataset_meta(),
+            cadence_meta=cadence,
             request_timeframe=data.get("timeframe"),
         )
         if g.user:
@@ -762,7 +773,7 @@ def api_optimize():
             g.db.commit()
             result.update(trial_summary(g.db, g.user.id, family))
         return jsonify({"success": True, **result})
-    except (ValueError, DSLValidationError, KeyError) as e:
+    except (ValueError, DSLValidationError, KeyError, MarketDataError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
 
@@ -771,14 +782,12 @@ def api_optimize():
 @rate_limited
 @limits.bounded
 def api_walk_forward():
-    from ..api_server import get_data
-
     data = request.json or {}
     try:
         spec = _resolve_spec(g.db, data, g.user)
         if data.get("risk"):
             spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
-        full = get_data()
+        full, cadence = _research_frame(data, [spec])
         frame, dataset = development(g.db, g.user, full, [spec])
         objective = data.get("objective", "sharpe_ratio")
 
@@ -798,14 +807,14 @@ def api_walk_forward():
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
             objective=objective,
-            cadence_meta=_csv_dataset_meta(),
+            cadence_meta=cadence,
             request_timeframe=data.get("timeframe"),
         )
         if g.user:
             g.db.commit()
             result.update(trial_summary(g.db, g.user.id, family_hash(spec)))
         return jsonify({"success": True, **result})
-    except (ValueError, DSLValidationError, KeyError) as e:
+    except (ValueError, DSLValidationError, KeyError, MarketDataError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
 
@@ -814,22 +823,21 @@ def api_walk_forward():
 @rate_limited
 @limits.bounded
 def api_compare():
-    from ..api_server import get_data
-
     data = request.json or {}
     items = data.get("strategies") or data.get("items") or []
     if len(items) < 2:
         return jsonify({"success": False, "error": "Provide at least 2 strategies to compare"}), 400
     try:
-        specs = [_resolve_spec(g.db, item, g.user) for item in items] if g.user else []
-        full = get_data()
+        resolved = [_resolve_spec(g.db, item, g.user) for item in items]
+        specs = resolved if g.user else []
+        full, cadence = _research_frame(data, resolved)
         frame, dataset = development(g.db, g.user, full, specs)
         result = compare_strategies(
             frame,
-            items,
+            [{**item, "spec":s} for item,s in zip(items,resolved)],
             initial_capital=float(data.get("initial_capital", 100000)),
             commission=float(data.get("commission", 0.001)),
-            cadence_meta=_csv_dataset_meta(),
+            cadence_meta=cadence,
             request_timeframe=data.get("timeframe"),
         )
         for spec, row in zip(specs, result["results"]):
@@ -839,7 +847,7 @@ def api_compare():
         if specs:
             g.db.commit()
         return jsonify({"success": True, **result})
-    except (ValueError, KeyError, TypeError) as e:
+    except (ValueError, KeyError, TypeError, MarketDataError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
 
 

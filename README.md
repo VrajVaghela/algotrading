@@ -172,6 +172,15 @@ an account (INR, annual target and daily volatility as fractions) to see
 the combined signal, whole shares, and proposed change before fees. See
 [weights and sizing conventions](docs/superpowers/specs/2026-12-22-forecast-targets.md).
 
+For **single-symbol simulation**, select daily history and use **Preview
+& use forecast**. Try “EWMAC trend for RELIANCE” or “EWMAC trend and
+breakout for INFY” in the compiler. The forecast and target charts use
+`POST /api/forecast/preview`; the same v2 Spec runs in Studio backtests,
+research and stepped paper. Forecast paper uses the daily history and
+symbol selected in Studio. `fixed` capital is research-only; no forecast
+strategy can place live orders. See [forecast replay and restart
+semantics](docs/superpowers/specs/2026-12-22-forecast-replay.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.

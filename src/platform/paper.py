@@ -259,6 +259,16 @@ def start_paper_session(
     else:
         require_session_storage(db)
         RiskConfig.from_spec(spec).bind_frame_cadence(df, meta=meta)
+        if "forecast" in strategy.spec:
+            if strategy.spec["execution"]["capital_mode"] == "fixed":
+                raise ValueError("fixed capital is for research only")
+            if not (0 <= slippage < 1 and 0 <= meta["half_spread"] < 1-slippage):
+                raise ValueError("Invalid forecast spread or slippage")
+            if len(df) > MAX_PANEL_BARS or pd.DatetimeIndex(df.date).normalize().has_duplicates:
+                raise ValueError("Use bounded daily history for forecast replay")
+            meta["engine_state"] = dict(observations=[], cash=initial_capital, shares=0,
+                                        peak=initial_capital, capital=initial_capital, pending=None)
+            meta.update(peak_equity=initial_capital, halted=False)
         meta["fill"] = fill_timing(strategy.spec)
         if meta["fill"] == "same_close":
             meta["execution_warnings"] = [LEGACY_WARNING]
@@ -852,6 +862,26 @@ def step_paper_session(
         raise
 
 
+def _forecast_frame(df, meta, session, engine):
+    """Restore the exact estimator prefix, not a vendor's revised or rolling history."""
+    from .forecast.engine import signed_shares
+    state = meta.get("engine_state")
+    if (not isinstance(state, dict) or len(state.get("observations", [])) != session.bar_index
+            or state.get("cash") != engine.cash or state.get("shares") != signed_shares(engine.position)
+            or state.get("peak") != engine.peak_equity or state.get("pending") != meta.get("pending_intent")):
+        raise ValueError("Missing or inconsistent forecast checkpoint")
+    columns = ["date","open","high","low","close","volume","tradable"]
+    if "tradable" not in df:
+        df = df.assign(tradable=True)
+    current = df[columns].copy()
+    if not state["observations"]:
+        return current.reset_index(drop=True)
+    prefix = pd.DataFrame(state["observations"], columns=columns)
+    prefix["date"] = pd.to_datetime(prefix.date)
+    new = current.loc[current.date > prefix.date.iat[-1]]
+    return pd.concat([prefix, new], ignore_index=True)
+
+
 def _step_owned(db, session, df, bars, exhaust_completes, lease):
     meta = session.meta() if hasattr(session, "meta") else json.loads(session.meta_json or "{}")
     live = _execution_mode(meta) == "live"
@@ -905,6 +935,10 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
 
     fills, equity_hist = _restore_book(engine, session, meta, live)
     if not live:
+        if "forecast" in spec:
+            if spec["execution"]["capital_mode"] == "fixed":
+                raise ValueError("fixed capital is for research only")
+            df = _forecast_frame(df, meta, session, engine)
         replay = strategy.prepare_replay(engine, df, meta)
         signals_df = replay.data
     broker_errors: List[dict] = []
@@ -1172,6 +1206,11 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
     next_bar_index = session.bar_index
     if not live:
         fills.extend(replay.fills)
+        if "forecast" in spec:
+            from .web import json_safe
+            meta["engine_state"] = dict(observations=json_safe(df.iloc[:end].to_dict("records")),
+                                        shares=point["shares"], pending=replay.pending, cash=engine.cash,
+                                        peak=engine.peak_equity, capital=point["detail"]["capital"])
         meta.update(predicate_edges=replay.edges, pending_intent=replay.pending,
                     fill=replay.timing, execution_warnings=replay.warnings,
                     last_mark=replay.last_mark, last_dd=replay.last_dd)
@@ -1239,6 +1278,7 @@ def session_to_dict(session: PaperSession, total_bars: Optional[int] = None) -> 
     public_meta = dict(meta)
     public_meta.pop("pending_order", None)
     public_meta.pop("fee_state", None)
+    public_meta.pop("engine_state", None)
     pending = meta.get("pending_order")
     return {
         "id": session.id,

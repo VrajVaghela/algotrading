@@ -38,8 +38,11 @@ def family_hash(spec):
                 node.id = "indicator_" + types[node.id]
         return ast.dump(tree)
 
-    return digest({side: {k: rule(v) for k, v in spec[side].items()
-                          if k in ("long", "short") and v} for side in ("entry", "exit")})
+    structure = {side: {k: rule(v) for k, v in spec[side].items()
+                        if k in ("long", "short") and v} for side in ("entry", "exit")}
+    if "forecast" in spec:
+        structure["forecast"] = sorted({r["type"] for r in spec["forecast"]["rules"]})
+    return digest(structure)
 
 
 def snapshot(df):

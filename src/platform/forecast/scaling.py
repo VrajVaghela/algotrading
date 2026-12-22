@@ -45,7 +45,7 @@ class Calibration:
                     capped=self.capped[symbol].iat[i], blocked=self.blocked[symbol].iat[i])
 
 
-def calibrate(panel, rule, *, vol_span=36):
+def rule_config(rule, vol_span=36):
     if not isinstance(rule, dict) or rule.get("type") not in RULES:
         raise ValueError("Unknown forecast rule type")
     if rule.keys() - {"type", "id", "params", "scalar", "weight"}:
@@ -59,6 +59,11 @@ def calibrate(panel, rule, *, vol_span=36):
         raise ValueError("Use a positive scalar or auto when no table scalar applies")
     if model.fixed_scale and scale != 1:
         raise ValueError(f"{model.type} is already scaled; use scalar 1")
+    return model, params, scale
+
+
+def calibrate(panel, rule, *, vol_span=36):
+    model, params, scale = rule_config(rule, vol_span)
     raw = model.raw(panel, params).replace([np.inf, -np.inf], np.nan).where(panel.tradable)
     prior, counts = _prior(raw)
     dates = panel.index.to_series()

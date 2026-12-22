@@ -51,6 +51,14 @@ def compile_nl_rules(text: str) -> Tuple[Dict[str, Any], List[str], str]:
 
     lower = t.lower()
     symbols = _detect_symbols(t)
+    if "ewmac" in lower:
+        from .library import get_builtin
+        suffix = "breakout_combo" if "breakout" in lower else "trend"
+        spec = get_builtin("builtin_ewmac_"+suffix)["spec"]
+        spec["universe"]["symbols"] = symbols[:1]
+        warnings.append("EWMAC template: first recognized symbol, daily, long-only at 20% annual volatility. "
+                        "Inspect the Spec for assumptions before simulation.")
+        return spec, warnings, humanize_spec(spec)
     indicators: List[Dict[str, Any]] = []
     entry_long_parts: List[str] = []
     exit_long_parts: List[str] = []
@@ -283,7 +291,7 @@ def compile_natural_language(text: str, use_llm: bool = False) -> Dict[str, Any]
     spec, warnings, explanation = compile_nl_rules(text)
     source = "rules"
     llm_disclosure = None
-    if use_llm:
+    if use_llm and "forecast" not in spec:
         llm_disclosure = (
             "When LLM refinement is enabled, strategy text is sent to the configured "
             "OpenAI-compatible provider. Do not include personal or confidential data."

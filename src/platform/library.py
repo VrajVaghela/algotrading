@@ -123,6 +123,15 @@ def builtin_strategies() -> List[Dict[str, Any]]:
             ),
         },
     ]
+    for suffix, name, extra in (
+        ("trend", "EWMAC trend", []),
+        ("breakout_combo", "EWMAC trend and breakout", [{"type":"breakout","params":{"lookback":40}}]),
+    ):
+        rules = [{"type":"ewmac","params":{"fast":16,"slow":64}}, *extra]
+        catalog.append(dict(id="builtin_ewmac_"+suffix, name=name, tags=["forecast","trend","india"],
+                            description="Daily long-only, 20% volatility target. Simulation only.",
+                            spec=dict(version=2, name=name, universe={"symbols":["RELIANCE"],"timeframe":"1d"},
+                                      forecast={"rules":rules, "weights_method":"equal", "fdm":"auto"})))
     for item in catalog:
         item["spec"]["execution"] = {"fill": "next_open"}
         item["spec"] = validate_spec(item["spec"])

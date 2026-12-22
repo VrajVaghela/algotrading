@@ -96,12 +96,13 @@ class Combined:
                     rules={key: batch.detail(symbol, i) for key, batch in self.rules.items()})
 
 
-def combine(panel, config):
+def combination_settings(config):
+    if not isinstance(config, dict) or config.keys() - {"rules", "weights_method", "fdm", "cap", "vol_span"}:
+        raise ValueError("Unknown forecast settings or units")
     rules = config.get("rules")
     if not isinstance(rules, list) or not rules or not all(isinstance(r, dict) for r in rules):
         raise ValueError("Provide one or more forecast rules")
     n = limits.bounded_int(len(rules), "rules", limits.MAX_GRID)
-    limits.check_work(n, n, len(panel.index), len(panel.symbols))
     ids = [r.get("id", f"{r.get('type')}_{i+1}") for i,r in enumerate(rules)]
     if any(not isinstance(k, str) or not k.strip() for k in ids) or len(set(ids)) != n:
         raise ValueError("Expected unique rule identifiers")
@@ -113,6 +114,14 @@ def combine(panel, config):
         raise ValueError("FDM must be auto or between 1 and 2.5")
     fixed = (_weights([r.get("weight") for r in rules], n) if mode == "explicit"
              else np.full(n, 1/n))
+    return ids, mode, fdm, fixed
+
+
+def combine(panel, config):
+    ids, mode, fdm, fixed = combination_settings(config)
+    rules = config["rules"]
+    n = len(ids)
+    limits.check_work(n, n, len(panel.index), len(panel.symbols))
     batches = {key: calibrate(panel, rule, vol_span=config.get("vol_span", 36))
                for key, rule in zip(ids, rules)}
     cube = np.stack([b.capped.to_numpy() for b in batches.values()], axis=-1)

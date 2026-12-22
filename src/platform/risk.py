@@ -33,11 +33,12 @@ class RiskConfig:
     vol_target_input: float = 20.0
     half_spread: float = 0.0
     timeframe: Optional[str] = None
+    forecast: bool = False
 
     @classmethod
     def from_spec(cls, spec: Dict[str, Any], *, timeframe: Optional[str] = None) -> "RiskConfig":
         constraints = spec.get("constraints") or {}
-        sizing = spec.get("sizing") or {}
+        sizing = spec.get("sizing") or ({"mode":"volatility_target"} if "forecast" in spec else {})
         mode = sizing.get("mode") or "percent_equity"
         value = float(sizing.get("value", 95 if mode == "percent_equity" else (20 if mode == "volatility_target" else 1)))
         atr_period = int(sizing.get("atr_period", 14))
@@ -86,6 +87,7 @@ class RiskConfig:
             vol_target_input=vol_input,
             half_spread=half_spread,
             timeframe=normalize_timeframe(timeframe),
+            forecast="forecast" in spec,
         )
 
     def share_sizer(self, df: pd.DataFrame) -> Optional[Callable[[float, float, int], float]]:
@@ -128,6 +130,8 @@ class RiskConfig:
             self.timeframe = resolve_sizing_timeframe(
                 meta=meta, request_timeframe=request_timeframe
             )
+            if self.forecast and self.timeframe != "1d":
+                raise ValueError("Forecast replay requires daily history")
         else:
             # Optional label for modes that do not need ATR. Missing is fine.
             try:
@@ -144,6 +148,8 @@ class RiskConfig:
         Optional[Callable[[float, float, int], float]],
         Optional[Callable[[float, int], Optional[float]]],
     ]:
+        if self.forecast:
+            return None, None  # The forecast engine uses EWMA risk, never the v1 ATR hooks.
         return self.share_sizer(df), self.stop_distance_fn(df)
 
 
