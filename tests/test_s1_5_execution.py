@@ -70,14 +70,11 @@ class Gate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         db.init_db()
-        with db.get_session() as session:
-            user = register_user(session, "integration-gate@example.com", "password123")
-            cls.uid = user.id
-            cls.auth = {"Authorization": "Bearer " + create_token(user)}
 
     def setUp(self):
         self.session = db.get_session()
         self.addCleanup(self.session.close)
+        self._new_owner()
         self.client = app.test_client()
         self.enterContext(patch.dict(os.environ, BROKER_LIVE_ENABLED="1",
                                     BROKER_LIVE_ALLOWED_USERS=str(self.uid),
@@ -91,7 +88,22 @@ class Gate(unittest.TestCase):
                            symbol="RELIANCE", timeframe="1d", confirm_live=True)
         self.feed.return_value = bars(), dict(resolved_source="live", symbol="RELIANCE", timeframe="1d")
 
-    def start(self, strategy=None, **meta):
+    def _new_owner(self):
+        from uuid import uuid4
+        user = register_user(self.session, f"gate-{uuid4()}@example.com", "password123")
+        self.uid = user.id
+        self.auth = {"Authorization": "Bearer " + create_token(user)}
+
+    def start(self, strategy=None, *, independent=False, **meta):
+        from src.platform.portfolio_risk.policies import settings
+        # Each independent full-capital scenario needs a separate account.
+        if independent:
+            self._new_owner()
+            os.environ["BROKER_LIVE_ALLOWED_USERS"] = str(self.uid)
+        if not settings(self.session,self.uid,"account",0)["version"]:
+            settings(self.session,self.uid,"account",0,{"version":0,"limits":{
+                "position":1,"order_notional":1e6,"daily_orders":100,"drawdown":.95,"max_symbols":10,
+            }})
         return paper.start_paper_session(self.session, self.uid, bars().iloc[:2],
                                          strategy or spec(), market_meta={**self.market, **meta})
 
@@ -172,7 +184,7 @@ class Gate(unittest.TestCase):
         for raw, price in (({"quantity": 1000}, 100), ({"tradingsymbol": "WRONG"}, 100),
                            ({"tag": "other"}, 100), ({}, None)):
             with self.subTest(raw=raw, price=price):
-                row = self.start()
+                row = self.start(independent=True)
                 self.submit.reset_mock()
                 self.submit.return_value = OrderResult(True, "kite", "a", "filled",
                                                        filled_quantity=2, average_price=price, raw=raw)
@@ -255,7 +267,7 @@ class Gate(unittest.TestCase):
         self.feed.side_effect = MarketDataError("candles unavailable")
         for action, status in (("step", "active"), ("stop", "stopped")):
             with self.subTest(action=action):
-                row = self.start()
+                row = self.start(independent=True)
                 self.submit.reset_mock()
                 self.lookup.reset_mock()
                 self.submit.return_value = OrderResult(True, "kite", "a", "open")
@@ -350,7 +362,7 @@ class Gate(unittest.TestCase):
         self.submit.return_value = OrderResult(True, "kite", "a", "filled", filled_quantity=2, average_price=100)
 
         def run(frame):
-            row = self.start()
+            row = self.start(independent=True)
             history = []
             for i in range(1, len(frame) + 1):
                 self.submit.reset_mock()

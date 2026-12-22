@@ -214,6 +214,44 @@ class DSLReplay:
         self.shorts = engine.allow_short and spec["constraints"].get("allow_short") is True
         self.last_mark = state.get("last_mark")
         self.last_dd = float(state.get("last_dd") or 0.0)
+        self.gate = None
+        if "risk_limits" in spec:
+            from .portfolio_risk.limits import Gate, PRESET
+            self.gate = Gate({**PRESET, **spec["risk_limits"]}, engine.initial_capital)
+
+    def _approved(self, stage, date, price):
+        if not self.gate:
+            return True
+        from copy import deepcopy
+        book = self.engine
+        intent = self.pending
+        symbol = self.spec["universe"]["symbols"][0]
+        pos = book.position
+        old = pos.shares * (1 if pos.side == "LONG" else -1) if pos else 0
+        if "target" in intent:
+            delta = intent["target"] - old
+        else:
+            qty = intent.get("quantity")
+            if qty is None:  # legacy same-close quantity
+                if book.share_sizer:
+                    qty = book.share_sizer(book.cash, price, book._bar_iloc)
+                else:
+                    impact = book._fill_impact() * (1 if intent["action"] == "BUY" else -1)
+                    qty = book.cash * book.position_size * (1-book.commission_rate) / (price*(1+impact))
+            if not qty:
+                return False
+            delta = qty if intent["action"] in ("BUY", "COVER") else -qty
+        deltas = [-old, old+delta] if old*(old+delta)<0 else [delta]
+        orders = []
+        ledger = deepcopy(book.cost_ledger)
+        for change in deltas:
+            fill = price*(1+math.copysign(book._fill_impact(), change))
+            side = "BUY" if change>0 else "SELL"
+            costs = (sum(ledger.charge(side,fill,abs(change),date,intent["decision_date"]).values())
+                     if ledger else abs(change)*fill*book.commission_rate)
+            orders.append({"symbol":symbol, "quantity":change, "price":price,
+                           "cost":costs+abs(fill-price)*abs(change)})
+        return self.gate.check(stage,date,orders,{symbol:old},{symbol:price},book.cash)
 
     def _decide(self, row, risk_reason, closed):
         engine = self.engine
@@ -359,6 +397,7 @@ class DSLReplay:
         engine = self.engine
         engine._bar_iloc = i
         date = self.data["date"].iat[i]
+        before = len(self.gate.events) if self.gate else 0
         # No current-bar high/low/close, volume or completed-bar flags at the open.
         row = self.data.iloc[i]
         close = float(row["close"])
@@ -366,9 +405,16 @@ class DSLReplay:
         closed = False
         if self.pending and not self.legacy:
             if self.timing == "next_open":
-                closed = self._execute(date, float(self.data["open"].iat[i]), i)
+                price = float(self.data["open"].iat[i])
+                if self._approved("execution", date, price):
+                    closed = self._execute(date, price, i)
+                else:
+                    self.pending = None
             elif tradable:
-                closed = self._execute(date, close, i)
+                if self._approved("execution", date, close):
+                    closed = self._execute(date, close, i)
+                else:
+                    self.pending = None
         signal = Signal.HOLD.value
         if tradable:
             self.last_mark = close
@@ -377,6 +423,15 @@ class DSLReplay:
             action = self._decide(row, reason, closed)
             if action:
                 self.pending = self._intent(action, date, close, i, reason)
+                if self.gate and self.pending:
+                    why = self.pending.get("reason")
+                    if why in ("STOP", "STOP_LOSS", "vol_stop", "MAX_DD"):
+                        self.gate.event("dd_halt" if why=="MAX_DD" else "stop_hit",date,reason=why)
+                    if not self._approved("intent",date,close) or (
+                        self.legacy and not self._approved("execution",date,close)):
+                        self.pending = None
+                        if getattr(self,"detail",None):
+                            self.detail.update(reason="limit_block",delta=0)
                 if self.pending:
                     signal = Signal[action].value
                     self.data.iat[i, self.data.columns.get_loc("signal")] = signal
@@ -386,7 +441,11 @@ class DSLReplay:
             dd = self.last_dd
         mark = self.last_mark if self.last_mark is not None else close
         equity = engine.cash if engine.position is None else engine._calculate_equity(mark)
+        extra = {}
+        if self.gate:
+            self.gate.mark(date, equity)
+            extra["risk_events"] = self.gate.events[before:]
         return {"date": date, "equity": equity, "cash": engine.cash, "position_value": equity-engine.cash,
                 "close": close, "mark": mark, "tradable": tradable, "halted": engine.halted,
                 "drawdown_pct": dd, "signal": signal, "bar_index": i, "pending_intent": self.pending,
-                "last_mark": self.last_mark, "last_dd": self.last_dd}
+                "last_mark": self.last_mark, "last_dd": self.last_dd, **extra}

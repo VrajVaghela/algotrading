@@ -149,6 +149,9 @@ class PortfolioReplay:
             reductions, increases, factor = book.batch(
                 eligible, date, self.risk.max_leverage, freeze=stale or book.state["halted"]
             )
+            reserved = {s: p["target"] - book.positions[s] for s, p in pending.items() if s not in eligible}
+            if not book.approved("execution", date, reductions, increases, reserved=reserved):
+                reductions, increases, factor = {}, {}, 0.0
         fills = []
         for orders in (reductions, increases):
             for s, delta in orders.items():
@@ -298,6 +301,12 @@ class PortfolioReplay:
         book = self.book
         state = book.state
         state["bar_index"] = i + 1
+        date = self.panel.index[i].isoformat()
+        book.check_intents(date, details)
+        if book.gate:
+            for symbol, row in details.items():
+                if row["reason"] == "STOP_LOSS":
+                    book.gate.event("stop_hit", date, symbol=symbol)
         gross = sum(abs(qty) * book.marks[s] for s, qty in book.positions.items())
         planned = sum(abs(d["position"] + d["delta"]) * d["price"] for d in details.values())
         return json_safe(
@@ -323,6 +332,7 @@ class PortfolioReplay:
                 "fit_date": self.fits[i]["as_of"],
                 "fills": fills,
                 "pending_intent": state["pending"],
+                **book.risk_detail(date),
                 "fill_scale": scale,
                 "decision_scale": decision_scale,
                 "attribution": state["attribution"],

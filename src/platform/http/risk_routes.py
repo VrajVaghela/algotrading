@@ -6,11 +6,12 @@ import numpy as np
 from flask import Blueprint, g, jsonify, request
 
 from .. import limits
-from ..db import ResearchRun
+from ..db import ResearchRun, RiskEvent
 from ..portfolio_risk.advisor import advice
 from ..portfolio_risk.allocator import scenario
 from ..portfolio_risk.cppi import preview
-from ..web import json_error, optional_auth, rate_limited
+from ..portfolio_risk.policies import settings
+from ..web import auth_required, json_error, optional_auth, rate_limited
 from .analytics_routes import save_research
 
 risk_bp = Blueprint("risk", __name__, url_prefix="/risk")
@@ -83,5 +84,50 @@ def protection_scenario(kind):
         if g.user:
             report["run_id"] = save_research(kind, data, data, report)
         return jsonify(success=True, **report)
+    except (ValueError, TypeError, ArithmeticError) as exc:
+        return json_error(exc)
+
+
+@risk_bp.route("/limits", methods=["GET", "PUT"])
+@risk_bp.get("/events")
+@auth_required
+@rate_limited
+def risk_settings():
+    change = request.method == "PUT"
+    data = request.get_json() if change else request.args
+    if not isinstance(data, dict) or set(data) - (
+        {"scope", "scope_id", "limits", "version"} if change else {"scope", "scope_id"}
+    ):
+        return json_error("Unexpected limits request")
+    if change and request.origin and request.origin.rstrip("/") != request.host_url.rstrip("/"):
+        return json_error("Cross-origin changes are not allowed", 403)
+    scope = data.get("scope", "account")
+    try:
+        key = data.get("scope_id", 0) if change else int(data.get("scope_id", 0))
+        view = settings(g.db, g.user.id, scope, key, data if change else None)
+        if request.path.endswith("/events"):
+            query = g.db.query(RiskEvent).filter_by(user_id=g.user.id)
+            if scope == "account":
+                query = query.filter_by(scope="session")
+            else:
+                query = query.filter_by(scope=scope, scope_id=key)
+            return jsonify(
+                success=True,
+                events=[
+                    {
+                        "id": e.id,
+                        "scope": e.scope,
+                        "scope_id": e.scope_id,
+                        "kind": e.kind,
+                        "detail": json.loads(e.detail_json),
+                    }
+                    for e in query.order_by(RiskEvent.id.desc()).limit(100)
+                ],
+            )
+        return jsonify(success=True, **view)
+    except FileExistsError as exc:
+        return json_error(exc, 409)
+    except LookupError as exc:
+        return json_error(exc, 404)
     except (ValueError, TypeError, ArithmeticError) as exc:
         return json_error(exc)

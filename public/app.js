@@ -352,6 +352,53 @@ $('previewForecast').addEventListener('click', async () => {
 /* Shared strategy and simulated paper reports */
 const reportNumber = (n, factor = 1) => Number.isFinite(n) ? (n * factor).toFixed(2) : '—';
 
+function riskMessage(event) {
+    const info = event.detail ?? event;
+    return [info.date, info.stage, event.kind, info.reasons?.join(', ') || info.reason]
+        .filter(Boolean).join(' · ').replaceAll('_',' ');
+}
+let limitRequest = 0;
+function resetLimits() {
+    limitRequest++;
+    state.limitVersion = null;
+    $('limitValues').value = '';
+    $('limitStatus').textContent = '';
+    $('limitEvents').innerHTML = '';
+    $('saveLimits').disabled = true;
+}
+async function riskLimits(save) {
+    const scope = $('limitScope').value;
+    const scope_id = scope === 'account' ? 0 : Number($('limitId').value);
+    const query = `?scope=${scope}&scope_id=${scope_id}`;
+    if (save && state.limitVersion == null) return;
+    if (!save) resetLimits();
+    const request = ++limitRequest;
+    $('saveLimits').disabled = true;
+    try {
+        const options = save ? {method:'PUT',body:JSON.stringify({scope,scope_id,version:state.limitVersion,
+            limits:JSON.parse($('limitValues').value)})} : {};
+        const data = await api('/api/risk/limits'+(save?'':query),options);
+        if (request !== limitRequest) return;
+        state.limitVersion = data.version;
+        $('limitValues').value = JSON.stringify(data.version ? data.limits : data.effective,null,2);
+        $('limitStatus').textContent = `${save?'Saved':'Loaded'} version ${data.version} · ${data.version?'Effective':'Inherited or preset'}: ${JSON.stringify(data.effective)}`;
+        $('saveLimits').disabled = false;
+        $('limitEvents').innerHTML = '';
+        const {events} = await api('/api/risk/events'+query);
+        if (request !== limitRequest) return;
+        $('limitEvents').innerHTML = events.length ? events.map(e =>
+            `<p>Session ${escapeHtml(String(e.detail.session_id))} · ${escapeHtml(riskMessage(e))}</p>`).join('') : 'No risk events.';
+    } catch (e) {
+        if (request !== limitRequest) return;
+        $('limitStatus').textContent = e.message;
+        $('saveLimits').disabled = state.limitVersion == null;
+    }
+}
+$('limitScope').addEventListener('change',resetLimits);
+$('limitId').addEventListener('input',resetLimits);
+$('loadLimits').addEventListener('click',() => riskLimits(false));
+$('saveLimits').addEventListener('click',() => riskLimits(true));
+
 let adviceRequest = 0;
 function resetAdvice() {
     adviceRequest++;
@@ -871,6 +918,8 @@ $('authToggleBtn').addEventListener('click', () => {
         loadPortfolio({});
         clearRiskScenario();
         resetAdvice();
+        resetLimits();
+        $('paperRisk').textContent = '';
         $('cppiResults').innerHTML = '';
         $('cppiStatus').textContent = '';
         for (const el of document.querySelectorAll('#view-risk textarea, #view-risk input')) el.value = el.defaultValue;
@@ -1297,6 +1346,7 @@ document.querySelector('[data-view="paper"]')?.addEventListener('click', () => {
 });
 
 function renderPaper(session) {
+    $('paperRisk').textContent = (session.market_data?.risk_events || []).map(riskMessage).join(' · ');
     $('paperReport').disabled = session.execution_mode !== 'paper' || !session.equity_curve?.length;
     const stoppedPending = session.status === 'stopped' && !!session.pending_order;
     showMetrics($('paperMetrics'), {

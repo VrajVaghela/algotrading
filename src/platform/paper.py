@@ -24,6 +24,8 @@ from .dsl import LEGACY_WARNING, fill_timing
 from .analytics.costs_india import IndiaLedger, WARNING as FEE_WARNING
 from .dsl_strategy import DSLStrategy, _compute_indicators, predicate_values
 from .marketdata.symbols import is_index, split_exchange_symbol
+from .portfolio_risk import policies
+from .portfolio_risk.limits import Gate
 from .risk import RiskConfig
 from .sizing import normalize_timeframe, resolve_cadence
 
@@ -247,6 +249,7 @@ def start_paper_session(
         require_live_fixed_sizing(spec, meta)
         meta["authorized_user_id"] = user_id
         _require_live_session(db, user_id, meta)
+        policies.resolve(db,user_id,live=True)
         timeframe = normalize_timeframe(meta.get("timeframe") or (spec.get("universe") or {}).get("timeframe")) or "1d"
         meta["timeframe"] = timeframe
         # Warm up on historical lookback; do not trade those bars.
@@ -444,9 +447,11 @@ def release_session_step(db: Session, session: PaperSession, lease: Optional[str
 
 def stop_paper_session(db: Session, session: PaperSession) -> Dict[str, Any]:
     """Revoke the sender's lease before any I/O, preserving its durable intent."""
-    db.query(PaperSession).filter_by(id=session.id, user_id=session.user_id).filter(
+    changed = db.query(PaperSession).filter_by(id=session.id, user_id=session.user_id).filter(
         PaperSession.status != "stopped"
     ).update({"status": "stopped", "step_lease": None}, synchronize_session=False)
+    if changed:
+        policies.record(db,session,[{"kind":"kill_switch","reason":"manual_stop"}])
     db.commit()
     db.refresh(session)
     if not session.meta().get("pending_order"):
@@ -715,6 +720,7 @@ def _submit_live(
     db: Session,
     bar_index: int,
     bar_key: str,
+    price: float,
     lease: Optional[str] = None,
 ) -> OrderResult:
     if quantity <= 0:
@@ -724,6 +730,10 @@ def _submit_live(
     _require_live_session(db, session.user_id, meta)
     if meta.get("pending_order"):
         raise BrokerError("Reconcile the existing intent first.")
+    order = {"symbol":symbol, "quantity":quantity if side=="BUY" else -quantity, "price":price,
+             "cost":quantity*price*session.commission}
+    if not policies.live_check(db,session,meta,order,bar_key,"intent"):
+        raise BrokerError("Pre-trade risk limit blocked intent")
     product = str(meta.get("broker_product") or "CNC")
     # 20-char broker tag limit; unique per intent so rolling bar indexes cannot collide.
     tag = secrets.token_hex(10)
@@ -741,15 +751,29 @@ def _submit_live(
         "order_id": None,
         "settled_quantity": 0,
         "settled_notional": 0.0,
+        "reservation":order,
     }
     meta["pending_order"] = intent
     meta["last_acted_bar"] = bar_key
     # Durable intent before broker I/O. The step outcome is persisted once, later.
     commit_owned_session(db, session, lease, {"meta_json": json.dumps(meta), "status": "stepping"})
 
+    require_step_lease(db, session, lease)
+    try:
+        approved = policies.live_check(db, session, meta, order, bar_key, "execution")
+    except ValueError as exc:
+        # A policy removed between reservation and dispatch is a known non-send.
+        event = {"kind":"limit_block", "stage":"execution", "date":bar_key, "reasons":[str(exc)]}
+        policies.record(db, session, [event])
+        meta["risk_events"] = [event]
+        approved = False
+    if not approved:
+        meta["pending_order"] = None
+        raise BrokerError("Pre-trade risk limit blocked execution")
     try:
         _require_live_session(db, session.user_id, meta)
         require_step_lease(db, session, lease)
+        get_broker(_broker_id(meta))
         result = submit_and_reconcile(
             symbol=symbol,
             side=side,
@@ -958,6 +982,7 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
                 raise ValueError("fixed capital is for research only")
             df = _forecast_frame(df, meta, session, engine)
         replay = strategy.prepare_replay(engine, df, meta)
+        replay.gate = policies.session_gate(db,session,meta,spec)
         signals_df = replay.data
     broker_errors: List[dict] = []
     peak_equity = float(meta.get("peak_equity") or session.equity or session.initial_capital)
@@ -969,7 +994,7 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
     live_idx: Optional[int] = None
 
     if live:
-        get_broker(_broker_id(meta))
+        account_limits = policies.resolve(db,session.user_id,session,live=True,custom=spec.get("risk_limits"))
         if session.status != "stopped":
             live_idx = latest_completed_index(signals_df, timeframe)
             if live_idx is None:
@@ -1051,6 +1076,11 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
         intended_qty = 0
 
         risk_reason, peak_equity = _risk_exit_reason(engine, risk, close, peak_equity)
+        gate = Gate(account_limits,session.initial_capital,meta.get("limit_state"))
+        gate.mark(key,engine._calculate_equity(close))
+        if risk_reason:
+            gate.event("dd_halt" if risk_reason=="MAX_DD" else "stop_hit",key,reason=risk_reason)
+        policies.checkpoint(db,session,meta,gate)
         if risk_reason == "MAX_DD":
             halted = True
         if risk_reason and engine.position is not None:
@@ -1090,6 +1120,7 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
                         db=db,
                         bar_index=idx,
                         bar_key=key,
+                        price=close,
                         lease=lease,
                     )
                     last_acted = key
@@ -1224,6 +1255,7 @@ def _step_owned(db, session, df, bars, exhaust_completes, lease):
     next_bar_index = session.bar_index
     if not live:
         fills.extend(replay.fills)
+        policies.checkpoint(db,session,meta,replay.gate)
         if "forecast" in spec:
             from .web import json_safe
             meta["engine_state"] = dict(observations=json_safe(df.iloc[:end].to_dict("records")),

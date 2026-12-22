@@ -214,6 +214,12 @@ def validate_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
                 errors.append(f"constraints.{key} must be a number")
     spec["constraints"] = constraints
 
+    if "risk_limits" in spec:
+        from .portfolio_risk.limits import validate
+        try:
+            validate(spec["risk_limits"])
+        except (ValueError, TypeError, OverflowError) as exc:
+            errors.append(str(exc))
     if "protection" in spec:
         from .portfolio_risk.protection import Protection
         try:

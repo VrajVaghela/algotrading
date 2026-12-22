@@ -28,6 +28,8 @@ class AtomicGroup:
         if complete and any(eligible.values()):
             complete = self.within_tolerance(book, eligible)
         orders = exact_batch(book, eligible, date, leverage) if complete else None
+        if orders is not None and not book.approved("execution", date, *orders):
+            orders = None
         if orders is None:
             self.fill_status = "batch_rejected"
             pending.clear()

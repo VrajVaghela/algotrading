@@ -1181,6 +1181,9 @@ class TestLiveSizingAndCoarseBars(unittest.TestCase):
     def test_live_rejects_dynamic_sizing_and_atr_stops(self):
         from unittest.mock import patch
 
+        limits = {"order_notional": 100000, "daily_orders": 10, "drawdown": 0.1, "max_symbols": 2}
+        saved = self.client.put("/api/risk/limits", headers=self.headers, json={"version": 0, "limits": limits})
+        self.assertEqual(saved.status_code, 200, saved.get_json())
         self.enterContext(patch("src.platform.routes.require_session_storage"))
         self.enterContext(patch("src.platform.paper.require_session_storage"))
         cases = (
