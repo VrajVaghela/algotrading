@@ -191,6 +191,15 @@ template. Review the correlation source, fit dates and solver diagnostics
 before interpreting an allocation. This preview runs each symbol separately;
 it does not trade. See [portfolio assumptions](docs/superpowers/specs/2026-12-22-portfolio-weights.md).
 
+**Portfolio → Backtest portfolio** shares one cash balance across instruments.
+For `POST /api/backtest/dsl` and authenticated `POST /api/paper/start`, use a
+multi-symbol daily forecast Spec, or pass a forecast and `symbols` or an owned
+`watchlist_id`. Use `portfolio: {"method":"equal","preset":"asset_allocator",
+"holidays":["2025-04-18"]}` for weekly +10 reviews with known exchange holidays.
+Review the dated targets, filled exposure, costs and warnings in the replay.
+Portfolio execution is simulated only; fixed capital is research only.
+See [execution and feasibility](docs/superpowers/specs/2026-12-22-portfolio-replay.md).
+
 ## Broker execution (paper → live)
 
 Paper (simulated fills) remains the default. Live places real India equity market orders through Kite or Angel using the same Strategy DSL session stepper.

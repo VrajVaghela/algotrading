@@ -181,6 +181,7 @@ class API(unittest.TestCase):
             self.assertIn('id="estimateScalar"', page.text)
             self.assertIn('id="previewForecast"', page.text)
             self.assertIn('id="previewWeights"', page.text)
+            self.assertIn('id="runPortfolio"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -216,7 +217,17 @@ class API(unittest.TestCase):
             assert.deepEqual(sent.symbols, ['ABC','XYZ']);
             assert.match($('portfolioStatus').textContent, /Proxy only/);
             assert.match($('portfolioMatrix').innerHTML, /&lt;ABC&gt;/);
+            $('portfolioPreset').value = 'asset_allocator';
+            $('portfolioCapital').value = '20000';
+            result = {success:true, portfolio:{history:[{equity:20100,cash:100,gross_exposure:.995}],
+                      refits:[result.fit]}, warnings:['Weekday calendar only']};
+            await $('runPortfolio').click();
+            assert.equal(sent.portfolio.preset, 'asset_allocator');
+            assert.equal(sent.initial_capital, 20000);
+            assert.match($('portfolioStatus').textContent, /gross exposure.*Weekday calendar/);
             result = {success:false, error:'No daily history'};
+            await $('runPortfolio').click();
+            assert.equal($('portfolioStatus').textContent, 'No daily history');
             await $('previewWeights').click();
             assert.equal($('portfolioMatrix').innerHTML, '');
             assert.equal($('portfolioStatus').textContent, 'No daily history');

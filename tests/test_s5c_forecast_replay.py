@@ -61,7 +61,7 @@ class ForecastReplay(unittest.TestCase):
         self.assertEqual(validate_spec(spec())["version"], 2)
         for change in (dict(version=1), dict(forecast={"rules":[{"type":"unknown"}]}),
                        dict(forecast={"rules":[{"type":"no_rule_long"}], "units":"percent"}),
-                       dict(universe={"symbols":["A","B"]}), dict(execution={"rounding":"fractional"}),
+                       dict(universe={"symbols":["A","A"]}), dict(execution={"rounding":"fractional"}),
                        dict(execution={"product":"MIS"}), dict(execution={"inertia":1}),
                        dict(sizing={"mode":"fixed_shares"}), dict(execution={"fill":"same_close"})):
             with self.assertRaises(ValueError, msg=change):

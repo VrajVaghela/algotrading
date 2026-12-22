@@ -1,4 +1,4 @@
-"""Validation for directional, single-name daily forecast specs."""
+"""Validation for directional daily forecast specs."""
 
 import math
 import pandas as pd
@@ -13,8 +13,8 @@ from .scaling import rule_config
 def validate_forecast(spec):
     universe = spec["universe"]
     names = validate_symbols(universe.get("symbols")) if isinstance(universe, dict) else []
-    if len(names) != 1:
-        raise ValueError("Forecast replay requires exactly one symbol")
+    if not names:
+        raise ValueError("Forecast replay requires an instrument universe")
     if normalize_timeframe(universe.get("timeframe", "1d")) != "1d":
         raise ValueError("Forecast replay requires daily bars")
     universe["symbols"] = names
@@ -36,9 +36,9 @@ def validate_forecast(spec):
         elif model.type == "carry_equity":
             for key in ("dividend_yield", "funding"):
                 rate = params.get(key)
-                if isinstance(rate, dict):
-                    rate = rate.get(universe["symbols"][0])
-                _rate(rate, pd.DatetimeIndex([], tz="Asia/Kolkata"))
+                for name in names:
+                    _rate(rate.get(name) if isinstance(rate, dict) else rate,
+                          pd.DatetimeIndex([], tz="Asia/Kolkata"))
 
     sizing = spec["sizing"]
     if sizing.get("mode") != "volatility_target" or sizing.keys() - {

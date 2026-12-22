@@ -1,16 +1,21 @@
-"""Owner-scoped portfolio research. Weights are a preview, never a trading instruction."""
+"""Owner-scoped portfolio previews, historical replay and paper inputs."""
 
 import json
+from dataclasses import asdict
 
+import pandas as pd
 from flask import Blueprint, g, jsonify, request
 
 from .. import limits
+from ..analytics.tearsheet import summary
 from ..data.panel import load_panel
 from ..db import ResearchHoldout, StrategyRecord, Watchlist
 from ..dsl import validate_spec
 from ..marketdata.base import MarketDataError
+from ..marketdata.service import MarketDataRequest
+from ..portfolio.runner import PortfolioSpec, run_portfolio
 from ..portfolio.weights import check_portfolio_work, fit_schedule, subsystem_returns
-from ..research.robustness import development, snapshot
+from ..research.robustness import add_trial, development, digest, family_hash, snapshot
 from ..web import json_error, optional_auth, rate_limited
 from .analytics_routes import save_research
 from .forecast_routes import daily_panel
@@ -85,6 +90,136 @@ def development_panel(panel, spec):
     for name, meta in notes.items():
         rebuilt.meta[name] = {**(rebuilt.meta.get(name) or {}), **meta}
     return rebuilt
+
+
+def portfolio_requested(data, spec):
+    return (
+        "portfolio" in data
+        or "watchlist_id" in data
+        or "symbols" in data
+        or "forecast" in spec
+        and len(spec["universe"]["symbols"]) > 1
+    )
+
+
+class PortfolioAccessError(ValueError):
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
+def portfolio_config(data, spec):
+    if data.get("execution_mode", "paper") != "paper":
+        raise ValueError("Portfolios support simulation only")
+    for key, model in (("strategy_id", StrategyRecord), ("watchlist_id", Watchlist)):
+        if key not in data:
+            continue
+        if not g.user:
+            raise PortfolioAccessError("Authentication required", 401)
+        if type(data[key]) is not int:
+            raise ValueError(f"Invalid {key}")
+        record = g.db.query(model).filter_by(user_id=g.user.id, id=data[key]).first()
+        if not record:
+            raise PortfolioAccessError("Portfolio input not found", 404)
+        if key == "watchlist_id":
+            if "symbols" in data:
+                raise ValueError("Use symbols or a watchlist")
+            data = {**data, "symbols": record.symbols()}
+    return PortfolioSpec.parse(**{**data, "spec": spec})
+
+
+def portfolio_panel(data, config):
+    selector = MarketDataRequest.from_mapping({"lookback": 500, **data}).to_meta()
+    panel = daily_panel(selector, sorted(config.instruments), len(config.spec["forecast"]["rules"]) ** 2)
+    live = any(meta.get("resolved_source") == "live" for meta in panel.meta.values())
+    return panel, {
+        "portfolio_request": selector,
+        "instruments": panel.meta,
+        "timeframe": "1d",
+        "resolved_source": "live" if live else "replay",
+        "bars": len(panel.index),
+    }
+
+
+def portfolio_report(panel, config):
+    result = run_portfolio(panel, config)
+    last = result.history[-1]
+    initial = config.initial_capital
+    curve = pd.DataFrame(result.history)
+    try:
+        analytics = summary(curve, initial, fills=result.fills)
+    except ValueError as exc:
+        analytics = {"warning": str(exc)}
+    return {
+        "portfolio": vars(result),
+        "market_data": panel.meta,
+        "spec": config.spec,
+        "summary": {
+            "initial_capital": initial,
+            "final_value": last["equity"],
+            "total_return_pct": 100 * (last["equity"] / initial - 1),
+        },
+        "analytics_v2": analytics,
+        "fills": result.fills,
+        "trades": result.trades,
+        "pending_intent": last["pending_intent"],
+        "warnings": result.warnings,
+        "equity_curve": curve[["date", "equity", "cash"]].to_dict("records"),
+    }
+
+
+@rate_limited
+@limits.bounded
+def start_portfolio(data, spec):
+    from ..paper import session_to_dict, start_paper_session
+
+    config = portfolio_config(data, spec)
+    panel, meta = portfolio_panel(data, config)
+    session = start_paper_session(
+        g.db,
+        g.user.id,
+        panel,
+        config.spec,
+        strategy_id=data.get("strategy_id"),
+        initial_capital=config.initial_capital,
+        commission=config.commission,
+        slippage=config.slippage,
+        half_spread=config.half_spread,
+        market_meta=meta,
+        portfolio=config,
+    )
+    return jsonify(success=True, session=session_to_dict(session, total_bars=len(panel.index)))
+
+
+def portfolio_backtest(data, spec):
+    config = portfolio_config(data, spec)
+    panel, _ = portfolio_panel(data, config)
+    datasets = {}
+    if g.user:
+        for s in panel.symbols:
+            frame = panel.frame(s)
+            allowed, datasets[s] = development(g.db, g.user, frame, [config.spec])
+            if len(allowed) == len(frame):
+                cutoff = _prefix_cutoff(g.db, g.user, frame)
+                if cutoff < len(frame):
+                    allowed = frame.iloc[:cutoff]
+            if len(allowed) != len(frame):
+                raise ValueError("Reduce the date range to exclude reserved holdout observations")
+    report = portfolio_report(panel, config)
+    if g.user:
+        limits.remaining()
+        add_trial(
+            g.db,
+            g.user.id,
+            family_hash(config.spec),
+            digest(datasets),
+            "portfolio_backtest",
+            "total_return_pct",
+            {"params": asdict(config), "objective_value": report["summary"]["total_return_pct"]},
+            exposed=True,
+        )
+        report["run_id"] = save_research("portfolio_backtest", config.spec, asdict(config), report)
+    return jsonify(success=True, **report)
 
 
 @portfolio_bp.post("/preview-weights")

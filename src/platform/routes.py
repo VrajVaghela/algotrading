@@ -13,7 +13,9 @@ from .auth import authenticate, create_token, get_bearer_user, register_user, us
 from .analytics.tearsheet import summary
 from .http.analytics_routes import analytics_bp
 from .http.forecast_routes import forecast_bp
-from .http.portfolio_routes import portfolio_bp
+from .http.portfolio_routes import (portfolio_bp, portfolio_requested, portfolio_backtest,
+                                    start_portfolio, portfolio_panel)
+from .portfolio.spec import PortfolioSpec
 from .http.research_routes import research_bp
 from .research.robustness import add_trial, development, family_hash, trial_summary
 from .compare import compare_strategies
@@ -358,6 +360,8 @@ def _research_frame(data, specs):
 
 def _frame_for_session(session: PaperSession):
     meta = session.meta() if hasattr(session, "meta") else json.loads(session.meta_json or "{}")
+    if "portfolio_config" in meta and meta.get("execution_mode") == "paper":
+        return portfolio_panel(meta["portfolio_request"], PortfolioSpec(**meta["portfolio_config"]))
     req = MarketDataRequest(
         source=meta.get("resolved_source") or meta.get("source") or "csv",
         provider=meta.get("resolved_provider") or meta.get("provider"),
@@ -520,7 +524,10 @@ def api_backtest_dsl():
 
     data = request.json or {}
     try:
-        result, spec, market_meta = simulate_dsl(data, _resolve_spec(g.db, data, g.user))
+        spec = _resolve_spec(g.db, data, g.user)
+        if portfolio_requested(data, spec):
+            return portfolio_backtest(data, spec)
+        result, spec, market_meta = simulate_dsl(data, spec)
     except DSLValidationError as e:
         return jsonify(success=False, error=str(e), errors=e.errors), 400
     except (ValueError, TypeError, KeyError, MarketDataError) as e:
@@ -573,6 +580,8 @@ def api_paper_start():
             user=g.user,
         )
         spec = _resolve_spec(g.db, data, g.user)
+        if portfolio_requested(data, spec):
+            return start_portfolio(data, spec)
         if data.get("risk"):
             spec = validate_spec(merge_risk_into_spec(spec, data["risk"]))
         if execution_mode == "live":
@@ -594,7 +603,7 @@ def api_paper_start():
         if execution_mode == "live":
             require_live_market(market_meta or {})
     except (TypeError, ValueError, DSLValidationError, KeyError, MarketDataError, BrokerError) as e:
-        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), 400
+        return jsonify({"success": False, "error": sanitize_broker_message(str(e))}), getattr(e, "status", 400)
 
     market_meta = dict(market_meta or {})
     market_meta["execution_mode"] = "live" if execution_mode == "live" else "paper"
@@ -712,7 +721,7 @@ def api_paper_status(session_id: int):
         return jsonify(success=True, session=session_to_dict(session, total_bars=session.meta().get("bars")))
     try:
         df, _meta = _frame_for_session(session)
-        total = len(df)
+        total = len(df.index)
     except (MarketDataError, limits.ProviderUnavailable, limits.InsufficientData, limits.LimitExceeded):
         total = None
     return jsonify({"success": True, "session": session_to_dict(session, total_bars=total)})

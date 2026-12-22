@@ -108,6 +108,11 @@ def panel_for_request(symbols, req, *, frames=None, watchlist_replay=False) -> P
         raise error("; ".join(f"{name}: {meta[name]['error']}" for name in names))
 
     index = index.sort_values() if observed else pd.DatetimeIndex([], tz=IST)
+    return align_panel(names, index, observed, meta, shared, watchlist_replay)
+
+
+def align_panel(names, index, observed, meta, shared=False, watchlist_replay=False):
+    """Rebuild an outer panel from quality-checked provider or checkpoint rows."""
     indexed = {name: frame.set_index("date") for name, frame in observed.items()}
 
     def align(column):
