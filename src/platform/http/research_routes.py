@@ -10,7 +10,9 @@ from .. import limits
 from ..data.panel import load_panel, validate_symbols
 from ..db import ResearchHoldout, ResearchTrial, StrategyRecord, Watchlist
 from ..dsl import validate_spec
+from ..library import get_builtin
 from ..marketdata.base import MarketDataError
+from ..research.momentum_scan import report as momentum_diagnostics
 from ..research.objectives import score
 from ..research.robustness import (
     add_trial,
@@ -184,7 +186,7 @@ def api_sensitivity():
     return _robustness("sensitivity")
 
 
-def lab_inputs(data, count):
+def lab_panel(data, count):
     if len(data.keys() & {"symbol", "symbols", "watchlist_id"}) > 1:
         raise ValueError("Use one symbol selection")
     spec = research_spec(data) if data.keys() & {"strategy_id", "spec", "builtin_id"} else None
@@ -207,7 +209,12 @@ def lab_inputs(data, count):
     if count is not None and len(names) != count:
         raise ValueError(f"Expected {count} distinct instrument(s)")
     selectors = {"timeframe": universe.get("timeframe", "1d"), **data}
-    panel = daily_panel(selectors, names, 1)
+    return daily_panel(selectors, names, 1), spec
+
+
+def lab_inputs(data, count):
+    panel, spec = lab_panel(data, count)
+    names = panel.symbols
     if g.user:
         frames, ends = {}, []
         for name in names:
@@ -238,6 +245,29 @@ def lab_inputs(data, count):
                 timeframe="1d",
             )
     return panel, spec
+
+
+@research_bp.post("/momentum-scan", defaults={"kind": "momentum_scan"})
+@research_bp.post("/regime-report", defaults={"kind": "regime_report"})
+@optional_auth
+@rate_limited
+@limits.bounded
+def momentum_report(kind):
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return json_error("Expected a JSON object")
+    try:
+        panel, supplied = lab_panel(data, 1)
+        default = get_builtin("builtin_ts_momentum")["spec"]
+        default["universe"]["symbols"] = panel.symbols
+        spec = supplied or default
+        result = momentum_diagnostics(g.db, g.user, panel, spec, default, kind, data)
+        if g.user:
+            limits.remaining()
+            result["run_id"] = save_research(kind, spec, data, result)
+        return jsonify(success=True, **result)
+    except (ValueError, TypeError, KeyError, MarketDataError) as exc:
+        return json_error(exc)
 
 
 @research_bp.post("/stationarity", defaults={"method": "adf"})

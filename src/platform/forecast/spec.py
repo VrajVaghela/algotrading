@@ -12,9 +12,12 @@ from .rules import _rate
 from .scaling import rule_config
 
 
+BASKETS = {"xs_linear_mr", "xs_momentum"}
+
+
 def basket_rule(spec):
     rules = spec["forecast"]["rules"]
-    if rules[0]["type"] == "xs_linear_mr":
+    if rules[0]["type"] in BASKETS:
         return rules[0]
     return None
 
@@ -89,16 +92,24 @@ def validate_forecast(spec):
                 raise ValueError("Spreads require simulated borrow and no individual filters")
             validate_params(rule.get("params", {}), len(names))
             continue
-        if rule.get("type") == "xs_linear_mr":
+        if rule.get("type") in BASKETS:
             if len(config["rules"]) != 1 or rule.keys() - {"type", "params", "id"}:
                 raise ValueError("Basket dollar weights cannot be mixed or rescaled")
-            if len(names) < 2 or not spec["constraints"].get("allow_short"):
+            short = spec["constraints"].get("allow_short")
+            if len(names) < 2 or (rule["type"] == "xs_linear_mr" and not short):
                 raise ValueError("Neutral baskets require two or more symbols and simulated borrow")
             if spec["entry"] or spec["exit"] or config.get("fdm","auto") not in ("auto",1):
                 raise ValueError("Individual filters and forecast multipliers would break neutrality")
             params = rule.get("params", {})
-            if not isinstance(params, dict) or params.keys() - {"gross"}:
-                raise ValueError("Only gross is configurable for cross-sectional reversion")
+            allowed = {"gross", "count", "skip"} if rule["type"] == "xs_momentum" else {"gross"}
+            if not isinstance(params, dict) or params.keys() - allowed:
+                raise ValueError("Unknown basket parameter")
+            if rule["type"] == "xs_momentum":
+                count, skip = params.get("count", 1), params.get("skip", 0)
+                if type(count) is not int or not 1 <= count <= len(names) // (2 if short else 1):
+                    raise ValueError("Choose a positive count per side without overlapping ranks")
+                if type(skip) is not int or skip not in (0, 21):
+                    raise ValueError("Skip either zero or 21 sessions")
             gross = params.get("gross",.8)
             if type(gross) not in (int,float) or not 0 < gross <= 1:
                 raise ValueError("Use a gross fraction in (0,1]")

@@ -189,6 +189,7 @@ class API(unittest.TestCase):
             self.assertIn('id="loadReversion"', page.text)
             self.assertIn('id="saveSpread"', page.text)
             self.assertIn('id="gapDeadline"', page.text)
+            self.assertIn('id="runMomentum"', page.text)
         with self.client.get("/app.js") as response:
             script = response.text
         # Execute the served click handler against a small in-memory DOM, without external data.
@@ -214,6 +215,24 @@ class API(unittest.TestCase):
         """
         checks = """
         (async () => {
+            $('momentumSymbol').value = 'TCS';
+            $('momentumStride').value = 'strict';
+            const training = {success:true,through:'2025-04-15',train_bars:600,excluded:150,warnings:['Diagnostic only']};
+            const cell = {lookback:5,hold:5,r:.7,n:30,p:.02};
+            result = {...training,horizons:[5],cells:[cell],selected:cell};
+            await $('runMomentum').click();
+            assert.equal(sent.strict,true);
+            assert.match($('momentumStatus').textContent,/600 sessions.*150 excluded.*5\\/5/);
+            assert.match($('momentumTable').innerHTML,/✓ 0.70.*n 30/);
+            result = {...training,history:[{date:'2025-04-15',mr_sr:-1,momentum_sr:2,vol_proxy:.15}]};
+            await $('runRegime').click();
+            assert.equal($('regimePlot').hidden,false);
+            assert.match($('momentumStatus').textContent,/reversal -1.00.*15.00%/);
+            result = {success:false,error:'Insufficient training sample'};
+            await $('runMomentum').click();
+            assert.equal($('regimePlot').hidden,true);
+            assert.equal($('momentumTable').innerHTML,'');
+            assert.equal($('momentumStatus').textContent,result.error);
             $('pairSymbols').value = 'TCS, INFY';
             $('pairTransform').value = 'log';
             result = {success:true,method:'cadf',transform:'log',sample:{bars:100,gaps:1,dropped:3},

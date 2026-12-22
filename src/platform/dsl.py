@@ -252,6 +252,9 @@ def humanize_spec(spec: Dict[str, Any]) -> str:
             return f"Daily {method} spread. Joint legs, simulated borrow, {fill_timing(spec)} only."
         if spec["forecast"]["rules"][0]["type"] == "xs_linear_mr":
             return f"Daily neutral basket. Common gross budget, simulated borrow, {fill_timing(spec)} only."
+        if spec["forecast"]["rules"][0]["type"] == "xs_momentum":
+            side = "simulated borrow" if spec["constraints"].get("allow_short") else "long only"
+            return f"252-session momentum basket, 25 daily tranches, {side}, {fill_timing(spec)} simulation."
         rules = ", ".join(r["type"] for r in spec["forecast"]["rules"])
         return f"Daily forecasts: {rules}. Volatility targets, {fill_timing(spec)} simulation only."
     entry = (spec.get("entry") or {}).get("long") or (spec.get("entry") or {}).get("short") or "?"

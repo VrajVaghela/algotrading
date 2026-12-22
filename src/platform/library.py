@@ -168,6 +168,19 @@ def builtin_strategies() -> List[Dict[str, Any]]:
                                  "fill":"next_close","open_impact":.001,"close_impact":.0005,
                                  "deadline":"15:10","cost_preset":"india_mis"}},
         })
+    for kind, name, params, symbols in (
+        ("ts_momentum", "Time-series momentum", {"lookback":250,"hold":25}, ["RELIANCE"]),
+        ("xs_momentum", "Cross-sectional momentum", {"count":1,"skip":21,"gross":.8},
+         ["RELIANCE","TCS","INFY","HDFCBANK"]),
+    ):
+        catalog.append({
+            "id":"builtin_"+kind, "name":name, "tags":["forecast","momentum","india"],
+            "description":("Long only, 25 daily tranches. Rank 252-session returns skipping 21 sessions."
+                           if kind == "xs_momentum" else "Long only. Average 25 trailing 250-session directions."),
+            "spec":{"version":2, "name":name, "universe":{"symbols":symbols, "timeframe":"1d"},
+                    "constraints":{"allow_short":False},
+                    "forecast":{"rules":[{"type":kind,"params":params}]}},
+        })
     for item in catalog:
         item["spec"].setdefault("execution", {"fill": "next_open"})
         item["spec"] = validate_spec(item["spec"])

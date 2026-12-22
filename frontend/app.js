@@ -206,6 +206,8 @@ function setSpec(spec, meta = {}) {
     $('forecastCharts').hidden = true;
     $('forecastStatus').textContent = '';
     const intraday = spec?.execution?.execution_session === 'intraday_open_close';
+    $('momentumSide').hidden = !spec?.forecast?.rules.some(r => ['xs_momentum','ts_momentum'].includes(r.type));
+    $('momentumShort').checked = !$('momentumSide').hidden && !!spec?.constraints?.allow_short;
     $('gapControls').hidden = !intraday;
     for (const id of ['forecastWeights','forecastFdm','forecastCapital','forecastVol','estimateScalar']) {
         $(id).disabled = intraday;
@@ -305,7 +307,7 @@ $('previewForecast').addEventListener('click', async () => {
         const spec = applyRiskToSpec({
             name:'Daily forecast', version:2, universe:{symbols, timeframe:'1d'},
             forecast:{rules, weights_method:$('forecastWeights').value, fdm:fdm === 'auto' ? fdm : Number(fdm)},
-            constraints:{allow_short:grouped},
+            constraints:{allow_short:grouped || (!$('momentumSide').hidden && !!$('momentumShort').checked)},
             sizing:{mode:'volatility_target', value:Number($('forecastVol').value)/100, max_leverage:1},
             execution:{fill, capital_mode:$('forecastCapital').value, cost_preset:$('costPreset').value || undefined},
         });
@@ -1619,6 +1621,58 @@ $('saveSpread').addEventListener('click', async () => {
         setLoading(false);
     }
 });
+
+function renderMomentum(data) {
+    const best = data.selected;
+    const rows = data.horizons.map(lag => `<tr><th>${lag}</th>` +
+        data.cells.filter(c => c.lookback === lag).map(c => {
+            const chosen = best?.lookback === lag && best.hold === c.hold;
+            const color = c.r > 0 ? 'gain' : c.r < 0 ? 'loss' : '';
+            return `<td class="${color}">${chosen ? '✓ ' : ''}${reportNumber(c.r)}<br>` +
+                `<small>n ${c.n} · p ${Number.isFinite(c.p) ? c.p.toPrecision(2) : '—'}</small></td>`;
+        }).join('') + '</tr>').join('');
+    $('momentumTable').innerHTML = `<table class="heatmap"><thead><tr><th>Lookback / hold</th>` +
+        data.horizons.map(h => `<th>${h}</th>`).join('') + `</tr></thead><tbody>${rows}</tbody></table>`;
+    $('momentumStatus').textContent += best
+        ? ` Highest positive correlation: ${best.lookback}/${best.hold} · r ${reportNumber(best.r)}.`
+        : ' No positive correlation with a defined p-value.';
+}
+
+function renderRegime(data) {
+    const last = data.history.at(-1);
+    $('momentumStatus').textContent += ` Latest 126-session Sharpe: reversal ${reportNumber(last.mr_sr)}, ` +
+        `momentum ${reportNumber(last.momentum_sr)} · underlying volatility ${reportNumber(last.vol_proxy,100)}%.`;
+    $('regimePlot').hidden = false;
+    state.regimeChart?.destroy();
+    state.regimeChart = new Chart($('regimeChart'), {type:'line', data:{
+        labels:data.history.map(x => x.date.slice(0,10)),
+        datasets:[['Reversal','mr_sr','#2f4a6e'],['Momentum','momentum_sr','#a65434']].map(
+            ([label,key,borderColor]) => ({label,borderColor,data:data.history.map(x => x[key]),pointRadius:0})),
+    }});
+}
+
+async function momentumReport(scan) {
+    $('regimePlot').hidden = true;
+    $('momentumTable').innerHTML = '';
+    $('momentumNotes').textContent = '';
+    $('momentumStatus').textContent = 'Checking the training sample…';
+    try {
+        setLoading(true);
+        const body = {source:'yahoo', adjusted:true, timeframe:'1d', symbol:$('momentumSymbol').value.trim(),
+            lookback:Number($('momentumBars').value), strict:$('momentumStride').value === 'strict'};
+        const path = scan ? 'momentum-scan' : 'regime-report';
+        const data = await api(`/api/research/${path}`, {method:'POST',body:JSON.stringify(body)});
+        $('momentumStatus').textContent = `${data.train_bars} sessions through ${data.through.slice(0,10)} · ${data.excluded} excluded.`;
+        if (scan) renderMomentum(data); else renderRegime(data);
+        $('momentumNotes').textContent = data.warnings.join(' ');
+    } catch (error) {
+        $('momentumStatus').textContent = error.message;
+    } finally {
+        setLoading(false);
+    }
+}
+$('runMomentum').addEventListener('click', () => momentumReport(true));
+$('runRegime').addEventListener('click', () => momentumReport(false));
 
 $('runPairLab')?.addEventListener('click', async () => {
     $('pairStatus').textContent = 'Matching daily observations…';
