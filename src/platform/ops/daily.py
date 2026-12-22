@@ -202,6 +202,9 @@ def _plan(db, user, row, mode, day):
             "decision": point["pending_intent"],
             "bar": paper._bar_key(point["date"]),
             "next_session": adjacent(day, 1).isoformat(),
+            "side": point["pending_intent"].get("side")
+            or ("BUY" if point["pending_intent"].get("action") == "BUY" else "SELL"),
+            "max_quantity": point["pending_intent"]["quantity"],
         }
         if live:
             intent.update(

@@ -431,6 +431,7 @@ function showDaily(run) {
     $('dailyResults').innerHTML = `<table><tbody>${rows.map(([label, value]) =>
         `<tr><th>${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join('')}</tbody></table>`;
     $('dailyDecision').hidden = !(ticket && ticket.status === 'proposed');
+    $('dailyExecute').hidden = !(ticket && ticket.intent?.live && ['approved', 'proposed'].includes(ticket.status));
 }
 async function runDaily(scheduled) {
     const session_id = Number($('opsSession').value);
@@ -472,6 +473,28 @@ $('dailySchedule').addEventListener('click', () => runDaily(true));
 $('dailyDisable').addEventListener('click', () => runDaily(false));
 $('dailyApprove').addEventListener('click', () => decideDaily(true));
 $('dailyReject').addEventListener('click', () => decideDaily(false));
+$('dailySend').addEventListener('click', async () => {
+    if (!dailyRunId) return;
+    const request = dailyRequest;
+    try {
+        const data = await api(`/api/ops/tickets/${dailyRunId}/execute`,
+            {method:'POST', body: JSON.stringify({confirm_live: $('dailyConfirmLive').checked === true})});
+        if (dailyRequest === request) showDaily(data.run);
+    } catch (e) {
+        if (dailyRequest === request) $('dailyStatus').textContent = e.message;
+    }
+});
+$('dailyArm').addEventListener('click', async () => {
+    const session_id = Number($('opsSession').value);
+    try {
+        await api('/api/ops/arm', {method:'POST', body: JSON.stringify({
+            session_id, confirm_live: $('dailyConfirmLive').checked === true,
+        })});
+        $('dailyStatus').textContent = 'Session armed for the next execution window.';
+    } catch (e) {
+        $('dailyStatus').textContent = e.message;
+    }
+});
 $('dailyHistory').addEventListener('click', async () => {
     const request = ++dailyRequest;
     $('dailyStatus').textContent = 'Loading…';

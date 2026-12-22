@@ -744,6 +744,7 @@ def _submit_live(
     price: float,
     decision: dict,
     lease: Optional[str] = None,
+    market_protection: bool = False,
 ) -> OrderResult:
     if quantity <= 0:
         raise BrokerError(f"Refusing live order with non-positive quantity ({quantity})")
@@ -814,6 +815,7 @@ def _submit_live(
             broker=_broker_id(meta),
             product=product,
             tag=tag,
+            market_protection=market_protection,
         )
     except BrokerTimeoutError:
         require_step_lease(db, session, lease)
@@ -1391,3 +1393,114 @@ def session_to_dict(session: PaperSession, total_bars: Optional[int] = None) -> 
         "broker_errors": list(meta.get("last_broker_errors") or []),
         "created_at": session.created_at.isoformat() if session.created_at else None,
     }
+
+
+def execute_frozen_intent(
+    db: Session,
+    session: PaperSession,
+    *,
+    symbol: str,
+    side: str,
+    action: str,
+    quantity: int,
+    price: float,
+    decision: dict,
+    lease: Optional[str] = None,
+    bar_key: Optional[str] = None,
+    bar_index: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Send one already-sized ticket through the fenced live submit path."""
+    require_session_storage(db, live=True)
+    if not lease:
+        if session.status != "active":
+            raise StepLeaseLost("A stepping session requires its original lease")
+        session = claim_session_for_step(db, session.id, session.user_id)
+        if session is None:
+            raise StepLeaseLost("Session is not available for stepping")
+        lease = session.step_lease
+    require_step_lease(db, session, lease)
+    meta = session.meta()
+    if _execution_mode(meta) != "live":
+        release_session_step(db, session, lease)
+        raise BrokerError("Ticket execution requires a live session")
+    if meta.get("pending_order"):
+        return _reconcile_owned(db, session, lease, meta, stopped=False)
+    engine = BacktestEngine(
+        initial_capital=session.initial_capital,
+        commission=session.commission,
+        slippage=0.0,
+        position_size=RiskConfig.from_spec(json.loads(session.spec_json)).position_size,
+        allow_short=False,
+    )
+    fills, equity_hist = _restore_book(engine, session, meta, True)
+    broker_errors: List[dict] = []
+    try:
+        result = _submit_live(
+            meta=meta,
+            symbol=symbol,
+            side=side,
+            action=action,
+            quantity=quantity,
+            session=session,
+            db=db,
+            bar_index=session.bar_index if bar_index is None else bar_index,
+            bar_key=bar_key or meta.get("last_acted_bar") or "",
+            price=price,
+            decision=decision,
+            lease=lease,
+            market_protection=True,
+        )
+        pending = meta.get("pending_order") or {}
+        status_now = (result.status or "").lower()
+        delta = _settle_fill_delta(
+            engine, pending, result, date=pd.Timestamp.now(tz="Asia/Kolkata"), fills=fills
+        )
+        audit.live(db, session, meta, pending, status_now or "unknown", fill=fills[-1] if delta else None)
+        meta["pending_order"] = pending
+        if status_now in ("rejected",) or (
+            status_now == "cancelled" and int(result.filled_quantity or 0) <= 0
+        ):
+            broker_errors.append(result.to_dict())
+            meta["pending_order"] = None
+            session.status = "stopped"
+        elif result.is_terminal() or result.is_filled():
+            meta["pending_order"] = None
+        mark = float(result.average_price or price)
+        _persist_step_outcome(
+            db,
+            session,
+            lease,
+            engine=engine,
+            fills=fills,
+            equity_hist=equity_hist,
+            meta=meta,
+            bar_index=session.bar_index if bar_index is None else bar_index,
+            status="stopped" if broker_errors else "active",
+            close=mark,
+            broker_errors=broker_errors,
+        )
+        out = session_to_dict(session)
+        out["broker"] = result.to_dict()
+        return out
+    except BrokerTimeoutError:
+        require_step_lease(db, session, lease)
+        _persist_step_outcome(
+            db,
+            session,
+            lease,
+            engine=engine,
+            fills=fills,
+            equity_hist=equity_hist,
+            meta=meta,
+            bar_index=session.bar_index if bar_index is None else bar_index,
+            status="active",
+            close=price,
+        )
+        raise
+    except StepLeaseLost:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        release_session_step(db, session, lease)
+        raise

@@ -45,6 +45,7 @@ class OrderRequest:
     exchange: Optional[str] = None
     tag: Optional[str] = None
     price: Optional[float] = None
+    market_protection: bool = False
 
     def __post_init__(self):
         if is_index(self.symbol):
@@ -133,6 +134,7 @@ class BrokerAdapter(ABC):
     name: str = "abstract"
     supports_live: bool = True
     supports_cancel: bool = False
+    supports_market_protection: bool = False
 
     def account_id(self) -> str:
         raise BrokerError("Broker identity unavailable")
@@ -142,6 +144,9 @@ class BrokerAdapter(ABC):
 
     def cancel_order(self, order_id: str):
         raise BrokerError("Cancellation unsupported")
+
+    def market_status(self):
+        raise BrokerError("Broker market status unavailable")
 
     def _account_data(self, path, *, cancel_id=None):
         """Never surface broker payloads, tokens or upstream errors to Ops."""

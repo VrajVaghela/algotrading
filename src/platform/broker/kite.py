@@ -47,6 +47,7 @@ class KiteBrokerAdapter(BrokerAdapter):
     name = "kite"
     supports_live = True
     supports_cancel = True
+    supports_market_protection = True
     BASE = "https://api.kite.trade"
 
     def __init__(
@@ -129,6 +130,10 @@ class KiteBrokerAdapter(BrokerAdapter):
             data["tag"] = str(request.tag)[:20]
         if data["order_type"] != "MARKET" and request.price is not None:
             data["price"] = float(request.price)
+        if request.market_protection:
+            if data["order_type"] not in ("MARKET", "SL-M"):
+                raise BrokerError("Market protection applies to MARKET orders")
+            data["market_protection"] = -1
 
         try:
             resp = requests.post(
@@ -227,6 +232,12 @@ class KiteBrokerAdapter(BrokerAdapter):
 
     def cancel_order(self, order_id):
         self._account_data(f"orders/regular/{order_id}",cancel_id=order_id)
+
+    def market_status(self):
+        health = self.health()
+        if not health.get("ok"):
+            raise BrokerError("Broker market status unavailable")
+        return {"ok": True, "broker": self.name}
 
     def health(self) -> dict:
         try:

@@ -212,6 +212,33 @@ class TestKiteAdapterUnit(unittest.TestCase):
         self.assertEqual(len(df), 2)
         self.assertEqual(float(df.iloc[-1]["close"]), 12.0)
 
+    def test_kite_quote_mocked(self):
+        from src.platform.marketdata.kite import KiteIndiaAdapter
+
+        adapter = KiteIndiaAdapter(api_key="k", access_token="t")
+
+        def fake_request(path, params=None):
+            self.assertTrue(path.startswith("/quote"))
+            return {
+                "status": "success",
+                "data": {
+                    "NSE:RELIANCE": {
+                        "last_price": 110.5,
+                        "timestamp": "2026-12-15 09:25:00",
+                        "volume": 1200,
+                        "upper_circuit_limit": 120,
+                        "lower_circuit_limit": 90,
+                        "ohlc": {"open": 109, "high": 111, "low": 108, "close": 110},
+                    }
+                },
+            }
+
+        with patch.object(adapter, "_request", side_effect=fake_request):
+            quote = adapter.get_quote("RELIANCE")
+        self.assertEqual(quote["last"], 110.5)
+        self.assertEqual(quote["upper_circuit"], 120)
+        self.assertEqual(quote["date"], "2026-12-15 09:25:00")
+
 
 if __name__ == "__main__":
     unittest.main()
