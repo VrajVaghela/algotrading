@@ -136,6 +136,13 @@ rate unless configured; intraday and self-financing (excluding interest) deduct 
 `run_id` for owner-only `GET /api/analytics/runs/<id>`. DSL responses also include
 `analytics_v2`. See [daily metrics and assumptions](docs/superpowers/specs/2026-12-22-risk-tearsheets.md).
 
+**Risk → Growth scenarios** compares Kelly, half Kelly, inverse-volatility
+and handcrafted allocations. Paste chronological net excess returns as
+fractions, one column per asset. A separate stress test compares historical
+and resampled log growth for candidate weights. Only the training prefix
+is fitted (default first 80%). These are hypothetical scenarios, not orders.
+See [inputs, constraints and limitations](docs/superpowers/specs/2026-12-22-growth.md).
+
 ## Walk-forward research
 
 Sign in and run **Research → Walk-forward v2** before testing the full history.
