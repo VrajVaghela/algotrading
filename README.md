@@ -181,6 +181,9 @@ skipped or blocked. Scheduled runs need durable Postgres, `CRON_SECRET` and
 a forward feed. See [calendar, steps and storage](docs/superpowers/specs/2026-12-22-daily-plans.md).
 Approved live tickets may execute only from 09:20–09:30 IST. See
 [ticket execution](docs/superpowers/specs/2026-12-22-ticket-execution.md).
+Live vol-target, stop-risk and single-name v2 stay off unless
+`BROKER_LIVE_DYNAMIC=1`. See
+[live dynamic sizing](docs/superpowers/specs/2026-12-22-live-dynamic-stops.md).
 
 ## Walk-forward research
 
@@ -317,7 +320,7 @@ Paper (simulated fills) remains the default. Live places real India equity marke
 | Credentials | Kite and/or Angel env vars (same as market data) |
 | Session opt-in | `execution_mode=live` + JSON `confirm_live: true` on start |
 | Market data | Live feed only — CSV / upload replay cannot drive real orders |
-| Execution | Single-symbol v1, long-only CNC, `percent_equity` only. No ATR stops or dynamic sizing. |
+| Execution | Single-symbol long-only CNC. Default remains v1 `percent_equity`. `BROKER_LIVE_DYNAMIC=1` also allows vol-target, stop-risk and single-name v2, still cash-capped. |
 | Persistence | PostgreSQL for live execution; SQLite is never a live order ledger. |
 
 ```bash
@@ -330,7 +333,7 @@ export KITE_ACCESS_TOKEN=...
 
 Studio **Paper** view shows execution mode, broker, connection status, and a confirm checkbox for live. See `docs/superpowers/specs/2026-12-15-broker-paper-to-live.md`.
 
-`volatility_target`, `risk_percent` and `fixed_shares` are simulation-only. For daily ATR,
+`fixed_shares` stays simulation-only. `volatility_target` and `risk_percent` stay simulation-only unless `BROKER_LIVE_DYNAMIC=1`. For daily ATR,
 select the actual bar interval at CSV upload or supply a matching `timeframe` on replay.
 Weekly/monthly bars and unspecified CSV cadence cannot provide daily ATR. Intraday sizing
 uses only prior completed sessions. A positive percentage stop takes priority over ATR for

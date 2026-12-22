@@ -9,9 +9,10 @@ JSON `confirm_live: true`. `GET /api/ops/cron/execute` uses the same
 The ticket binds session, account, symbol, side, maximum quantity, decision
 bar, spec hash and limit versions. Later bars cannot change that frozen
 quantity. Execution-time checks may only shrink or block it. Dynamic sizing,
-ATR stops, v2, portfolios, MIS, shorts and unprotected broker forms stay
-blocked. Kite MARKET orders send `market_protection=-1`. Angel algo MARKET
-orders have no supported protected form.
+ATR stops and v2 stay blocked unless `BROKER_LIVE_DYNAMIC=1`. Portfolios,
+MIS, shorts and unprotected broker forms stay blocked. Kite MARKET orders
+send `market_protection=-1`. Angel algo MARKET orders have no supported
+protected form.
 
 Both entry points reconcile first, reserve S10c limits, persist a tagged
 pending intent, recheck the kill switch, then call `#10`

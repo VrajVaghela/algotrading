@@ -89,7 +89,7 @@ def _live_point(row, frame, fresh):
     """Read-only decision. No broker API, fills, watermark writes or next-day quote."""
     meta, spec = row.meta(), json.loads(row.spec_json)
     paper.require_live_market(fresh)
-    paper.require_live_fixed_sizing(spec, meta)
+    paper.require_live_sizing(spec, meta)
     if meta.get("pending_order") or not paper._bar_after(
         frame.date.iat[-1], meta["last_acted_bar"]
     ):
@@ -101,12 +101,22 @@ def _live_point(row, frame, fresh):
         commission=row.commission,
     )
     paper._restore_book(book, row, meta, True)
-    bar = _compute_indicators(frame, spec).iloc[-1]
+    signals = _compute_indicators(frame, spec)
+    bar = signals.iloc[-1]
     close = float(bar.close)
     reason, peak = paper._risk_exit_reason(book, risk, close, book.peak_equity)
-    action, side, qty = paper.fixed_decision(
-        book, bar, spec, reason, book.halted or reason == "MAX_DD"
-    )
+    frozen = {}
+    if paper.live_dynamic_enabled():
+        risk.bind_frame_cadence(signals, meta=meta, spec=spec)
+        share_sizer, stop_distance_fn = risk.execution_hooks(signals)
+        action, side, qty, frozen = paper.live_dynamic_decision(
+            book, bar, spec, risk, signals, len(signals) - 1, reason,
+            book.halted or reason == "MAX_DD", share_sizer, stop_distance_fn,
+        )
+    else:
+        action, side, qty = paper.fixed_decision(
+            book, bar, spec, reason, book.halted or reason == "MAX_DD"
+        )
     intent = (
         {
             "action": action,
@@ -115,6 +125,7 @@ def _live_point(row, frame, fresh):
             "decision_price": close,
             "decision_date": paper._bar_key(bar.date),
             "decision_bar": len(frame) - 1,
+            **frozen,
         }
         if qty
         else None

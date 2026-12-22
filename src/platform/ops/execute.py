@@ -13,7 +13,6 @@ from requests import RequestException
 from .. import limits, paper
 from ..broker.base import BrokerError, BrokerTimeoutError
 from ..broker.factory import get_broker, require_kill_switch, require_live_allowed
-from ..broker.service import quantity_from_notional
 from ..data.quality import adjacent, session_hours
 from ..db import (
     OpsRun,
@@ -106,7 +105,7 @@ def _eligible_session(row, intent):
     spec = json.loads(row.spec_json)
     if paper._execution_mode(meta) != "live" or not intent.get("live"):
         raise ValueError("Only live tickets can execute")
-    paper.require_live_fixed_sizing(spec, meta)
+    paper.require_live_sizing(spec, meta)
     paper.require_live_market(meta)
     pending = meta.get("pending_order")
     if (
@@ -155,13 +154,15 @@ def _quantity(row, spec, intent, quote):
         held = json.loads(row.position_json) or {}
         return side, min(frozen, int(held.get("shares") or 0))
     risk = RiskConfig.from_spec(spec)
-    affordable = quantity_from_notional(
+    affordable = paper.cap_live_buy_quantity(
+        requested=frozen,
         cash=row.cash,
         price=quote["last"],
-        position_size=risk.position_size,
         commission=row.commission,
+        risk=risk,
+        approved=frozen,
     )
-    return side, min(frozen, affordable)
+    return side, affordable
 
 
 def _finish(db, run_id, uid, lease, status, detail):
@@ -310,6 +311,11 @@ def execute(db, user, run_id, data=None, *, cron=False):
                 "ticket_run": plan["id"],
                 "frozen_quantity": intent["decision"]["quantity"],
                 "quote": quote["last"],
+                "stop_distance": intent["decision"].get("stop_distance"),
+                "atr_stop_mult": intent["decision"].get("atr_stop_mult"),
+                "atr_period": intent["decision"].get("atr_period"),
+                "decision_price": intent["decision"].get("decision_price"),
+                "decision_bar": intent["decision"].get("decision_bar"),
             },
             bar_key=intent.get("bar"),
             bar_index=intent["decision"].get("decision_bar"),
