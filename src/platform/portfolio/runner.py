@@ -211,7 +211,10 @@ class PortfolioReplay:
         if self.group:
             details = self.group.decide(self, i, valid, capital, review)
             fit["weights"] = {s: d["weight"] for s, d in details.items()}
-            return self._record(i, review, equity, capital, dd, details, fills, scale, 1.0, None)
+            point = self._record(i, review, equity, capital, dd, details, fills, scale, 1.0, None)
+            if isinstance(self.group, Basket) and self.group.seasonal_signal:
+                point["seasonal"] = self.group.seasonal_signal
+            return point
         details, targets = {}, {}
         for s in self.names:
             old = book.positions[s]
@@ -362,6 +365,8 @@ def run_portfolio(panel, config):
     latest = next((point for point in reversed(history) if point["review"]), history[-1])
     if replay.group:
         warnings.append(replay.group.warning)
+        if isinstance(replay.group, Basket) and replay.group.seasonal and not config.holidays:
+            warnings.append("Weekdays only; supply known exchange holidays to identify month-end closes")
         checks = {s: {"warnings": []} for s in panel.symbols}
     else:
         checks = {s: check_target(d, config) for s, d in latest["detail"].items()}

@@ -5,6 +5,7 @@ import math
 from ..forecast.engine import basket_target
 from ..strategies.mean_reversion import cross_section, xs_weights
 from ..strategies.momentum import cross_momentum
+from ..strategies.seasonal import SEASONAL, Seasonal
 
 
 def exact_batch(book, targets, day, leverage):
@@ -45,12 +46,32 @@ class Basket(AtomicGroup):
         self.gross = params.get("gross", 0.8)
         self.long_only = not config.spec["constraints"].get("allow_short")
         self.schedule = None
-        if rule["type"] == "xs_momentum":
+        self.seasonal = None
+        if rule["type"] in SEASONAL:
+            self.source = rule["type"]
+            self.seasonal = Seasonal(panel, config, rule)
+            self.warning = (
+                f"{SEASONAL[self.source]}: weak historical persistence and survivorship risk; "
+                "simulated borrow. Check historical membership and exchange holidays."
+            )
+        elif rule["type"] == "xs_momentum":
             self.source = "xs_momentum"
             self.warning = "25 overlapping tranches; unused and offsetting weights stay in cash"
             self.returns, self.schedule = cross_momentum(panel, config, params, not self.long_only)
         else:
             self.returns = cross_section(panel, config)
+
+    def executable(self, book, eligible, date, leverage):
+        pending = book.state["pending"]
+        if self.seasonal and pending:
+            # Do not open a stale month-end basket after a missing session.
+            planned = next(iter(pending.values())).get("next_session")
+            if planned and date[:10] != planned:
+                eligible.clear()
+        orders = super().executable(book, eligible, date, leverage)
+        if self.seasonal and self.fill_status == "filled" and any(eligible.values()):
+            book.state["holding_month"] = date[:7]
+        return orders
 
     def within_tolerance(self, book, eligible):
         if self.long_only:
@@ -65,22 +86,34 @@ class Basket(AtomicGroup):
         date = ts.isoformat()
         positions = book.positions
         held = {s for s, q in positions.items() if q}
-        returns = self.returns.iloc[i].dropna().to_dict()
-        if self.schedule is None:
-            weights = xs_weights(returns) if len(returns) >= 2 else {}
+        signal = None
+        if self.seasonal:
+            signal = self.seasonal.decision(ts.date(), valid) if review else None
+            returns = signal["scores"] if signal else {}
+            weights = signal["weights"] if signal else {}
         else:
-            weights = self.schedule.get(ts, {})
+            returns = self.returns.iloc[i].dropna().to_dict()
+            if self.schedule is None:
+                weights = xs_weights(returns) if len(returns) >= 2 else {}
+            else:
+                weights = self.schedule.get(ts, {})
         budget = max(0.0, min(capital * self.gross, book.equity() * replay.risk.max_leverage))
-        reason = "rebalance"
+        reason = signal["reason"] if signal else "rebalance"
         residual = None
         targets = positions.copy()
         exits = [replay._exit(s, ts, 0.0) for s in sorted(held & valid)]
         exit_reason = next((r for r in exits if r), None)
+        if self.seasonal and held and book.state.get("holding_month") != date[:7]:
+            exit_reason = "expired_month"
         if not review or held - valid:
             reason = "ineligible"
         elif exit_reason or book.state["halted"] or budget <= 0:
             targets = dict.fromkeys(positions, 0)
             reason = exit_reason or "forced_flat"
+        elif self.seasonal and not signal:
+            reason = "between_boundaries"
+        elif self.seasonal and not weights:
+            targets = dict.fromkeys(positions, 0)
         elif not weights:
             if self.schedule is not None:
                 targets = dict.fromkeys(positions, 0)
@@ -101,6 +134,8 @@ class Basket(AtomicGroup):
         if targets != positions and exact_batch(book, targets, date, replay.risk.max_leverage) is None:
             reason = "cash_or_leverage"
             targets = positions.copy()
+        if signal and weights and targets == positions and reason == "seasonal_rebalance":
+            book.state["holding_month"] = signal["next_session"][:7]
         if targets != positions:
             for s, q in targets.items():
                 if q or positions[s]:
@@ -110,6 +145,11 @@ class Basket(AtomicGroup):
                         "target": q,
                         "reason": reason,
                         "product": replay.execution["product"],
+                        **(
+                            {"next_session": signal["next_session"]}
+                            if signal and any(targets.values())
+                            else {}
+                        ),
                     }
         details = {
             s: {
@@ -127,4 +167,5 @@ class Basket(AtomicGroup):
             }
             for s, q in positions.items()
         }
+        self.seasonal_signal = {**signal, "outcome": reason} if signal else None
         return details

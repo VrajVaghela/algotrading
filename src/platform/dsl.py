@@ -245,6 +245,11 @@ class {name}Strategy(DSLStrategy):
 
 def humanize_spec(spec: Dict[str, Any]) -> str:
     if "forecast" in spec:
+        from .strategies.seasonal import SEASONAL
+
+        kind = spec["forecast"]["rules"][0]["type"]
+        if kind in SEASONAL:
+            return f"{SEASONAL[kind]}. Month-end ranks, simulated borrow and next-open fills only."
         if spec.get("execution", {}).get("execution_session") == "intraday_open_close":
             return f"Simulated MIS at later bar closes. Exit before {spec['execution']['deadline']} IST."
         if spec["forecast"]["rules"][0]["type"] == "pair_spread":
